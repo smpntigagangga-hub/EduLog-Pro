@@ -1,0 +1,1006 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
+import { auth, logOutFirebase, signInWithGoogle, testConnection } from './lib/firebase';
+import {
+  appendCloudAuditLog,
+  buildDefaultUserProfile,
+  cloudDeleteDoc,
+  cloudPutDoc,
+  fetchCloudGlobalSettings,
+  fetchCloudSnapshotForUser,
+  fetchCloudUserProfile,
+  loadLocalSnapshot,
+  resetLocalSnapshot,
+  saveCloudGlobalSettings,
+  saveLocalSnapshot,
+  seedCloudWorkspaceForTeacher,
+  updateCloudUserProfile,
+  upsertCloudUserProfile,
+} from './services/dataAdapter';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { LandingAuth } from './components/LandingAuth';
+import { LayoutShell } from './components/LayoutShell';
+import { DashboardView } from './components/DashboardView';
+import { ClassesStudentsView } from './components/ClassesStudentsView';
+import { AttendanceView } from './components/AttendanceView';
+import { GradebookView } from './components/GradebookView';
+import { JournalsView } from './components/JournalsView';
+import { LetterheadSettingsView } from './components/LetterheadSettingsView';
+import { AdminView } from './components/AdminView';
+import { F4PrintModal } from './components/F4PrintModal';
+import { ConfirmModal, ToastContainer, type ToastItem, type ToastType } from './components/Toast';
+import {
+  createSafeId,
+  DEFAULT_GLOBAL_SETTINGS,
+  type AccountStatus,
+  type AppDataSnapshot,
+  type AttendanceSheet,
+  type EducationLevel,
+  type GlobalSettings,
+  type LearningObjective,
+  type NavTab,
+  type PrintDocType,
+  type SchoolClass,
+  type Student,
+  type StudentGrade,
+  type TeachingJournal,
+  type UserProfile,
+  type UserRole,
+} from './types/edulog';
+import { buildSeedTeacherData } from './data/seedData';
+
+function EduLogApp() {
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('edulog_theme') === 'dark';
+    } catch {
+      return false;
+    }
+  });
+  const [online, setOnline] = useState<boolean>(navigator.onLine);
+  const [mode, setMode] = useState<'none' | 'demo' | 'cloud'>('none');
+  const [authReady, setAuthReady] = useState(false);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [needsOnboarding, setNeedsOnboarding] = useState(false);
+
+  const [snapshot, setSnapshot] = useState<AppDataSnapshot>(() => loadLocalSnapshot());
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [selectedClassId, setSelectedClassId] = useState<string>('');
+  const [autoOpenJournal, setAutoOpenJournal] = useState(false);
+  const [printOpen, setPrintOpen] = useState(false);
+  const [printDocType, setPrintDocType] = useState<PrintDocType>('grades');
+  const [seedingCloud, setSeedingCloud] = useState(false);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [confirmState, setConfirmState] = useState<{
+    open: boolean;
+    title: string;
+    description: string;
+    danger?: boolean;
+    onConfirm: () => void;
+  }>({ open: false, title: '', description: '', onConfirm: () => {} });
+
+  const notify = useCallback((type: ToastType, message: string) => {
+    const id = createSafeId('toast');
+    setToasts((prev) => [...prev.slice(-3), { id, type, message }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3600);
+  }, []);
+
+  // Theme sync
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode);
+    try {
+      localStorage.setItem('edulog_theme', darkMode ? 'dark' : 'light');
+    } catch {
+      // ignore
+    }
+  }, [darkMode]);
+
+  // Online/offline listeners
+  useEffect(() => {
+    const onOnline = () => {
+      setOnline(true);
+      notify('success', 'Koneksi kembali aktif.');
+    };
+    const onOffline = () => {
+      setOnline(false);
+      notify('warning', 'Anda sedang offline. Perubahan disimpan sebagai draf lokal.');
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [notify]);
+
+  // Initial Firebase connection probe & auth subscription
+  useEffect(() => {
+    testConnection();
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      setFirebaseUser(fbUser);
+      if (fbUser && mode !== 'demo') {
+        try {
+          const profile = await fetchCloudUserProfile(fbUser.uid);
+          if (profile) {
+            setCurrentUser(profile);
+            setMode('cloud');
+            setNeedsOnboarding(false);
+            if (profile.status === 'active') {
+              const cloudSnap = await fetchCloudSnapshotForUser(profile);
+              setSnapshot(cloudSnap);
+            }
+          } else {
+            const gs = await fetchCloudGlobalSettings();
+            setSnapshot((prev) => ({ ...prev, settings: gs }));
+            setNeedsOnboarding(true);
+          }
+        } catch (err) {
+          console.error(err);
+          notify('error', 'Gagal memuat profil cloud. Anda tetap dapat menggunakan mode demo.');
+        }
+      }
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  // Persist local snapshot in demo mode
+  const updateLocal = useCallback((updater: (prev: AppDataSnapshot) => AppDataSnapshot) => {
+    setSnapshot((prev) => {
+      const next = updater(prev);
+      saveLocalSnapshot(next);
+      return next;
+    });
+  }, []);
+
+  const addLocalAudit = useCallback(
+    (actor: UserProfile, action: string, target: string, details: string) => {
+      updateLocal((prev) => ({
+        ...prev,
+        auditLogs: [
+          {
+            id: createSafeId('log'),
+            actorUid: actor.uid,
+            actorName: actor.fullName,
+            action,
+            target,
+            details,
+            createdAt: new Date().toISOString(),
+          },
+          ...prev.auditLogs,
+        ].slice(0, 100),
+      }));
+    },
+    [updateLocal],
+  );
+
+  // Scoped data for active teacher (strict ownerId isolation!)
+  const userClasses = useMemo(() => {
+    if (!currentUser) return [];
+    return snapshot.classes.filter((c) => c.ownerId === currentUser.uid);
+  }, [snapshot.classes, currentUser]);
+
+  useEffect(() => {
+    if (userClasses.length === 0) {
+      setSelectedClassId('');
+    } else if (!userClasses.some((c) => c.id === selectedClassId)) {
+      setSelectedClassId(userClasses[0].id);
+    }
+  }, [userClasses, selectedClassId]);
+
+  const activeClass = useMemo(
+    () => userClasses.find((c) => c.id === selectedClassId) || null,
+    [userClasses, selectedClassId],
+  );
+
+  const userStudents = useMemo(
+    () => (currentUser ? snapshot.students.filter((s) => s.ownerId === currentUser.uid) : []),
+    [snapshot.students, currentUser],
+  );
+  const classStudents = useMemo(
+    () => userStudents.filter((s) => s.classId === selectedClassId),
+    [userStudents, selectedClassId],
+  );
+  const userTps = useMemo(
+    () => (currentUser ? snapshot.learningObjectives.filter((t) => t.ownerId === currentUser.uid) : []),
+    [snapshot.learningObjectives, currentUser],
+  );
+  const classTps = useMemo(
+    () => userTps.filter((t) => t.classId === selectedClassId),
+    [userTps, selectedClassId],
+  );
+  const classAttendance = useMemo(
+    () =>
+      currentUser
+        ? snapshot.attendance.filter(
+            (a) => a.ownerId === currentUser.uid && a.classId === selectedClassId,
+          )
+        : [],
+    [snapshot.attendance, currentUser, selectedClassId],
+  );
+  const classGrades = useMemo(
+    () =>
+      currentUser
+        ? snapshot.grades.filter(
+            (g) => g.ownerId === currentUser.uid && g.classId === selectedClassId,
+          )
+        : [],
+    [snapshot.grades, currentUser, selectedClassId],
+  );
+  const classJournals = useMemo(
+    () =>
+      currentUser
+        ? snapshot.journals.filter(
+            (j) => j.ownerId === currentUser.uid && j.classId === selectedClassId,
+          )
+        : [],
+    [snapshot.journals, currentUser, selectedClassId],
+  );
+
+  // Auth handlers
+  const handleGoogleLogin = async () => {
+    setAuthLoading(true);
+    try {
+      const cred = await signInWithGoogle();
+      const fbUser = cred.user;
+      setFirebaseUser(fbUser);
+      const profile = await fetchCloudUserProfile(fbUser.uid);
+      if (profile) {
+        setCurrentUser(profile);
+        setMode('cloud');
+        setNeedsOnboarding(false);
+        if (profile.status === 'active') {
+          const cloudSnap = await fetchCloudSnapshotForUser(profile);
+          setSnapshot(cloudSnap);
+          await appendCloudAuditLog(profile, 'LOGIN', 'Google Auth', 'Berhasil masuk ke EduLog Pro.');
+        }
+        notify('success', `Selamat datang, ${profile.fullName}!`);
+      } else {
+        const gs = await fetchCloudGlobalSettings();
+        setSnapshot((prev) => ({ ...prev, settings: gs }));
+        setNeedsOnboarding(true);
+      }
+    } catch (err) {
+      console.error(err);
+      notify('error', 'Login Google dibatalkan atau gagal. Silakan coba lagi.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleCompleteOnboarding = async (payload: {
+    fullName: string;
+    nip: string;
+    schoolName: string;
+    educationLevel: EducationLevel;
+    subject: string;
+  }) => {
+    if (!firebaseUser || !firebaseUser.email) return;
+    setAuthLoading(true);
+    try {
+      const gs = snapshot.settings || DEFAULT_GLOBAL_SETTINGS;
+      const profile = buildDefaultUserProfile(
+        firebaseUser.uid,
+        firebaseUser.email,
+        { ...payload, avatarUrl: firebaseUser.photoURL || '' },
+        gs.registrationMode,
+      );
+      await upsertCloudUserProfile(profile);
+      await appendCloudAuditLog(profile, 'REGISTER', profile.email, `Pendaftaran guru baru (${profile.status}).`);
+      setCurrentUser(profile);
+      setMode('cloud');
+      setNeedsOnboarding(false);
+      if (profile.status === 'active') {
+        const cloudSnap = await fetchCloudSnapshotForUser(profile);
+        setSnapshot(cloudSnap);
+        notify('success', 'Profil tersimpan dan akun Anda langsung aktif.');
+      } else {
+        notify('info', 'Pendaftaran berhasil! Akun menunggu persetujuan Admin.');
+      }
+    } catch (err) {
+      console.error(err);
+      notify('error', 'Gagal menyimpan profil ke cloud.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleEnterDemo = (uid: string) => {
+    const localSnap = loadLocalSnapshot();
+    const found = localSnap.users.find((u) => u.uid === uid) || localSnap.users[0];
+    setSnapshot(localSnap);
+    setCurrentUser(found);
+    setMode('demo');
+    setNeedsOnboarding(false);
+    setActiveTab('dashboard');
+    notify('info', `Masuk sebagai ${found.fullName} (Mode Demo Lokal).`);
+  };
+
+  const handleDemoRegister = (payload: {
+    fullName: string;
+    nip: string;
+    email: string;
+    schoolName: string;
+    educationLevel: EducationLevel;
+    subject: string;
+  }) => {
+    const localSnap = loadLocalSnapshot();
+    const newUid = createSafeId('guru');
+    const profile = buildDefaultUserProfile(newUid, payload.email, payload, localSnap.settings.registrationMode);
+    const seedTeacher =
+      profile.status === 'active'
+        ? buildSeedTeacherData(profile.uid, profile.fullName, profile.nip)
+        : null;
+    const nextSnap: AppDataSnapshot = {
+      ...localSnap,
+      users: [...localSnap.users, profile],
+      classes: seedTeacher ? [...localSnap.classes, ...seedTeacher.classes] : localSnap.classes,
+      students: seedTeacher ? [...localSnap.students, ...seedTeacher.students] : localSnap.students,
+      learningObjectives: seedTeacher
+        ? [...localSnap.learningObjectives, ...seedTeacher.learningObjectives]
+        : localSnap.learningObjectives,
+      attendance: seedTeacher ? [...localSnap.attendance, ...seedTeacher.attendance] : localSnap.attendance,
+      grades: seedTeacher ? [...localSnap.grades, ...seedTeacher.grades] : localSnap.grades,
+      journals: seedTeacher ? [...localSnap.journals, ...seedTeacher.journals] : localSnap.journals,
+      auditLogs: [
+        {
+          id: createSafeId('log'),
+          actorUid: profile.uid,
+          actorName: profile.fullName,
+          action: 'REGISTER',
+          target: profile.email,
+          details: `Registrasi akun guru baru (${profile.status}).`,
+          createdAt: new Date().toISOString(),
+        },
+        ...localSnap.auditLogs,
+      ],
+    };
+    saveLocalSnapshot(nextSnap);
+    setSnapshot(nextSnap);
+    setCurrentUser(profile);
+    setMode('demo');
+    setActiveTab('dashboard');
+    notify(
+      profile.status === 'active' ? 'success' : 'info',
+      profile.status === 'active'
+        ? 'Akun demo berhasil dibuat dan langsung aktif!'
+        : 'Akun terdaftar dengan status pending. Setujui via Demo Admin untuk mengaktifkan.',
+    );
+  };
+
+  const handleSignOut = async () => {
+    if (mode === 'cloud') {
+      await logOutFirebase();
+    }
+    setCurrentUser(null);
+    setMode('none');
+    setNeedsOnboarding(false);
+    setActiveTab('dashboard');
+  };
+
+  // Seed Cloud Demo Data for current teacher
+  const handleSeedCloud = async () => {
+    if (!currentUser || mode !== 'cloud') return;
+    setSeedingCloud(true);
+    try {
+      await seedCloudWorkspaceForTeacher(currentUser);
+      const updated = await fetchCloudSnapshotForUser(currentUser);
+      setSnapshot(updated);
+      notify('success', 'Data contoh (10 siswa, 3 TP, nilai, absensi, 3 jurnal) dimuat ke cloud!');
+    } catch (err) {
+      console.error(err);
+      notify('error', 'Gagal memuat data contoh ke Firestore.');
+    } finally {
+      setSeedingCloud(false);
+    }
+  };
+
+  // CRUD Handlers (Cloud or Local Demo via unified adapter)
+  const handleSaveClass = async (cls: SchoolClass) => {
+    if (mode === 'cloud') {
+      await cloudPutDoc('classes', cls);
+      setSnapshot((prev) => ({
+        ...prev,
+        classes: prev.classes.some((c) => c.id === cls.id)
+          ? prev.classes.map((c) => (c.id === cls.id ? cls : c))
+          : [...prev.classes, cls],
+      }));
+    } else {
+      updateLocal((prev) => ({
+        ...prev,
+        classes: prev.classes.some((c) => c.id === cls.id)
+          ? prev.classes.map((c) => (c.id === cls.id ? cls : c))
+          : [...prev.classes, cls],
+      }));
+    }
+    notify('success', `Kelas ${cls.name} berhasil disimpan.`);
+  };
+
+  const handleDeleteClass = (classId: string) => {
+    const target = snapshot.classes.find((c) => c.id === classId);
+    setConfirmState({
+      open: true,
+      title: `Hapus Kelas ${target?.name || ''}?`,
+      description: 'Seluruh siswa, TP, nilai, absensi, dan jurnal pada kelas ini akan ikut dihapus.',
+      danger: true,
+      onConfirm: async () => {
+        setConfirmState((s) => ({ ...s, open: false }));
+        if (mode === 'cloud') {
+          await cloudDeleteDoc('classes', classId);
+        }
+        const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+          ...prev,
+          classes: prev.classes.filter((c) => c.id !== classId),
+          students: prev.students.filter((s) => s.classId !== classId),
+          learningObjectives: prev.learningObjectives.filter((t) => t.classId !== classId),
+          attendance: prev.attendance.filter((a) => a.classId !== classId),
+          grades: prev.grades.filter((g) => g.classId !== classId),
+          journals: prev.journals.filter((j) => j.classId !== classId),
+        });
+        if (mode === 'cloud') setSnapshot(apply);
+        else updateLocal(apply);
+        notify('info', 'Kelas berhasil dihapus.');
+      },
+    });
+  };
+
+  const handleDuplicateClass = async (source: SchoolClass) => {
+    if (!currentUser) return;
+    const now = new Date().toISOString();
+    const newClassId = createSafeId('cls');
+    const copyClass: SchoolClass = {
+      ...source,
+      id: newClassId,
+      name: `${source.name} (Salinan)`,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const sourceTps = userTps.filter((t) => t.classId === source.id);
+    const copiedTps: LearningObjective[] = sourceTps.map((t) => ({
+      ...t,
+      id: createSafeId('tp'),
+      classId: newClassId,
+      createdAt: now,
+      updatedAt: now,
+    }));
+
+    if (mode === 'cloud') {
+      await cloudPutDoc('classes', copyClass);
+      await Promise.all(copiedTps.map((tp) => cloudPutDoc('learningObjectives', tp)));
+      setSnapshot((prev) => ({
+        ...prev,
+        classes: [...prev.classes, copyClass],
+        learningObjectives: [...prev.learningObjectives, ...copiedTps],
+      }));
+    } else {
+      updateLocal((prev) => ({
+        ...prev,
+        classes: [...prev.classes, copyClass],
+        learningObjectives: [...prev.learningObjectives, ...copiedTps],
+      }));
+    }
+    setSelectedClassId(newClassId);
+    notify('success', `Kelas diduplikasi beserta ${copiedTps.length} Tujuan Pembelajaran.`);
+  };
+
+  const handleCopyTpsFromClass = async (sourceClassId: string, targetClassId: string) => {
+    const now = new Date().toISOString();
+    const sourceTps = userTps.filter((t) => t.classId === sourceClassId);
+    const copied: LearningObjective[] = sourceTps.map((t) => ({
+      ...t,
+      id: createSafeId('tp'),
+      classId: targetClassId,
+      createdAt: now,
+      updatedAt: now,
+    }));
+    if (mode === 'cloud') {
+      await Promise.all(copied.map((tp) => cloudPutDoc('learningObjectives', tp)));
+      setSnapshot((prev) => ({
+        ...prev,
+        learningObjectives: [...prev.learningObjectives, ...copied],
+      }));
+    } else {
+      updateLocal((prev) => ({
+        ...prev,
+        learningObjectives: [...prev.learningObjectives, ...copied],
+      }));
+    }
+    notify('success', `${copied.length} Tujuan Pembelajaran disalin ke kelas aktif.`);
+  };
+
+  const handleSaveStudent = async (stu: Student) => {
+    if (mode === 'cloud') {
+      await cloudPutDoc('students', stu);
+      setSnapshot((prev) => ({
+        ...prev,
+        students: prev.students.some((s) => s.id === stu.id)
+          ? prev.students.map((s) => (s.id === stu.id ? stu : s))
+          : [...prev.students, stu],
+      }));
+    } else {
+      updateLocal((prev) => ({
+        ...prev,
+        students: prev.students.some((s) => s.id === stu.id)
+          ? prev.students.map((s) => (s.id === stu.id ? stu : s))
+          : [...prev.students, stu],
+      }));
+    }
+    notify('success', `Data siswa ${stu.name} disimpan.`);
+  };
+
+  const handleBulkImportStudents = async (newStudents: Student[]) => {
+    if (mode === 'cloud') {
+      await Promise.all(newStudents.map((s) => cloudPutDoc('students', s)));
+      setSnapshot((prev) => ({ ...prev, students: [...prev.students, ...newStudents] }));
+    } else {
+      updateLocal((prev) => ({ ...prev, students: [...prev.students, ...newStudents] }));
+    }
+    notify('success', `${newStudents.length} siswa berhasil diimpor dari CSV.`);
+  };
+
+  const handleDeleteStudent = (studentId: string) => {
+    setConfirmState({
+      open: true,
+      title: 'Hapus Siswa?',
+      description: 'Siswa akan dihapus dari kelas beserta data nilainya.',
+      danger: true,
+      onConfirm: async () => {
+        setConfirmState((s) => ({ ...s, open: false }));
+        if (mode === 'cloud') await cloudDeleteDoc('students', studentId);
+        const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+          ...prev,
+          students: prev.students.filter((s) => s.id !== studentId),
+          grades: prev.grades.filter((g) => g.studentId !== studentId),
+        });
+        if (mode === 'cloud') setSnapshot(apply);
+        else updateLocal(apply);
+        notify('info', 'Siswa berhasil dihapus.');
+      },
+    });
+  };
+
+  const handleSaveAttendance = async (sheet: AttendanceSheet) => {
+    if (mode === 'cloud') {
+      await cloudPutDoc('attendance', sheet);
+      setSnapshot((prev) => ({
+        ...prev,
+        attendance: prev.attendance.some((a) => a.id === sheet.id)
+          ? prev.attendance.map((a) => (a.id === sheet.id ? sheet : a))
+          : [...prev.attendance, sheet],
+      }));
+    } else {
+      updateLocal((prev) => ({
+        ...prev,
+        attendance: prev.attendance.some((a) => a.id === sheet.id)
+          ? prev.attendance.map((a) => (a.id === sheet.id ? sheet : a))
+          : [...prev.attendance, sheet],
+      }));
+    }
+    notify('success', `Kehadiran tanggal ${sheet.date} berhasil disimpan.`);
+  };
+
+  const handleSaveTp = async (tp: LearningObjective) => {
+    if (mode === 'cloud') {
+      await cloudPutDoc('learningObjectives', tp);
+      setSnapshot((prev) => ({
+        ...prev,
+        learningObjectives: prev.learningObjectives.some((t) => t.id === tp.id)
+          ? prev.learningObjectives.map((t) => (t.id === tp.id ? tp : t))
+          : [...prev.learningObjectives, tp],
+      }));
+    } else {
+      updateLocal((prev) => ({
+        ...prev,
+        learningObjectives: prev.learningObjectives.some((t) => t.id === tp.id)
+          ? prev.learningObjectives.map((t) => (t.id === tp.id ? tp : t))
+          : [...prev.learningObjectives, tp],
+      }));
+    }
+    notify('success', `Tujuan Pembelajaran ${tp.code} disimpan.`);
+  };
+
+  const handleDeleteTp = (tpId: string) => {
+    setConfirmState({
+      open: true,
+      title: 'Hapus Tujuan Pembelajaran?',
+      description: 'Kolom penilaian pada TP ini akan dihapus dari rekap nilai akhir.',
+      danger: true,
+      onConfirm: async () => {
+        setConfirmState((s) => ({ ...s, open: false }));
+        if (mode === 'cloud') await cloudDeleteDoc('learningObjectives', tpId);
+        const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+          ...prev,
+          learningObjectives: prev.learningObjectives.filter((t) => t.id !== tpId),
+        });
+        if (mode === 'cloud') setSnapshot(apply);
+        else updateLocal(apply);
+        notify('info', 'TP berhasil dihapus.');
+      },
+    });
+  };
+
+  const handleSaveGrade = async (grade: StudentGrade) => {
+    if (mode === 'cloud') {
+      await cloudPutDoc('grades', grade);
+      setSnapshot((prev) => ({
+        ...prev,
+        grades: prev.grades.some((g) => g.id === grade.id)
+          ? prev.grades.map((g) => (g.id === grade.id ? grade : g))
+          : [...prev.grades, grade],
+      }));
+    } else {
+      updateLocal((prev) => ({
+        ...prev,
+        grades: prev.grades.some((g) => g.id === grade.id)
+          ? prev.grades.map((g) => (g.id === grade.id ? grade : g))
+          : [...prev.grades, grade],
+      }));
+    }
+  };
+
+  const handleSaveJournal = async (journal: TeachingJournal) => {
+    if (mode === 'cloud') {
+      await cloudPutDoc('journals', journal);
+      setSnapshot((prev) => ({
+        ...prev,
+        journals: prev.journals.some((j) => j.id === journal.id)
+          ? prev.journals.map((j) => (j.id === journal.id ? journal : j))
+          : [...prev.journals, journal],
+      }));
+    } else {
+      updateLocal((prev) => ({
+        ...prev,
+        journals: prev.journals.some((j) => j.id === journal.id)
+          ? prev.journals.map((j) => (j.id === journal.id ? journal : j))
+          : [...prev.journals, journal],
+      }));
+    }
+    notify('success', 'Jurnal mengajar & refleksi berhasil disimpan.');
+  };
+
+  const handleDeleteJournal = (id: string) => {
+    setConfirmState({
+      open: true,
+      title: 'Hapus Jurnal Mengajar?',
+      description: 'Tindakan ini tidak dapat dibatalkan.',
+      danger: true,
+      onConfirm: async () => {
+        setConfirmState((s) => ({ ...s, open: false }));
+        if (mode === 'cloud') await cloudDeleteDoc('journals', id);
+        const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+          ...prev,
+          journals: prev.journals.filter((j) => j.id !== id),
+        });
+        if (mode === 'cloud') setSnapshot(apply);
+        else updateLocal(apply);
+        notify('info', 'Jurnal dihapus.');
+      },
+    });
+  };
+
+  const handleSaveProfile = async (patch: Partial<UserProfile>) => {
+    if (!currentUser) return;
+    const updated: UserProfile = { ...currentUser, ...patch, updatedAt: new Date().toISOString() };
+    if (mode === 'cloud') {
+      await updateCloudUserProfile(currentUser.uid, patch);
+      setSnapshot((prev) => ({
+        ...prev,
+        users: prev.users.map((u) => (u.uid === updated.uid ? updated : u)),
+      }));
+    } else {
+      updateLocal((prev) => ({
+        ...prev,
+        users: prev.users.map((u) => (u.uid === updated.uid ? updated : u)),
+      }));
+    }
+    setCurrentUser(updated);
+    notify('success', 'Pengaturan kop surat & profil berhasil disimpan.');
+  };
+
+  // Admin actions
+  const handleUpdateTeacherStatus = async (uid: string, status: AccountStatus) => {
+    if (mode === 'cloud') {
+      await updateCloudUserProfile(uid, { status });
+      setSnapshot((prev) => ({
+        ...prev,
+        users: prev.users.map((u) => (u.uid === uid ? { ...u, status } : u)),
+      }));
+      if (currentUser) await appendCloudAuditLog(currentUser, 'UPDATE_STATUS', uid, `Status diubah menjadi ${status}`);
+    } else {
+      updateLocal((prev) => ({
+        ...prev,
+        users: prev.users.map((u) => (u.uid === uid ? { ...u, status } : u)),
+      }));
+      if (currentUser) addLocalAudit(currentUser, 'UPDATE_STATUS', uid, `Status guru diubah menjadi ${status}.`);
+    }
+    notify('success', `Status akun guru berhasil diubah menjadi ${status}.`);
+  };
+
+  const handleUpdateTeacherRole = async (uid: string, role: UserRole) => {
+    if (mode === 'cloud') {
+      await updateCloudUserProfile(uid, { role });
+      setSnapshot((prev) => ({
+        ...prev,
+        users: prev.users.map((u) => (u.uid === uid ? { ...u, role } : u)),
+      }));
+    } else {
+      updateLocal((prev) => ({
+        ...prev,
+        users: prev.users.map((u) => (u.uid === uid ? { ...u, role } : u)),
+      }));
+      if (currentUser) addLocalAudit(currentUser, 'UPDATE_ROLE', uid, `Role diubah menjadi ${role}.`);
+    }
+    notify('success', `Role akun berhasil diperbarui ke ${role}.`);
+  };
+
+  const handleSaveGlobalSettings = async (settings: GlobalSettings) => {
+    if (mode === 'cloud') {
+      await saveCloudGlobalSettings(settings);
+      if (currentUser) await appendCloudAuditLog(currentUser, 'UPDATE_SETTINGS', 'Global', `Mode registrasi: ${settings.registrationMode}`);
+      setSnapshot((prev) => ({ ...prev, settings }));
+    } else {
+      updateLocal((prev) => ({ ...prev, settings }));
+      if (currentUser) addLocalAudit(currentUser, 'UPDATE_SETTINGS', 'Global', `Mode registrasi: ${settings.registrationMode}.`);
+    }
+    notify('success', 'Pengaturan global berhasil diperbarui.');
+  };
+
+  const handleResetDemo = () => {
+    setConfirmState({
+      open: true,
+      title: 'Reset Data Demo?',
+      description: 'Seluruh perubahan lokal akan dikembalikan ke data awal contoh.',
+      danger: true,
+      onConfirm: () => {
+        setConfirmState((s) => ({ ...s, open: false }));
+        const fresh = resetLocalSnapshot();
+        setSnapshot(fresh);
+        if (currentUser) {
+          const updated = fresh.users.find((u) => u.uid === currentUser.uid) || fresh.users[0];
+          setCurrentUser(updated);
+        }
+        notify('info', 'Data demo dikembalikan ke kondisi awal.');
+      },
+    });
+  };
+
+  const openPrintWithType = (docType: PrintDocType) => {
+    if (!activeClass) {
+      notify('warning', 'Pilih atau buat kelas terlebih dahulu sebelum mencetak F4.');
+      return;
+    }
+    setPrintDocType(docType);
+    setPrintOpen(true);
+  };
+
+  if (!authReady && mode === 'none') {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
+        <div className="text-center space-y-3">
+          <div className="w-10 h-10 rounded-xl bg-indigo-600/15 skeleton mx-auto" />
+          <p className="text-sm font-medium text-slate-500">Memuat EduLog Pro...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Unauthenticated, Onboarding, or Pending/Suspended Gate
+  if (!currentUser || needsOnboarding || currentUser.status !== 'active') {
+    return (
+      <>
+        <LandingAuth
+          darkMode={darkMode}
+          onToggleDark={() => setDarkMode((d) => !d)}
+          registrationMode={snapshot.settings.registrationMode}
+          authLoading={authLoading}
+          needsOnboardingEmail={needsOnboarding ? firebaseUser?.email || null : null}
+          needsOnboardingName={needsOnboarding ? firebaseUser?.displayName || null : null}
+          onGoogleLogin={handleGoogleLogin}
+          onCompleteGoogleOnboarding={handleCompleteOnboarding}
+          onCancelOnboarding={handleSignOut}
+          onEnterDemo={handleEnterDemo}
+          onDemoRegister={handleDemoRegister}
+          pendingUser={currentUser && currentUser.status !== 'active' ? currentUser : null}
+          onSignOut={handleSignOut}
+          demoUsers={snapshot.users}
+        />
+        <ToastContainer
+          toasts={toasts}
+          onDismiss={(id) => setToasts((p) => p.filter((t) => t.id !== id))}
+        />
+      </>
+    );
+  }
+
+  return (
+    <>
+      <LayoutShell
+        user={currentUser}
+        mode={mode === 'cloud' ? 'cloud' : 'demo'}
+        online={online}
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        classes={userClasses}
+        selectedClassId={selectedClassId}
+        onSelectClassId={setSelectedClassId}
+        darkMode={darkMode}
+        onToggleDark={() => setDarkMode((d) => !d)}
+        onOpenPrint={() =>
+          openPrintWithType(
+            activeTab === 'attendance'
+              ? 'attendance'
+              : activeTab === 'journals'
+                ? 'journals'
+                : 'grades',
+          )
+        }
+        onQuickAction={(action) => {
+          if (action === 'attendance') {
+            setActiveTab('attendance');
+          } else {
+            setActiveTab('journals');
+            setAutoOpenJournal(true);
+          }
+        }}
+        onSignOut={handleSignOut}
+      >
+        {activeTab === 'dashboard' && (
+          <DashboardView
+            user={currentUser}
+            settings={snapshot.settings}
+            activeClass={activeClass}
+            students={classStudents}
+            tps={classTps}
+            attendanceSheets={classAttendance}
+            grades={classGrades}
+            journals={classJournals}
+            onNavigate={setActiveTab}
+            onOpenPrint={() => openPrintWithType('combined')}
+            onSeedDemo={mode === 'cloud' ? handleSeedCloud : undefined}
+            seeding={seedingCloud}
+          />
+        )}
+
+        {activeTab === 'classes' && (
+          <ClassesStudentsView
+            user={currentUser}
+            settings={snapshot.settings}
+            classes={userClasses}
+            selectedClassId={selectedClassId}
+            onSelectClassId={setSelectedClassId}
+            students={userStudents}
+            allTps={userTps}
+            onSaveClass={handleSaveClass}
+            onDeleteClass={handleDeleteClass}
+            onDuplicateClass={handleDuplicateClass}
+            onSaveStudent={handleSaveStudent}
+            onBulkImportStudents={handleBulkImportStudents}
+            onDeleteStudent={handleDeleteStudent}
+            onCopyTpsFromClass={handleCopyTpsFromClass}
+            notify={notify}
+          />
+        )}
+
+        {activeTab === 'attendance' && (
+          <AttendanceView
+            user={currentUser}
+            activeClass={activeClass}
+            students={classStudents}
+            attendanceSheets={classAttendance}
+            onSaveAttendance={handleSaveAttendance}
+            onOpenPrint={() => openPrintWithType('attendance')}
+            notify={notify}
+          />
+        )}
+
+        {activeTab === 'grades' && (
+          <GradebookView
+            user={currentUser}
+            activeClass={activeClass}
+            students={classStudents}
+            tps={classTps}
+            grades={classGrades}
+            onSaveClass={handleSaveClass}
+            onSaveTp={handleSaveTp}
+            onDeleteTp={handleDeleteTp}
+            onSaveGrade={handleSaveGrade}
+            onOpenPrint={() => openPrintWithType('grades')}
+            notify={notify}
+          />
+        )}
+
+        {activeTab === 'journals' && (
+          <JournalsView
+            user={currentUser}
+            activeClass={activeClass}
+            tps={classTps}
+            journals={classJournals}
+            autoOpenNew={autoOpenJournal}
+            onAutoOpenHandled={() => setAutoOpenJournal(false)}
+            onSaveJournal={handleSaveJournal}
+            onDeleteJournal={handleDeleteJournal}
+            onOpenPrint={() => openPrintWithType('journals')}
+            notify={notify}
+          />
+        )}
+
+        {activeTab === 'settings' && (
+          <LetterheadSettingsView
+            user={currentUser}
+            mode={mode === 'cloud' ? 'cloud' : 'demo'}
+            snapshot={snapshot}
+            onSaveProfile={handleSaveProfile}
+            onResetDemo={mode === 'demo' ? handleResetDemo : undefined}
+            notify={notify}
+          />
+        )}
+
+        {activeTab === 'admin' && currentUser.role === 'admin' && (
+          <AdminView
+            snapshot={snapshot}
+            currentUser={currentUser}
+            onUpdateTeacherStatus={handleUpdateTeacherStatus}
+            onUpdateTeacherRole={handleUpdateTeacherRole}
+            onSaveGlobalSettings={handleSaveGlobalSettings}
+          />
+        )}
+      </LayoutShell>
+
+      <F4PrintModal
+        open={printOpen}
+        onClose={() => setPrintOpen(false)}
+        user={currentUser}
+        activeClass={activeClass}
+        students={classStudents}
+        tps={classTps}
+        attendanceSheets={classAttendance}
+        grades={classGrades}
+        journals={classJournals}
+        initialDocType={printDocType}
+        onPrinted={(docType) => {
+          if (mode === 'cloud') {
+            appendCloudAuditLog(
+              currentUser,
+              'PRINT_F4',
+              activeClass?.name || '-',
+              `Mencetak dokumen ${docType} ukuran F4.`,
+            );
+          } else {
+            addLocalAudit(
+              currentUser,
+              'PRINT_F4',
+              activeClass?.name || '-',
+              `Mencetak dokumen ${docType} ukuran F4.`,
+            );
+          }
+        }}
+      />
+
+      <ConfirmModal
+        open={confirmState.open}
+        title={confirmState.title}
+        description={confirmState.description}
+        danger={confirmState.danger}
+        onConfirm={confirmState.onConfirm}
+        onCancel={() => setConfirmState((s) => ({ ...s, open: false }))}
+      />
+
+      <ToastContainer
+        toasts={toasts}
+        onDismiss={(id) => setToasts((p) => p.filter((t) => t.id !== id))}
+      />
+    </>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <EduLogApp />
+    </ErrorBoundary>
+  );
+}

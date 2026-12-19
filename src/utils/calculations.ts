@@ -1,0 +1,241 @@
+import type {
+  AttendanceSheet,
+  LearningObjective,
+  SchoolClass,
+  Student,
+  StudentGrade,
+} from '../types/edulog';
+
+export interface TpCalculation {
+  tpId: string;
+  code: string;
+  description: string;
+  formativeAvg: number | null;
+  summativeAvg: number | null;
+  tpFinal: number | null;
+}
+
+export interface StudentGradeSummary {
+  studentId: string;
+  perTp: TpCalculation[];
+  formativeOverall: number | null;
+  summativeOverall: number | null;
+  finalScore: number | null;
+  predicate: 'A' | 'B' | 'C' | 'D' | '-';
+  isComplete: boolean; // Tuntas / KKTP
+  highestTp: TpCalculation | null;
+  lowestTp: TpCalculation | null;
+  competencyDescription: string;
+}
+
+export interface AttendanceSummary {
+  studentId: string;
+  H: number;
+  S: number;
+  I: number;
+  A: number;
+  totalDays: number;
+  percentage: number;
+}
+
+export function averageNumbers(values: Array<number | null | undefined>): number | null {
+  const valid = values.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+  if (valid.length === 0) return null;
+  const sum = valid.reduce((acc, v) => acc + v, 0);
+  return Math.round((sum / valid.length) * 10) / 10;
+}
+
+export function getPredicate(score: number | null, kktp: number): 'A' | 'B' | 'C' | 'D' | '-' {
+  if (score === null) return '-';
+  if (score >= Math.max(90, kktp + 15)) return 'A';
+  if (score >= kktp + 6) return 'B';
+  if (score >= kktp) return 'C';
+  return 'D';
+}
+
+export function calculateStudentGradeSummary(
+  schoolClass: SchoolClass,
+  student: Student,
+  tps: LearningObjective[],
+  grade?: StudentGrade,
+): StudentGradeSummary {
+  const weights = schoolClass.weights;
+  const perTp: TpCalculation[] = tps.map((tp) => {
+    const entry = grade?.tpScores?.[tp.id];
+    const formVals = tp.formativeColumns.map((col) => entry?.formative?.[col] ?? null);
+    const sumVals = tp.summativeColumns.map((col) => entry?.summative?.[col] ?? null);
+    const formativeAvg = averageNumbers(formVals);
+    const summativeAvg = averageNumbers(sumVals);
+
+    let tpFinal: number | null = null;
+    if (formativeAvg !== null && summativeAvg !== null) {
+      const total = weights.formativeWeight + weights.summativeWeight || 100;
+      tpFinal =
+        Math.round(
+          ((formativeAvg * weights.formativeWeight + summativeAvg * weights.summativeWeight) /
+            total) *
+            10,
+        ) / 10;
+    } else if (summativeAvg !== null) {
+      tpFinal = summativeAvg;
+    } else if (formativeAvg !== null) {
+      tpFinal = formativeAvg;
+    }
+
+    return {
+      tpId: tp.id,
+      code: tp.code,
+      description: tp.description,
+      formativeAvg,
+      summativeAvg,
+      tpFinal,
+    };
+  });
+
+  const formativeOverall = averageNumbers(perTp.map((x) => x.formativeAvg));
+  const summativeOverall = averageNumbers(perTp.map((x) => x.summativeAvg));
+
+  // Weighted TP average
+  let weightedSum = 0;
+  let weightTotal = 0;
+  tps.forEach((tp, idx) => {
+    const val = perTp[idx]?.tpFinal;
+    if (val !== null) {
+      const w = tp.weight > 0 ? tp.weight : 1;
+      weightedSum += val * w;
+      weightTotal += w;
+    }
+  });
+  const baseTpScore = weightTotal > 0 ? weightedSum / weightTotal : null;
+
+  let finalScore: number | null = null;
+  if (weights.useStsSas) {
+    const sts = typeof grade?.sts === 'number' ? grade.sts : null;
+    const sas = typeof grade?.sas === 'number' ? grade.sas : null;
+    const parts: Array<{ val: number; w: number }> = [];
+    const tpShare = Math.max(0, 100 - weights.stsWeight - weights.sasWeight);
+    if (baseTpScore !== null && tpShare > 0) parts.push({ val: baseTpScore, w: tpShare });
+    if (sts !== null && weights.stsWeight > 0) parts.push({ val: sts, w: weights.stsWeight });
+    if (sas !== null && weights.sasWeight > 0) parts.push({ val: sas, w: weights.sasWeight });
+    if (parts.length > 0) {
+      const denom = parts.reduce((acc, p) => acc + p.w, 0);
+      finalScore =
+        Math.round((parts.reduce((acc, p) => acc + p.val * p.w, 0) / denom) * 10) / 10;
+    }
+  } else {
+    finalScore = baseTpScore !== null ? Math.round(baseTpScore * 10) / 10 : null;
+  }
+
+  const scoredTps = perTp.filter((p) => p.tpFinal !== null);
+  let highestTp: TpCalculation | null = null;
+  let lowestTp: TpCalculation | null = null;
+  if (scoredTps.length > 0) {
+    highestTp = [...scoredTps].sort((a, b) => (b.tpFinal ?? 0) - (a.tpFinal ?? 0))[0];
+    lowestTp = [...scoredTps].sort((a, b) => (a.tpFinal ?? 0) - (b.tpFinal ?? 0))[0];
+  }
+
+  let competencyDescription = 'Belum ada data nilai yang dimasukkan.';
+  if (highestTp && lowestTp) {
+    const highDesc = highestTp.description.replace(/\.$/, '').toLowerCase();
+    const lowDesc = lowestTp.description.replace(/\.$/, '').toLowerCase();
+    if (highestTp.tpId === lowestTp.tpId) {
+      competencyDescription =
+        (highestTp.tpFinal ?? 0) >= schoolClass.kktp
+          ? `Menunjukkan penguasaan yang baik dalam ${highDesc}.`
+          : `Perlu bimbingan lebih lanjut dalam ${highDesc}.`;
+    } else {
+      const lowPrefix =
+        (lowestTp.tpFinal ?? 0) >= schoolClass.kktp
+          ? 'dan cukup baik dalam'
+          : 'namun masih perlu bimbingan dalam';
+      competencyDescription = `Menunjukkan penguasaan sangat baik dalam ${highDesc}, ${lowPrefix} ${lowDesc}.`;
+    }
+  }
+
+  const predicate = getPredicate(finalScore, schoolClass.kktp);
+  const isComplete = finalScore !== null && finalScore >= schoolClass.kktp;
+
+  return {
+    studentId: student.id,
+    perTp,
+    formativeOverall,
+    summativeOverall,
+    finalScore,
+    predicate,
+    isComplete,
+    highestTp,
+    lowestTp,
+    competencyDescription,
+  };
+}
+
+export function calculateAttendanceSummary(
+  studentId: string,
+  sheets: AttendanceSheet[],
+): AttendanceSummary {
+  let H = 0;
+  let S = 0;
+  let I = 0;
+  let A = 0;
+  sheets.forEach((sheet) => {
+    const code = sheet.records[studentId];
+    if (code === 'H') H += 1;
+    else if (code === 'S') S += 1;
+    else if (code === 'I') I += 1;
+    else if (code === 'A') A += 1;
+  });
+  const totalDays = H + S + I + A;
+  const percentage = totalDays > 0 ? Math.round((H / totalDays) * 1000) / 10 : 100;
+  return { studentId, H, S, I, A, totalDays, percentage };
+}
+
+export function buildScoreDistribution(scores: Array<number | null>) {
+  const buckets = [
+    { range: '90–100', count: 0, fill: '#059669' },
+    { range: '80–89', count: 0, fill: '#4F46E5' },
+    { range: '70–79', count: 0, fill: '#0EA5E9' },
+    { range: '60–69', count: 0, fill: '#D97706' },
+    { range: '< 60', count: 0, fill: '#DC2626' },
+  ];
+  scores.forEach((s) => {
+    if (s === null) return;
+    if (s >= 90) buckets[0].count += 1;
+    else if (s >= 80) buckets[1].count += 1;
+    else if (s >= 70) buckets[2].count += 1;
+    else if (s >= 60) buckets[3].count += 1;
+    else buckets[4].count += 1;
+  });
+  return buckets;
+}
+
+export function downloadCsvFile(filename: string, headers: string[], rows: Array<Array<string | number>>) {
+  const escape = (cell: string | number) => {
+    const str = String(cell ?? '');
+    if (/[",\n;]/.test(str)) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  };
+  const csv = [headers.map(escape).join(','), ...rows.map((r) => r.map(escape).join(','))].join('\n');
+  const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export function downloadJsonFile(filename: string, data: unknown) {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}

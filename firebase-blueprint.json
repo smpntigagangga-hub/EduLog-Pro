@@ -1,0 +1,208 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Teacher or administrator account profile with school letterhead settings.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "nip": { "type": "string", "maxLength": 40 },
+        "schoolName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "educationLevel": { "type": "string", "enum": ["SD", "SMP", "SMA", "SMK"] },
+        "subject": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "guru"] },
+        "status": { "type": "string", "enum": ["active", "pending", "suspended"] },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "letterhead": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "fullName", "schoolName", "educationLevel", "role", "status", "createdAt", "updatedAt"]
+    },
+    "GlobalSettings": {
+      "title": "GlobalSettings",
+      "description": "System-wide configuration controlled by admin.",
+      "type": "object",
+      "properties": {
+        "registrationMode": { "type": "string", "enum": ["auto", "approval"] },
+        "defaultFormativeWeight": { "type": "number" },
+        "defaultSummativeWeight": { "type": "number" },
+        "defaultKktp": { "type": "number" },
+        "announcement": { "type": "string", "maxLength": 1000 },
+        "defaultAgencyName": { "type": "string", "maxLength": 200 },
+        "defaultSchoolName": { "type": "string", "maxLength": 200 },
+        "defaultAddress": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["registrationMode", "defaultFormativeWeight", "defaultSummativeWeight", "defaultKktp", "updatedAt"]
+    },
+    "SchoolClass": {
+      "title": "SchoolClass",
+      "description": "Class entity owned by a single teacher.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "academicYear": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "educationLevel": { "type": "string", "enum": ["SD", "SMP", "SMA", "SMK"] },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "teacherName": { "type": "string", "maxLength": 120 },
+        "kktp": { "type": "number" },
+        "weights": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "academicYear", "semester", "educationLevel", "subject", "kktp", "weights", "createdAt", "updatedAt"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Student record scoped to owner and class.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nis": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "gender": { "type": "string", "enum": ["L", "P"] },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "classId", "nis", "name", "gender", "active", "createdAt", "updatedAt"]
+    },
+    "LearningObjective": {
+      "title": "LearningObjective",
+      "description": "Tujuan Pembelajaran (TP) per class.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "weight": { "type": "number" },
+        "formativeColumns": { "type": "array" },
+        "summativeColumns": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "classId", "code", "description", "weight", "formativeColumns", "summativeColumns", "createdAt", "updatedAt"]
+    },
+    "AttendanceSheet": {
+      "title": "AttendanceSheet",
+      "description": "Daily attendance sheet for a class and date.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "records": { "type": "object" },
+        "notes": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "classId", "date", "records", "notes", "createdAt", "updatedAt"]
+    },
+    "StudentGrade": {
+      "title": "StudentGrade",
+      "description": "All formative, summative, STS, and SAS grades for a student in a class.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tpScores": { "type": "object" },
+        "sts": { "type": "number" },
+        "sas": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "classId", "studentId", "tpScores", "updatedAt"]
+    },
+    "TeachingJournal": {
+      "title": "TeachingJournal",
+      "description": "Daily teaching journal and teacher reflection entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "period": { "type": "string", "maxLength": 40 },
+        "topic": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "tpIds": { "type": "array" },
+        "method": { "type": "string", "maxLength": 200 },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "obstacles": { "type": "string", "maxLength": 1000 },
+        "reflectionGood": { "type": "string", "maxLength": 1000 },
+        "reflectionChallenge": { "type": "string", "maxLength": 1000 },
+        "reflectionFeedback": { "type": "string", "maxLength": 1000 },
+        "followUp": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["Terlaksana", "Sebagian", "Tertunda"] },
+        "resourceLink": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "classId", "date", "topic", "tpIds", "status", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable administrative audit log entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "target": { "type": "string", "maxLength": 160 },
+        "details": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorUid", "actorName", "action", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Teacher and admin user profiles (strict PII isolation)."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/GlobalSettings" },
+      "description": "Global application settings (registration mode, default kop surat, weights, announcement)."
+    },
+    "/classes/{classId}": {
+      "schema": { "$ref": "#/entities/SchoolClass" },
+      "description": "Teacher-owned classes."
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/Student" },
+      "description": "Students assigned to a class, owned by teacher."
+    },
+    "/learningObjectives/{tpId}": {
+      "schema": { "$ref": "#/entities/LearningObjective" },
+      "description": "Tujuan Pembelajaran (TP) scoped to class and teacher."
+    },
+    "/attendance/{attendanceId}": {
+      "schema": { "$ref": "#/entities/AttendanceSheet" },
+      "description": "Daily attendance records per class and date."
+    },
+    "/grades/{gradeId}": {
+      "schema": { "$ref": "#/entities/StudentGrade" },
+      "description": "Formative, summative, STS, and SAS grades per student in a class."
+    },
+    "/journals/{journalId}": {
+      "schema": { "$ref": "#/entities/TeachingJournal" },
+      "description": "Daily teaching journals and teacher reflections."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only audit trail for logins, exports, and admin setting changes."
+    }
+  }
+}

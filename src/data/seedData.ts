@@ -1,0 +1,398 @@
+import {
+  ADMIN_EMAIL,
+  DEFAULT_GLOBAL_SETTINGS,
+  DEFAULT_LETTERHEAD,
+  type AppDataSnapshot,
+  type AttendanceSheet,
+  type LearningObjective,
+  type SchoolClass,
+  type Student,
+  type StudentGrade,
+  type TeachingJournal,
+  type TpScoreEntry,
+  type UserProfile,
+} from '../types/edulog';
+
+export const SEED_ADMIN_UID = 'admin_indra_kusuma';
+export const SEED_GURU_1_UID = 'guru_siti_rahma';
+export const SEED_GURU_2_UID = 'guru_budi_santoso';
+
+export const HERO_CLASSROOM_IMG = '/src/assets/images/hero_edulog_classroom_1797636426422.jpg';
+export const AVATAR_ADMIN_IMG = '/src/assets/images/avatar_admin_indrakusuma_1797636426350.jpg';
+export const AVATAR_SITI_IMG = '/src/assets/images/avatar_guru_siti_1797636426552.jpg';
+export const AVATAR_BUDI_IMG = '/src/assets/images/avatar_guru_budi_1797636427069.jpg';
+
+const NOW = '2026-12-18T08:00:00.000Z';
+
+export function buildSeedTeacherData(ownerId: string, teacherName: string, teacherNip?: string) {
+  const classId1 = `${ownerId}_cls_8a`;
+  const classId2 = `${ownerId}_cls_8b`;
+
+  const classes: SchoolClass[] = [
+    {
+      id: classId1,
+      ownerId,
+      name: 'VIII-A',
+      academicYear: '2026/2027',
+      semester: 'Ganjil',
+      educationLevel: 'SMP',
+      subject: 'Matematika',
+      teacherName,
+      kktp: 75,
+      weights: {
+        formativeWeight: 40,
+        summativeWeight: 60,
+        useStsSas: true,
+        stsWeight: 15,
+        sasWeight: 25,
+      },
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+    {
+      id: classId2,
+      ownerId,
+      name: 'VIII-B',
+      academicYear: '2026/2027',
+      semester: 'Ganjil',
+      educationLevel: 'SMP',
+      subject: 'Matematika',
+      teacherName,
+      kktp: 75,
+      weights: {
+        formativeWeight: 40,
+        summativeWeight: 60,
+        useStsSas: false,
+        stsWeight: 0,
+        sasWeight: 0,
+      },
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+  ];
+
+  const rawStudents: Array<{ nis: string; name: string; gender: 'L' | 'P' }> = [
+    { nis: '262708001', name: 'Alya Putri Maharani', gender: 'P' },
+    { nis: '262708002', name: 'Bagas Pratama Wijaya', gender: 'L' },
+    { nis: '262708003', name: 'Citra Dewi Lestari', gender: 'P' },
+    { nis: '262708004', name: 'Dimas Arya Saputra', gender: 'L' },
+    { nis: '262708005', name: 'Eka Nabila Sari', gender: 'P' },
+    { nis: '262708006', name: 'Fajar Ramadhan Putra', gender: 'L' },
+    { nis: '262708007', name: 'Gita Cahya Ramadhani', gender: 'P' },
+    { nis: '262708008', name: 'Hafiz Maulana Akbar', gender: 'L' },
+    { nis: '262708009', name: 'Intan Permata Kusuma', gender: 'P' },
+    { nis: '262708010', name: 'Joko Susilo Wibowo', gender: 'L' },
+  ];
+
+  const students: Student[] = rawStudents.map((s, idx) => ({
+    id: `${classId1}_stu_${idx + 1}`,
+    ownerId,
+    classId: classId1,
+    nis: s.nis,
+    name: s.name,
+    gender: s.gender,
+    active: true,
+    createdAt: NOW,
+    updatedAt: NOW,
+  }));
+
+  const tp1Id = `${classId1}_tp_1`;
+  const tp2Id = `${classId1}_tp_2`;
+  const tp3Id = `${classId1}_tp_3`;
+  const tpB1Id = `${classId2}_tp_1`;
+
+  const learningObjectives: LearningObjective[] = [
+    {
+      id: tp1Id,
+      ownerId,
+      classId: classId1,
+      code: 'TP-8.1',
+      description: 'Menyelesaikan operasi hitung bilangan berpangkat dan bentuk akar dalam konteks sehari-hari.',
+      weight: 30,
+      formativeColumns: ['Kuis 1', 'LKPD 1'],
+      summativeColumns: ['Sumatif 1'],
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+    {
+      id: tp2Id,
+      ownerId,
+      classId: classId1,
+      code: 'TP-8.2',
+      description: 'Menerapkan teorema Pythagoras untuk menentukan panjang sisi segitiga siku-siku.',
+      weight: 35,
+      formativeColumns: ['Latihan 1', 'Proyek Mini'],
+      summativeColumns: ['Sumatif 2'],
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+    {
+      id: tp3Id,
+      ownerId,
+      classId: classId1,
+      code: 'TP-8.3',
+      description: 'Menentukan persamaan garis lurus serta menginterpretasikan gradien pada grafik.',
+      weight: 35,
+      formativeColumns: ['Diskusi', 'Tugas Grafik'],
+      summativeColumns: ['Sumatif 3'],
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+    {
+      id: tpB1Id,
+      ownerId,
+      classId: classId2,
+      code: 'TP-8.1',
+      description: 'Menyelesaikan operasi hitung bilangan berpangkat dan bentuk akar dalam konteks sehari-hari.',
+      weight: 100,
+      formativeColumns: ['Kuis 1'],
+      summativeColumns: ['Sumatif 1'],
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+  ];
+
+  // Realistic scores including 2 students needing early intervention
+  const scoreMatrix: Array<[number[], number[], number[], number, number]> = [
+    [[90, 92, 94], [88, 91, 90], [85, 88, 89], 90, 92],
+    [[82, 80, 84], [78, 82, 80], [76, 80, 78], 81, 83],
+    [[95, 94, 96], [92, 95, 94], [91, 93, 95], 94, 96],
+    [[64, 68, 62], [60, 66, 65], [62, 60, 64], 65, 63], // below KKTP
+    [[86, 88, 85], [84, 86, 88], [82, 84, 86], 85, 87],
+    [[78, 76, 80], [75, 79, 77], [74, 78, 76], 77, 79],
+    [[91, 89, 92], [88, 90, 92], [87, 89, 90], 90, 91],
+    [[68, 65, 66], [70, 64, 62], [66, 62, 60], 64, 68], // below KKTP
+    [[84, 86, 82], [85, 83, 86], [80, 84, 82], 83, 85],
+    [[80, 78, 82], [79, 82, 81], [77, 80, 79], 80, 81],
+  ];
+
+  const grades: StudentGrade[] = students.map((stu, idx) => {
+    const [t1, t2, t3, sts, sas] = scoreMatrix[idx];
+    const tpScores: Record<string, TpScoreEntry> = {
+      [tp1Id]: {
+        formative: { 'Kuis 1': t1[0], 'LKPD 1': t1[1] },
+        summative: { 'Sumatif 1': t1[2] },
+      },
+      [tp2Id]: {
+        formative: { 'Latihan 1': t2[0], 'Proyek Mini': t2[1] },
+        summative: { 'Sumatif 2': t2[2] },
+      },
+      [tp3Id]: {
+        formative: { Diskusi: t3[0], 'Tugas Grafik': t3[1] },
+        summative: { 'Sumatif 3': t3[2] },
+      },
+    };
+    return {
+      id: `${classId1}_${stu.id}`,
+      ownerId,
+      classId: classId1,
+      studentId: stu.id,
+      tpScores,
+      sts,
+      sas,
+      updatedAt: NOW,
+    };
+  });
+
+  const dates = ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18'];
+  const attendance: AttendanceSheet[] = dates.map((date, dIdx) => {
+    const records: AttendanceSheet['records'] = {};
+    const notes: AttendanceSheet['notes'] = {};
+    students.forEach((stu, sIdx) => {
+      records[stu.id] = 'H';
+      if (sIdx === 3 && (dIdx === 1 || dIdx === 3)) {
+        records[stu.id] = 'A';
+        notes[stu.id] = 'Tanpa keterangan, orang tua telah dihubungi wali kelas.';
+      } else if (sIdx === 7 && dIdx === 2) {
+        records[stu.id] = 'S';
+        notes[stu.id] = 'Demam, surat keterangan orang tua diterima.';
+      } else if (sIdx === 7 && dIdx === 4) {
+        records[stu.id] = 'I';
+        notes[stu.id] = 'Mengikuti acara keluarga di luar kota.';
+      } else if (sIdx === 5 && dIdx === 0) {
+        records[stu.id] = 'S';
+        notes[stu.id] = 'Izin sakit flu ringan.';
+      }
+    });
+    return {
+      id: `${classId1}_${date}`,
+      ownerId,
+      classId: classId1,
+      date,
+      records,
+      notes,
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+  });
+
+  const journals: TeachingJournal[] = [
+    {
+      id: `${classId1}_jrn_1`,
+      ownerId,
+      classId: classId1,
+      date: '2026-12-14',
+      period: 'Jam 1–2 (2 JP)',
+      topic: 'Sifat Bilangan Berpangkat dan Bentuk Akar',
+      tpIds: [tp1Id],
+      method: 'Diskusi kelompok & LKPD terbimbing',
+      summary: 'Siswa mengeksplorasi pola perkalian berulang dan menyederhanakan bentuk akar dengan kartu soal.',
+      obstacles: 'Dua kelompok memerlukan pengulangan aturan pangkat negatif.',
+      reflectionGood: 'Antusiasme diskusi kelompok tinggi dan presentasi berjalan tertib.',
+      reflectionChallenge: 'Manajemen waktu saat transisi ke latihan mandiri sedikit molor 10 menit.',
+      reflectionFeedback: 'Siswa menyukai penggunaan contoh skala astronomi dan ukuran mikroskop.',
+      followUp: 'Berikan 3 soal pengayaan bertahap dan klinik singkat bagi siswa yang masih ragu.',
+      status: 'Terlaksana',
+      resourceLink: 'https://belajar.kemdikbud.go.id',
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+    {
+      id: `${classId1}_jrn_2`,
+      ownerId,
+      classId: classId1,
+      date: '2026-12-16',
+      period: 'Jam 3–4 (2 JP)',
+      topic: 'Pembuktian dan Penerapan Teorema Pythagoras',
+      tpIds: [tp2Id],
+      method: 'Problem Based Learning (PBL)',
+      summary: 'Menghitung tinggi tiang bendera dan jarak diagonal lapangan sekolah menggunakan sketsa segitiga siku-siku.',
+      obstacles: 'Beberapa siswa lupa mengonversi satuan meter ke sentimeter sebelum menghitung.',
+      reflectionGood: 'Konteks nyata lapangan sekolah membuat konsep mudah dipahami secara visual.',
+      reflectionChallenge: 'Perlu bimbingan khusus untuk Dimas dan Hafiz saat menentukan sisi miring.',
+      reflectionFeedback: 'Siswa aktif bertanya saat membuat sketsa proyek mini.',
+      followUp: 'Lanjutkan latihan soal cerita terapan dan lakukan remedial terarah sebelum Sumatif 2.',
+      status: 'Terlaksana',
+      resourceLink: 'https://www.geogebra.org',
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+    {
+      id: `${classId1}_jrn_3`,
+      ownerId,
+      classId: classId1,
+      date: '2026-12-18',
+      period: 'Jam 5–6 (2 JP)',
+      topic: 'Gradien dan Persamaan Garis Lurus',
+      tpIds: [tp3Id],
+      method: 'Demonstrasi GeoGebra & latihan grafik berpasangan',
+      summary: 'Memvisualisasikan kemiringan garis positif, negatif, nol, dan tak terdefinisi pada bidang Kartesius.',
+      obstacles: 'Koneksi proyektor sempat terputus selama 5 menit di awal sesi.',
+      reflectionGood: 'Sebagian besar siswa cepat mengenali perubahan nilai m terhadap kemiringan grafik.',
+      reflectionChallenge: 'Latihan menggambar grafik dari bentuk implisit ax + by = c belum selesai seluruhnya.',
+      reflectionFeedback: 'Siswa meminta lembar grafik cetak agar lebih rapi saat berlatih di rumah.',
+      followUp: 'Lanjutkan pembahasan 3 nomor tersisa pada pertemuan berikutnya sebelum kuis sumatif.',
+      status: 'Sebagian',
+      resourceLink: '',
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+  ];
+
+  // Ensure teacher letterhead defaults exist
+  void teacherNip;
+
+  return { classes, students, learningObjectives, attendance, grades, journals };
+}
+
+export function createInitialSeedSnapshot(): AppDataSnapshot {
+  const adminUser: UserProfile = {
+    uid: SEED_ADMIN_UID,
+    email: ADMIN_EMAIL,
+    fullName: 'Indra Kusuma, M.Pd.',
+    nip: '19870518 201101 1 003',
+    schoolName: 'SMP Negeri 1 Nusantara',
+    educationLevel: 'SMP',
+    subject: 'Matematika',
+    role: 'admin',
+    status: 'active',
+    avatarUrl: AVATAR_ADMIN_IMG,
+    letterhead: { ...DEFAULT_LETTERHEAD },
+    createdAt: NOW,
+    updatedAt: NOW,
+  };
+
+  const guru1: UserProfile = {
+    uid: SEED_GURU_1_UID,
+    email: 'siti.rahma@guru.smp.belajar.id',
+    fullName: 'Siti Rahma, S.Pd.',
+    nip: '19910322 201502 2 008',
+    schoolName: 'SMP Negeri 1 Nusantara',
+    educationLevel: 'SMP',
+    subject: 'Matematika',
+    role: 'guru',
+    status: 'active',
+    avatarUrl: AVATAR_SITI_IMG,
+    letterhead: {
+      ...DEFAULT_LETTERHEAD,
+      teacherName: 'Siti Rahma, S.Pd.',
+      teacherNip: '19910322 201502 2 008',
+    },
+    createdAt: NOW,
+    updatedAt: NOW,
+  };
+
+  const guru2: UserProfile = {
+    uid: SEED_GURU_2_UID,
+    email: 'budi.santoso@guru.smp.belajar.id',
+    fullName: 'Budi Santoso, S.Pd.',
+    nip: '19891109 201604 1 012',
+    schoolName: 'SMP Negeri 2 Harapan',
+    educationLevel: 'SMP',
+    subject: 'Ilmu Pengetahuan Alam',
+    role: 'guru',
+    status: 'pending',
+    avatarUrl: AVATAR_BUDI_IMG,
+    letterhead: {
+      ...DEFAULT_LETTERHEAD,
+      schoolName: 'SMP NEGERI 2 HARAPAN',
+      teacherName: 'Budi Santoso, S.Pd.',
+      teacherNip: '19891109 201604 1 012',
+    },
+    createdAt: NOW,
+    updatedAt: NOW,
+  };
+
+  const adminData = buildSeedTeacherData(SEED_ADMIN_UID, adminUser.fullName, adminUser.nip);
+  const sitiData = buildSeedTeacherData(SEED_GURU_1_UID, guru1.fullName, guru1.nip);
+
+  return {
+    users: [adminUser, guru1, guru2],
+    settings: { ...DEFAULT_GLOBAL_SETTINGS },
+    classes: [...adminData.classes, ...sitiData.classes],
+    students: [...adminData.students, ...sitiData.students],
+    learningObjectives: [...adminData.learningObjectives, ...sitiData.learningObjectives],
+    attendance: [...adminData.attendance, ...sitiData.attendance],
+    grades: [...adminData.grades, ...sitiData.grades],
+    journals: [...adminData.journals, ...sitiData.journals],
+    auditLogs: [
+      {
+        id: 'log_seed_1',
+        actorUid: SEED_ADMIN_UID,
+        actorName: adminUser.fullName,
+        action: 'SYSTEM_INIT',
+        target: 'Pengaturan Global',
+        details: 'Inisialisasi mode registrasi dengan persetujuan admin dan bobot default 40/60.',
+        createdAt: '2026-12-15T07:30:00.000Z',
+      },
+      {
+        id: 'log_seed_2',
+        actorUid: SEED_GURU_1_UID,
+        actorName: guru1.fullName,
+        action: 'PRINT_F4',
+        target: 'Kelas VIII-A',
+        details: 'Mencetak rekap nilai formatif dan sumatif ukuran F4 Landscape.',
+        createdAt: '2026-12-17T10:15:00.000Z',
+      },
+      {
+        id: 'log_seed_3',
+        actorUid: SEED_GURU_2_UID,
+        actorName: guru2.fullName,
+        action: 'REGISTER',
+        target: 'budi.santoso@guru.smp.belajar.id',
+        details: 'Pendaftaran akun guru baru menunggu persetujuan administrator.',
+        createdAt: '2026-12-18T06:45:00.000Z',
+      },
+    ],
+  };
+}

@@ -1,0 +1,6 @@
+{
+  "name": "EduLog Pro",
+  "description": "Aplikasi Administrasi Guru Terpadu dengan manajemen kelas, kehadiran, nilai formatif dan sumatif per TP, jurnal mengajar dan refleksi, panel admin multi-tenant, serta mesin cetak F4 (215mm x 330mm).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
