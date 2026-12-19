@@ -244,10 +244,44 @@ function EduLogApp() {
   // Auth handlers
   const handleGoogleLogin = async () => {
     setAuthLoading(true);
+    let fbUser: FirebaseUser;
     try {
       const cred = await signInWithGoogle();
-      const fbUser = cred.user;
+      fbUser = cred.user;
       setFirebaseUser(fbUser);
+    } catch (err: unknown) {
+      console.error('Google Sign-In error:', err);
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code: unknown }).code)
+          : '';
+      const host = window.location.hostname || 'domain ini';
+      if (code === 'auth/unauthorized-domain') {
+        notify(
+          'error',
+          `Domain "${host}" belum terdaftar di Firebase Authorized Domains. Tambahkan di Firebase Console → Authentication → Settings.`,
+        );
+      } else if (code === 'auth/popup-blocked') {
+        notify('error', 'Popup login diblokir browser. Izinkan popup untuk situs ini lalu coba lagi.');
+      } else if (code === 'auth/popup-closed-by-user') {
+        notify('warning', 'Jendela login Google ditutup sebelum proses selesai.');
+      } else if (code === 'auth/cancelled-popup-request') {
+        notify('warning', 'Permintaan login sebelumnya dibatalkan. Klik tombol Masuk lagi.');
+      } else if (code === 'auth/operation-not-allowed') {
+        notify('error', 'Metode login Google belum diaktifkan di Firebase Console.');
+      } else if (code === 'auth/network-request-failed') {
+        notify('error', 'Koneksi internet bermasalah saat menghubungi Google. Periksa jaringan Anda.');
+      } else {
+        notify(
+          'error',
+          `Login Google gagal${code ? ` (${code})` : ''}. Anda juga dapat mencoba Mode Demo di bawah.`,
+        );
+      }
+      setAuthLoading(false);
+      return;
+    }
+
+    try {
       const profile = await fetchCloudUserProfile(fbUser.uid);
       if (profile) {
         setCurrentUser(profile);
@@ -265,8 +299,11 @@ function EduLogApp() {
         setNeedsOnboarding(true);
       }
     } catch (err) {
-      console.error(err);
-      notify('error', 'Login Google dibatalkan atau gagal. Silakan coba lagi.');
+      console.error('Profile fetch error after Google login:', err);
+      notify(
+        'error',
+        'Berhasil login Google, tetapi gagal membaca data profil Firestore. Periksa koneksi atau aturan database.',
+      );
     } finally {
       setAuthLoading(false);
     }
