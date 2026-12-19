@@ -13,14 +13,19 @@ import {
   type UserProfile,
 } from '../types/edulog';
 
+import heroClassroomImg from '../assets/images/hero_edulog_classroom_1797636426422.jpg';
+import avatarAdminImg from '../assets/images/avatar_admin_indrakusuma_1797636426350.jpg';
+import avatarSitiImg from '../assets/images/avatar_guru_siti_1797636426552.jpg';
+import avatarBudiImg from '../assets/images/avatar_guru_budi_1797636427069.jpg';
+
 export const SEED_ADMIN_UID = 'admin_indra_kusuma';
 export const SEED_GURU_1_UID = 'guru_siti_rahma';
 export const SEED_GURU_2_UID = 'guru_budi_santoso';
 
-export const HERO_CLASSROOM_IMG = '/src/assets/images/hero_edulog_classroom_1797636426422.jpg';
-export const AVATAR_ADMIN_IMG = '/src/assets/images/avatar_admin_indrakusuma_1797636426350.jpg';
-export const AVATAR_SITI_IMG = '/src/assets/images/avatar_guru_siti_1797636426552.jpg';
-export const AVATAR_BUDI_IMG = '/src/assets/images/avatar_guru_budi_1797636427069.jpg';
+export const HERO_CLASSROOM_IMG = heroClassroomImg;
+export const AVATAR_ADMIN_IMG = avatarAdminImg;
+export const AVATAR_SITI_IMG = avatarSitiImg;
+export const AVATAR_BUDI_IMG = avatarBudiImg;
 
 const NOW = '2026-12-18T08:00:00.000Z';
 
