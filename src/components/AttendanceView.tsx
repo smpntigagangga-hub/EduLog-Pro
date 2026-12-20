@@ -7,7 +7,11 @@ import {
   CalendarDays,
   AlertTriangle,
 } from 'lucide-react';
-import { calculateAttendanceSummary, downloadCsvFile } from '../utils/calculations';
+import {
+  calculateAttendanceSummary,
+  downloadCsvFile,
+  sortStudentsAlphabetically,
+} from '../utils/calculations';
 import {
   formatDateIndo,
   getTodayYmd,
@@ -83,7 +87,7 @@ export function AttendanceView({
   );
 
   const sortedStudents = useMemo(
-    () => [...students].sort((a, b) => a.name.localeCompare(b.name)),
+    () => sortStudentsAlphabetically(students),
     [students],
   );
 

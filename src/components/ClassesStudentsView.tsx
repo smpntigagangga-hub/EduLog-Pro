@@ -13,7 +13,7 @@ import {
   RefreshCw,
   Database,
 } from 'lucide-react';
-import { downloadCsvFile } from '../utils/calculations';
+import { downloadCsvFile, sortStudentsAlphabetically } from '../utils/calculations';
 import {
   createSafeId,
   type EducationLevel,
@@ -97,11 +97,12 @@ export function ClassesStudentsView({
   const activeClass = classes.find((c) => c.id === selectedClassId) || null;
   const classStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return students
-      .filter((s) => s.classId === selectedClassId)
-      .filter((s) => genderFilter === 'ALL' || s.gender === genderFilter)
-      .filter((s) => !q || s.name.toLowerCase().includes(q) || s.nis.toLowerCase().includes(q))
-      .sort((a, b) => a.name.localeCompare(b.name));
+    return sortStudentsAlphabetically(
+      students
+        .filter((s) => s.classId === selectedClassId)
+        .filter((s) => genderFilter === 'ALL' || s.gender === genderFilter)
+        .filter((s) => !q || s.name.toLowerCase().includes(q) || s.nis.toLowerCase().includes(q)),
+    );
   }, [students, selectedClassId, search, genderFilter]);
 
   const openAddClass = () => {
@@ -425,7 +426,8 @@ export function ClassesStudentsView({
                 Daftar Siswa — Kelas {activeClass.name}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Format CSV impor: <span className="font-mono">NIS,Nama Lengkap,L/P</span>
+                Urut otomatis sesuai alfabet (A–Z) · Format CSV impor:{' '}
+                <span className="font-mono">NIS,Nama Lengkap,L/P</span>
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">

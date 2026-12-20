@@ -4,6 +4,7 @@ import { Printer, X, FileDown } from 'lucide-react';
 import {
   calculateAttendanceSummary,
   calculateStudentGradeSummary,
+  sortStudentsAlphabetically,
 } from '../utils/calculations';
 import {
   DEFAULT_LETTERHEAD,
@@ -119,7 +120,7 @@ export function F4PrintModal({
   );
 
   const sortedStudents = useMemo(
-    () => [...students].sort((a, b) => a.name.localeCompare(b.name)),
+    () => sortStudentsAlphabetically(students),
     [students],
   );
   const gradeMap = useMemo(() => new Map(grades.map((g) => [g.studentId, g])), [grades]);

@@ -23,6 +23,7 @@ import {
   buildScoreDistribution,
   calculateStudentGradeSummary,
   downloadCsvFile,
+  sortStudentsAlphabetically,
 } from '../utils/calculations';
 import {
   createSafeId,
@@ -82,7 +83,7 @@ export function GradebookView({
   const [wKktp, setWKktp] = useState(activeClass?.kktp ?? 75);
 
   const sortedStudents = useMemo(
-    () => [...students].sort((a, b) => a.name.localeCompare(b.name)),
+    () => sortStudentsAlphabetically(students),
     [students],
   );
 

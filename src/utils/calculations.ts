@@ -228,6 +228,25 @@ export function downloadCsvFile(filename: string, headers: string[], rows: Array
   URL.revokeObjectURL(url);
 }
 
+export function compareStudentNames(
+  a: { name: string; nis?: string },
+  b: { name: string; nis?: string },
+): number {
+  const nameCmp = (a.name || '')
+    .trim()
+    .localeCompare((b.name || '').trim(), 'id', { sensitivity: 'base', numeric: true });
+  if (nameCmp !== 0) return nameCmp;
+  return (a.nis || '')
+    .trim()
+    .localeCompare((b.nis || '').trim(), 'id', { sensitivity: 'base', numeric: true });
+}
+
+export function sortStudentsAlphabetically<T extends { name: string; nis?: string }>(
+  list: T[],
+): T[] {
+  return [...list].sort(compareStudentNames);
+}
+
 export function downloadJsonFile(filename: string, data: unknown) {
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);

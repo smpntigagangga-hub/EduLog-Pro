@@ -22,7 +22,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { downloadCsvFile } from '../utils/calculations';
+import { compareStudentNames, downloadCsvFile } from '../utils/calculations';
 import {
   createSafeId,
   formatDateIndo,
@@ -251,9 +251,12 @@ export function BkView({
     });
 
     return rows.sort((a, b) => {
-      const cmpClass = a.className.localeCompare(b.className);
+      const cmpClass = a.className.trim().localeCompare(b.className.trim(), 'id', {
+        sensitivity: 'base',
+        numeric: true,
+      });
       if (cmpClass !== 0) return cmpClass;
-      return a.name.localeCompare(b.name);
+      return compareStudentNames(a, b);
     });
   }, [snapshot.classes, snapshot.students, snapshot.attendance, masterClasses, masterStudents, rangeStart, rangeEnd]);
 

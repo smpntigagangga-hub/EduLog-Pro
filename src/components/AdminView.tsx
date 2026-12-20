@@ -17,7 +17,7 @@ import {
   Database,
   X,
 } from 'lucide-react';
-import { downloadCsvFile } from '../utils/calculations';
+import { downloadCsvFile, sortStudentsAlphabetically } from '../utils/calculations';
 import {
   createSafeId,
   formatDateIndo,
@@ -126,11 +126,12 @@ export function AdminView({
 
   const filteredMasterStudents = useMemo(() => {
     const q = masterSearch.trim().toLowerCase();
-    return masterStudents
-      .filter((s) => s.masterClassId === resolvedMasterClassId)
-      .filter((s) => masterGender === 'ALL' || s.gender === masterGender)
-      .filter((s) => !q || s.name.toLowerCase().includes(q) || s.nis.toLowerCase().includes(q))
-      .sort((a, b) => a.name.localeCompare(b.name));
+    return sortStudentsAlphabetically(
+      masterStudents
+        .filter((s) => s.masterClassId === resolvedMasterClassId)
+        .filter((s) => masterGender === 'ALL' || s.gender === masterGender)
+        .filter((s) => !q || s.name.toLowerCase().includes(q) || s.nis.toLowerCase().includes(q)),
+    );
   }, [masterStudents, resolvedMasterClassId, masterSearch, masterGender]);
 
   const submitSettings = async (e: FormEvent) => {
@@ -626,7 +627,8 @@ export function AdminView({
                     Daftar Siswa Master — Kelas {activeMasterClass.name}
                   </h4>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Format CSV impor: <span className="font-mono">NIS,Nama Lengkap,L/P</span>
+                    Urut otomatis sesuai alfabet (A–Z) · Format CSV impor:{' '}
+                    <span className="font-mono">NIS,Nama Lengkap,L/P</span>
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">

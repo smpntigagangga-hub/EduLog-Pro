@@ -53,6 +53,7 @@ import {
   type UserRole,
 } from './types/edulog';
 import { buildSeedTeacherData } from './data/seedData';
+import { sortStudentsAlphabetically } from './utils/calculations';
 
 function EduLogApp() {
   const [darkMode, setDarkMode] = useState<boolean>(() => {
@@ -214,7 +215,10 @@ function EduLogApp() {
     [snapshot.students, currentUser],
   );
   const classStudents = useMemo(
-    () => userStudents.filter((s) => s.classId === selectedClassId),
+    () =>
+      sortStudentsAlphabetically(
+        userStudents.filter((s) => s.classId === selectedClassId),
+      ),
     [userStudents, selectedClassId],
   );
   const userTps = useMemo(
@@ -493,7 +497,10 @@ function EduLogApp() {
         classes: prev.classes.some((c) => c.id === cls.id)
           ? prev.classes.map((c) => (c.id === cls.id ? cls : c))
           : [...prev.classes, cls],
-        students: toPopulate.length > 0 ? [...prev.students, ...toPopulate] : prev.students,
+        students:
+          toPopulate.length > 0
+            ? sortStudentsAlphabetically([...prev.students, ...toPopulate])
+            : prev.students,
       }));
     } else {
       updateLocal((prev) => ({
@@ -501,13 +508,16 @@ function EduLogApp() {
         classes: prev.classes.some((c) => c.id === cls.id)
           ? prev.classes.map((c) => (c.id === cls.id ? cls : c))
           : [...prev.classes, cls],
-        students: toPopulate.length > 0 ? [...prev.students, ...toPopulate] : prev.students,
+        students:
+          toPopulate.length > 0
+            ? sortStudentsAlphabetically([...prev.students, ...toPopulate])
+            : prev.students,
       }));
     }
     notify(
       'success',
       toPopulate.length > 0
-        ? `Kelas ${cls.name} dibuat & ${toPopulate.length} siswa master otomatis dimuat.`
+        ? `Kelas ${cls.name} dibuat & ${toPopulate.length} siswa master otomatis dimuat sesuai alfabet.`
         : `Kelas ${cls.name} berhasil disimpan.`,
     );
   };
@@ -544,11 +554,17 @@ function EduLogApp() {
 
     if (mode === 'cloud') {
       await Promise.all(missing.map((s) => cloudPutDoc('students', s)));
-      setSnapshot((prev) => ({ ...prev, students: [...prev.students, ...missing] }));
+      setSnapshot((prev) => ({
+        ...prev,
+        students: sortStudentsAlphabetically([...prev.students, ...missing]),
+      }));
     } else {
-      updateLocal((prev) => ({ ...prev, students: [...prev.students, ...missing] }));
+      updateLocal((prev) => ({
+        ...prev,
+        students: sortStudentsAlphabetically([...prev.students, ...missing]),
+      }));
     }
-    notify('success', `${missing.length} siswa baru berhasil disinkronkan dari Data Master.`);
+    notify('success', `${missing.length} siswa baru berhasil disinkronkan dan diurutkan A–Z.`);
   };
 
   const handleDeleteClass = (classId: string) => {
@@ -644,33 +660,45 @@ function EduLogApp() {
   };
 
   const handleSaveStudent = async (stu: Student) => {
+    const mergeSorted = (list: Student[]) =>
+      sortStudentsAlphabetically(
+        list.some((s) => s.id === stu.id)
+          ? list.map((s) => (s.id === stu.id ? stu : s))
+          : [...list, stu],
+      );
+    const nextClassList = sortStudentsAlphabetically(
+      snapshot.students
+        .filter((s) => s.classId === stu.classId && s.id !== stu.id)
+        .concat(stu),
+    );
+    const position = nextClassList.findIndex((s) => s.id === stu.id) + 1;
+
     if (mode === 'cloud') {
       await cloudPutDoc('students', stu);
-      setSnapshot((prev) => ({
-        ...prev,
-        students: prev.students.some((s) => s.id === stu.id)
-          ? prev.students.map((s) => (s.id === stu.id ? stu : s))
-          : [...prev.students, stu],
-      }));
+      setSnapshot((prev) => ({ ...prev, students: mergeSorted(prev.students) }));
     } else {
-      updateLocal((prev) => ({
-        ...prev,
-        students: prev.students.some((s) => s.id === stu.id)
-          ? prev.students.map((s) => (s.id === stu.id ? stu : s))
-          : [...prev.students, stu],
-      }));
+      updateLocal((prev) => ({ ...prev, students: mergeSorted(prev.students) }));
     }
-    notify('success', `Data siswa ${stu.name} disimpan.`);
+    notify(
+      'success',
+      `Data siswa ${stu.name} disimpan di urutan ke-${position} sesuai alfabet (A–Z).`,
+    );
   };
 
   const handleBulkImportStudents = async (newStudents: Student[]) => {
     if (mode === 'cloud') {
       await Promise.all(newStudents.map((s) => cloudPutDoc('students', s)));
-      setSnapshot((prev) => ({ ...prev, students: [...prev.students, ...newStudents] }));
+      setSnapshot((prev) => ({
+        ...prev,
+        students: sortStudentsAlphabetically([...prev.students, ...newStudents]),
+      }));
     } else {
-      updateLocal((prev) => ({ ...prev, students: [...prev.students, ...newStudents] }));
+      updateLocal((prev) => ({
+        ...prev,
+        students: sortStudentsAlphabetically([...prev.students, ...newStudents]),
+      }));
     }
-    notify('success', `${newStudents.length} siswa berhasil diimpor dari CSV.`);
+    notify('success', `${newStudents.length} siswa berhasil diimpor dan diurutkan A–Z.`);
   };
 
   const handleDeleteStudent = (studentId: string) => {
@@ -928,23 +956,35 @@ function EduLogApp() {
   };
 
   const handleSaveMasterStudent = async (ms: MasterStudent) => {
+    const mergeSorted = (list: MasterStudent[]) =>
+      sortStudentsAlphabetically(
+        list.some((s) => s.id === ms.id)
+          ? list.map((s) => (s.id === ms.id ? ms : s))
+          : [...list, ms],
+      );
+    const nextMasterList = sortStudentsAlphabetically(
+      (snapshot.masterStudents || [])
+        .filter((s) => s.masterClassId === ms.masterClassId && s.id !== ms.id)
+        .concat(ms),
+    );
+    const position = nextMasterList.findIndex((s) => s.id === ms.id) + 1;
+
     if (mode === 'cloud') {
       await cloudPutDoc('masterStudents', ms);
       setSnapshot((prev) => ({
         ...prev,
-        masterStudents: (prev.masterStudents || []).some((s) => s.id === ms.id)
-          ? (prev.masterStudents || []).map((s) => (s.id === ms.id ? ms : s))
-          : [...(prev.masterStudents || []), ms],
+        masterStudents: mergeSorted(prev.masterStudents || []),
       }));
     } else {
       updateLocal((prev) => ({
         ...prev,
-        masterStudents: (prev.masterStudents || []).some((s) => s.id === ms.id)
-          ? (prev.masterStudents || []).map((s) => (s.id === ms.id ? ms : s))
-          : [...(prev.masterStudents || []), ms],
+        masterStudents: mergeSorted(prev.masterStudents || []),
       }));
     }
-    notify('success', `Siswa master ${ms.name} berhasil disimpan.`);
+    notify(
+      'success',
+      `Siswa master ${ms.name} disimpan di urutan ke-${position} sesuai alfabet (A–Z).`,
+    );
   };
 
   const handleBulkImportMasterStudents = async (list: MasterStudent[]) => {
@@ -952,15 +992,15 @@ function EduLogApp() {
       await Promise.all(list.map((ms) => cloudPutDoc('masterStudents', ms)));
       setSnapshot((prev) => ({
         ...prev,
-        masterStudents: [...(prev.masterStudents || []), ...list],
+        masterStudents: sortStudentsAlphabetically([...(prev.masterStudents || []), ...list]),
       }));
     } else {
       updateLocal((prev) => ({
         ...prev,
-        masterStudents: [...(prev.masterStudents || []), ...list],
+        masterStudents: sortStudentsAlphabetically([...(prev.masterStudents || []), ...list]),
       }));
     }
-    notify('success', `${list.length} siswa master berhasil diimpor dari CSV.`);
+    notify('success', `${list.length} siswa master berhasil diimpor dan diurutkan A–Z.`);
   };
 
   const handleDeleteMasterStudent = async (id: string) => {
