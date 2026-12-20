@@ -291,24 +291,18 @@ export function F4PrintModal({
     if (!activeClass) return null;
     return (
       <div>
-      {renderDocMeta('Daftar Nilai Formatif, Sumatif & Capaian Kompetensi')}
+      {renderDocMeta('Daftar Nilai Formatif, Sumatif (UH, STS, SAS) & Capaian Kompetensi')}
       <table className="w-full border-collapse text-[8.5px] text-slate-900">
         <thead>
           <tr style={{ backgroundColor: opts.headerColor, color: '#ffffff' }}>
             <th className="border border-slate-400 px-1 py-1.5 w-6">No</th>
             <th className="border border-slate-400 px-1.5 py-1.5 text-left w-20">NIS</th>
             <th className="border border-slate-400 px-1.5 py-1.5 text-left min-w-[110px]">Nama Siswa</th>
-            {tps.map((tp) => (
-              <th key={tp.id} className="border border-slate-400 px-1 py-1 text-center">
-                {tp.code}
-              </th>
-            ))}
-            {activeClass.weights.useStsSas && (
-              <>
-                <th className="border border-slate-400 px-1 py-1 text-center">STS</th>
-                <th className="border border-slate-400 px-1 py-1 text-center">SAS</th>
-              </>
-            )}
+            <th className="border border-slate-400 px-1 py-1 text-center w-10">Rata F</th>
+            <th className="border border-slate-400 px-1 py-1 text-center w-10">UH</th>
+            <th className="border border-slate-400 px-1 py-1 text-center w-9">STS</th>
+            <th className="border border-slate-400 px-1 py-1 text-center w-9">SAS</th>
+            <th className="border border-slate-400 px-1 py-1 text-center w-10">Rata S</th>
             <th className="border border-slate-400 px-1 py-1 text-center w-9">NA</th>
             <th className="border border-slate-400 px-1 py-1 text-center w-8">Pred</th>
             <th className="border border-slate-400 px-1.5 py-1.5 text-left">Deskripsi Capaian Kompetensi</th>
@@ -323,17 +317,21 @@ export function F4PrintModal({
                 <td className="border border-slate-300 px-1 py-1 text-center font-mono">{idx + 1}</td>
                 <td className="border border-slate-300 px-1.5 py-1 font-mono">{stu.nis}</td>
                 <td className="border border-slate-300 px-1.5 py-1 font-medium">{stu.name}</td>
-                {sum.perTp.map((p) => (
-                  <td key={p.tpId} className="border border-slate-300 px-1 py-1 text-center font-mono">
-                    {p.tpFinal ?? '-'}
-                  </td>
-                ))}
-                {activeClass.weights.useStsSas && (
-                  <>
-                    <td className="border border-slate-300 px-1 py-1 text-center font-mono">{g?.sts ?? '-'}</td>
-                    <td className="border border-slate-300 px-1 py-1 text-center font-mono">{g?.sas ?? '-'}</td>
-                  </>
-                )}
+                <td className="border border-slate-300 px-1 py-1 text-center font-mono">
+                  {sum.formativeOverall ?? '-'}
+                </td>
+                <td className="border border-slate-300 px-1 py-1 text-center font-mono">
+                  {sum.uhAvg ?? '-'}
+                </td>
+                <td className="border border-slate-300 px-1 py-1 text-center font-mono">
+                  {sum.stsScore ?? '-'}
+                </td>
+                <td className="border border-slate-300 px-1 py-1 text-center font-mono">
+                  {sum.sasScore ?? '-'}
+                </td>
+                <td className="border border-slate-300 px-1 py-1 text-center font-mono">
+                  {sum.summativeOverall ?? '-'}
+                </td>
                 <td className="border border-slate-300 px-1 py-1 text-center font-mono font-bold">
                   {sum.finalScore ?? '-'}
                 </td>

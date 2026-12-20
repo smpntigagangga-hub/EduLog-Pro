@@ -1,10 +1,20 @@
-import type {
-  AttendanceSheet,
-  LearningObjective,
-  SchoolClass,
-  Student,
-  StudentGrade,
+import {
+  DEFAULT_UH_COLUMNS,
+  SUMMATIVE_UH_KEY,
+  type AttendanceSheet,
+  type LearningObjective,
+  type SchoolClass,
+  type Student,
+  type StudentGrade,
 } from '../types/edulog';
+
+export function getClassUhColumns(schoolClass: SchoolClass): string[] {
+  const cols = schoolClass.weights.dailyTestColumns;
+  if (Array.isArray(cols) && cols.length > 0) {
+    return cols;
+  }
+  return [...DEFAULT_UH_COLUMNS];
+}
 
 export interface TpCalculation {
   tpId: string;
@@ -19,6 +29,9 @@ export interface StudentGradeSummary {
   studentId: string;
   perTp: TpCalculation[];
   formativeOverall: number | null;
+  uhAvg: number | null;
+  stsScore: number | null;
+  sasScore: number | null;
   summativeOverall: number | null;
   finalScore: number | null;
   predicate: 'A' | 'B' | 'C' | 'D' | '-';
@@ -93,37 +106,62 @@ export function calculateStudentGradeSummary(
   });
 
   const formativeOverall = averageNumbers(perTp.map((x) => x.formativeAvg));
-  const summativeOverall = averageNumbers(perTp.map((x) => x.summativeAvg));
+  const legacyTpSummativeAvg = averageNumbers(perTp.map((x) => x.summativeAvg));
 
-  // Weighted TP average
-  let weightedSum = 0;
-  let weightTotal = 0;
-  tps.forEach((tp, idx) => {
-    const val = perTp[idx]?.tpFinal;
-    if (val !== null) {
-      const w = tp.weight > 0 ? tp.weight : 1;
-      weightedSum += val * w;
-      weightTotal += w;
-    }
-  });
-  const baseTpScore = weightTotal > 0 ? weightedSum / weightTotal : null;
+  // Dedicated Summative Assessment: dynamic Ulangan Harian (UH) + fixed STS + fixed SAS
+  const uhColumns = getClassUhColumns(schoolClass);
+  const uhEntry = grade?.tpScores?.[SUMMATIVE_UH_KEY]?.summative;
+  const uhVals = uhColumns.map((col) => uhEntry?.[col] ?? null);
+  const uhAvg = averageNumbers(uhVals);
+  const stsScore =
+    typeof grade?.sts === 'number' && Number.isFinite(grade.sts) ? grade.sts : null;
+  const sasScore =
+    typeof grade?.sas === 'number' && Number.isFinite(grade.sas) ? grade.sas : null;
+
+  const effectiveUhOrLegacy = uhAvg !== null ? uhAvg : legacyTpSummativeAvg;
+  const summativeOverall = averageNumbers([effectiveUhOrLegacy, stsScore, sasScore]);
 
   let finalScore: number | null = null;
   if (weights.useStsSas) {
-    const sts = typeof grade?.sts === 'number' ? grade.sts : null;
-    const sas = typeof grade?.sas === 'number' ? grade.sas : null;
+    // Blend Formative + UH as base, then mix with fixed STS & SAS weights
+    let baseScore: number | null = null;
+    if (formativeOverall !== null && effectiveUhOrLegacy !== null) {
+      const fTotal = weights.formativeWeight + weights.summativeWeight || 100;
+      baseScore =
+        (formativeOverall * weights.formativeWeight +
+          effectiveUhOrLegacy * weights.summativeWeight) /
+        fTotal;
+    } else if (effectiveUhOrLegacy !== null) {
+      baseScore = effectiveUhOrLegacy;
+    } else if (formativeOverall !== null) {
+      baseScore = formativeOverall;
+    }
+
     const parts: Array<{ val: number; w: number }> = [];
-    const tpShare = Math.max(0, 100 - weights.stsWeight - weights.sasWeight);
-    if (baseTpScore !== null && tpShare > 0) parts.push({ val: baseTpScore, w: tpShare });
-    if (sts !== null && weights.stsWeight > 0) parts.push({ val: sts, w: weights.stsWeight });
-    if (sas !== null && weights.sasWeight > 0) parts.push({ val: sas, w: weights.sasWeight });
+    const baseShare = Math.max(0, 100 - weights.stsWeight - weights.sasWeight);
+    if (baseScore !== null && baseShare > 0) parts.push({ val: baseScore, w: baseShare });
+    if (stsScore !== null && weights.stsWeight > 0) parts.push({ val: stsScore, w: weights.stsWeight });
+    if (sasScore !== null && weights.sasWeight > 0) parts.push({ val: sasScore, w: weights.sasWeight });
     if (parts.length > 0) {
       const denom = parts.reduce((acc, p) => acc + p.w, 0);
       finalScore =
         Math.round((parts.reduce((acc, p) => acc + p.val * p.w, 0) / denom) * 10) / 10;
     }
   } else {
-    finalScore = baseTpScore !== null ? Math.round(baseTpScore * 10) / 10 : null;
+    if (formativeOverall !== null && summativeOverall !== null) {
+      const total = weights.formativeWeight + weights.summativeWeight || 100;
+      finalScore =
+        Math.round(
+          ((formativeOverall * weights.formativeWeight +
+            summativeOverall * weights.summativeWeight) /
+            total) *
+            10,
+        ) / 10;
+    } else if (summativeOverall !== null) {
+      finalScore = summativeOverall;
+    } else if (formativeOverall !== null) {
+      finalScore = formativeOverall;
+    }
   }
 
   const scoredTps = perTp.filter((p) => p.tpFinal !== null);
@@ -159,6 +197,9 @@ export function calculateStudentGradeSummary(
     studentId: student.id,
     perTp,
     formativeOverall,
+    uhAvg,
+    stsScore,
+    sasScore,
     summativeOverall,
     finalScore,
     predicate,

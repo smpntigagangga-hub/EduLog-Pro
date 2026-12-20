@@ -2,6 +2,7 @@ import {
   ADMIN_EMAIL,
   DEFAULT_GLOBAL_SETTINGS,
   DEFAULT_LETTERHEAD,
+  SUMMATIVE_UH_KEY,
   type AppDataSnapshot,
   type AttendanceSheet,
   type BkCase,
@@ -268,6 +269,7 @@ export function buildSeedTeacherData(ownerId: string, teacherName: string, teach
         useStsSas: true,
         stsWeight: 15,
         sasWeight: 25,
+        dailyTestColumns: ['UH 1', 'UH 2', 'UH 3'],
       },
       createdAt: NOW,
       updatedAt: NOW,
@@ -288,6 +290,7 @@ export function buildSeedTeacherData(ownerId: string, teacherName: string, teach
         useStsSas: false,
         stsWeight: 0,
         sasWeight: 0,
+        dailyTestColumns: ['UH 1', 'UH 2'],
       },
       createdAt: NOW,
       updatedAt: NOW,
@@ -404,6 +407,10 @@ export function buildSeedTeacherData(ownerId: string, teacherName: string, teach
       [tp3Id]: {
         formative: { Diskusi: t3[0], 'Tugas Grafik': t3[1] },
         summative: { 'Sumatif 3': t3[2] },
+      },
+      [SUMMATIVE_UH_KEY]: {
+        formative: {},
+        summative: { 'UH 1': t1[2], 'UH 2': t2[2], 'UH 3': t3[2] },
       },
     };
     return {

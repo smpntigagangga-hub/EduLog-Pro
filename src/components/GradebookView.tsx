@@ -10,6 +10,10 @@ import {
   Save,
   CheckCircle2,
   Ban,
+  ArrowRight,
+  ClipboardCheck,
+  Award,
+  CalendarClock,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -22,13 +26,16 @@ import {
   Cell,
 } from 'recharts';
 import {
+  averageNumbers,
   buildScoreDistribution,
   calculateStudentGradeSummary,
   downloadCsvFile,
+  getClassUhColumns,
   sortStudentsAlphabetically,
 } from '../utils/calculations';
 import {
   createSafeId,
+  SUMMATIVE_UH_KEY,
   type LearningObjective,
   type SchoolClass,
   type Student,
@@ -63,11 +70,18 @@ export function GradebookView({
   onOpenPrint,
   notify,
 }: GradebookViewProps) {
-  const [viewMode, setViewMode] = useState<'matrix' | 'summary' | 'tp'>('matrix');
+  const [viewMode, setViewMode] = useState<'formative' | 'summative' | 'summary' | 'tp'>(
+    'formative',
+  );
   const [activeTpId, setActiveTpId] = useState<string>('');
   const [tpModalOpen, setTpModalOpen] = useState(false);
   const [editingTp, setEditingTp] = useState<LearningObjective | null>(null);
   const [weightsOpen, setWeightsOpen] = useState(false);
+
+  // Add/Remove Ulangan Harian (UH) modal state
+  const [uhModalOpen, setUhModalOpen] = useState(false);
+  const [newUhName, setNewUhName] = useState('');
+  const [uhToDelete, setUhToDelete] = useState<string | null>(null);
 
   // TP Form
   const [tpCode, setTpCode] = useState('');
@@ -85,16 +99,18 @@ export function GradebookView({
   const [wSas, setWSas] = useState(activeClass?.weights.sasWeight ?? 25);
   const [wKktp, setWKktp] = useState(activeClass?.kktp ?? 75);
 
-  const sortedStudents = useMemo(
-    () => sortStudentsAlphabetically(students),
-    [students],
-  );
+  const sortedStudents = useMemo(() => sortStudentsAlphabetically(students), [students]);
 
   const gradeMap = useMemo(() => new Map(grades.map((g) => [g.studentId, g])), [grades]);
 
   const currentTp = useMemo(
     () => tps.find((t) => t.id === activeTpId) || tps[0] || null,
     [tps, activeTpId],
+  );
+
+  const uhColumns = useMemo(
+    () => (activeClass ? getClassUhColumns(activeClass) : []),
+    [activeClass],
   );
 
   const summaries = useMemo(() => {
@@ -109,6 +125,15 @@ export function GradebookView({
     () => buildScoreDistribution(summaries.map((x) => x.summary.finalScore)),
     [summaries],
   );
+
+  const summativeStats = useMemo(() => {
+    const classUhAvg = averageNumbers(summaries.map((x) => x.summary.uhAvg));
+    const classStsAvg = averageNumbers(summaries.map((x) => x.summary.stsScore));
+    const classSasAvg = averageNumbers(summaries.map((x) => x.summary.sasScore));
+    const stsCount = summaries.filter((x) => x.summary.stsScore !== null).length;
+    const sasCount = summaries.filter((x) => x.summary.sasScore !== null).length;
+    return { classUhAvg, classStsAvg, classSasAvg, stsCount, sasCount };
+  }, [summaries]);
 
   if (!activeClass) {
     return (
@@ -134,15 +159,76 @@ export function GradebookView({
       ...activeClass,
       kktp: Math.max(0, Math.min(100, Number(wKktp) || 75)),
       weights: {
+        ...activeClass.weights,
         formativeWeight: Math.max(0, Number(wFormative) || 0),
         summativeWeight: Math.max(0, Number(wSummative) || 0),
         useStsSas: wUseStsSas,
         stsWeight: wUseStsSas ? Math.max(0, Number(wSts) || 0) : 0,
         sasWeight: wUseStsSas ? Math.max(0, Number(wSas) || 0) : 0,
+        dailyTestColumns: getClassUhColumns(activeClass),
       },
       updatedAt: new Date().toISOString(),
     });
     setWeightsOpen(false);
+  };
+
+  // Dynamic Ulangan Harian (UH) column management
+  const openAddUhModal = () => {
+    let nextNum = uhColumns.length + 1;
+    const existingLower = new Set(uhColumns.map((c) => c.trim().toLowerCase()));
+    while (existingLower.has(`uh ${nextNum}`)) {
+      nextNum += 1;
+    }
+    setNewUhName(`UH ${nextNum}`);
+    setUhModalOpen(true);
+  };
+
+  const submitAddUh = async (e: FormEvent) => {
+    e.preventDefault();
+    const cleaned = newUhName.trim().slice(0, 30);
+    if (!cleaned) {
+      notify('warning', 'Nama kolom Ulangan Harian wajib diisi.');
+      return;
+    }
+    if (uhColumns.length >= 20) {
+      notify('warning', 'Maksimal 20 kolom Ulangan Harian per kelas.');
+      return;
+    }
+    if (uhColumns.some((c) => c.trim().toLowerCase() === cleaned.toLowerCase())) {
+      notify('warning', `Kolom "${cleaned}" sudah ada. Gunakan nama lain.`);
+      return;
+    }
+    const nextCols = [...uhColumns, cleaned];
+    await onSaveClass({
+      ...activeClass,
+      weights: {
+        ...activeClass.weights,
+        dailyTestColumns: nextCols,
+      },
+      updatedAt: new Date().toISOString(),
+    });
+    setUhModalOpen(false);
+    notify('success', `Kolom "${cleaned}" berhasil ditambahkan.`);
+  };
+
+  const confirmDeleteUh = async () => {
+    if (!uhToDelete) return;
+    if (uhColumns.length <= 1) {
+      setUhToDelete(null);
+      notify('warning', 'Minimal harus ada 1 kolom Ulangan Harian.');
+      return;
+    }
+    const nextCols = uhColumns.filter((c) => c !== uhToDelete);
+    await onSaveClass({
+      ...activeClass,
+      weights: {
+        ...activeClass.weights,
+        dailyTestColumns: nextCols,
+      },
+      updatedAt: new Date().toISOString(),
+    });
+    notify('info', `Kolom "${uhToDelete}" dihapus dari Ulangan Harian.`);
+    setUhToDelete(null);
   };
 
   const openAddTp = () => {
@@ -195,7 +281,10 @@ export function GradebookView({
       (t) => t.id !== editingTp?.id && t.code.trim().toLowerCase() === normCode,
     );
     if (hasDuplicateCode) {
-      notify('warning', `Kode ${trimmedCode} sudah ada di Bank TP Anda. Gunakan kode lain atau edit TP tersebut.`);
+      notify(
+        'warning',
+        `Kode ${trimmedCode} sudah ada di Bank TP Anda. Gunakan kode lain atau edit TP tersebut.`,
+      );
       return;
     }
 
@@ -290,8 +379,12 @@ export function GradebookView({
     const headers = [
       'NIS',
       'Nama Siswa',
-      ...tps.map((t) => `${t.code} (NA)`),
-      ...(activeClass.weights.useStsSas ? ['STS', 'SAS'] : []),
+      'Rata Formatif',
+      ...uhColumns,
+      'Rata UH',
+      'STS',
+      'SAS',
+      'Rata Sumatif',
       'Nilai Akhir',
       'Predikat',
       'Status KKTP',
@@ -299,11 +392,16 @@ export function GradebookView({
     ];
     const rows = summaries.map(({ student, summary }) => {
       const g = gradeMap.get(student.id);
+      const uhMap = g?.tpScores?.[SUMMATIVE_UH_KEY]?.summative;
       return [
         student.nis,
         student.name,
-        ...summary.perTp.map((p) => p.tpFinal ?? ''),
-        ...(activeClass.weights.useStsSas ? [g?.sts ?? '', g?.sas ?? ''] : []),
+        summary.formativeOverall ?? '',
+        ...uhColumns.map((col) => uhMap?.[col] ?? ''),
+        summary.uhAvg ?? '',
+        summary.stsScore ?? '',
+        summary.sasScore ?? '',
+        summary.summativeOverall ?? '',
         summary.finalScore ?? '',
         summary.predicate,
         summary.isComplete ? 'Tuntas' : 'Perlu Bimbingan',
@@ -317,22 +415,39 @@ export function GradebookView({
   return (
     <div className="space-y-5">
       {/* Header Toolbar */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-800 rounded-xl w-fit">
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+        <div className="flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-800 rounded-xl w-fit max-w-full overflow-x-auto">
           {(
             [
-              { id: 'matrix', label: 'Matriks Nilai' },
-              { id: 'summary', label: 'Nilai Akhir & Grafik' },
-              { id: 'tp', label: `Kelola TP (${tps.length})` },
+              {
+                id: 'formative',
+                label: 'Penilaian Formatif',
+                activeCls:
+                  'bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-sm',
+              },
+              {
+                id: 'summative',
+                label: 'Penilaian Sumatif',
+                activeCls:
+                  'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-sm',
+              },
+              {
+                id: 'summary',
+                label: 'Nilai Akhir & Grafik',
+                activeCls: 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm',
+              },
+              {
+                id: 'tp',
+                label: `Kelola TP (${tps.length})`,
+                activeCls: 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm',
+              },
             ] as const
           ).map((t) => (
             <button
               key={t.id}
               onClick={() => setViewMode(t.id)}
-              className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                viewMode === t.id
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400'
+              className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                viewMode === t.id ? t.activeCls : 'text-slate-600 dark:text-slate-400'
               }`}
             >
               {t.label}
@@ -357,7 +472,7 @@ export function GradebookView({
           </button>
           <button
             onClick={onOpenPrint}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-700 hover:to-sky-700 text-white text-xs font-semibold shadow-sm cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
             Cetak F4
@@ -365,13 +480,13 @@ export function GradebookView({
         </div>
       </div>
 
-      {/* Mode 1: Interactive Matrix per TP */}
-      {viewMode === 'matrix' && (
+      {/* Mode 1: Focused Formative Assessment per TP */}
+      {viewMode === 'formative' && (
         <div className="space-y-4">
           {tps.length === 0 ? (
             <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-8 text-center space-y-3">
               <p className="text-sm text-slate-600 dark:text-slate-400">
-                Belum ada Tujuan Pembelajaran (TP) pada kelas ini.
+                Belum ada Tujuan Pembelajaran (TP) pada Bank TP Anda.
               </p>
               <button
                 onClick={openAddTp}
@@ -397,11 +512,11 @@ export function GradebookView({
                       }
                       className={`px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
                         currentTp?.id === tp.id
-                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
                           : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-indigo-400'
                       }`}
                     >
-                      {tp.code} ({tp.weight}%{hasSum ? '' : ' · F'})
+                      {tp.code} ({tp.weight}%)
                     </button>
                   );
                 })}
@@ -413,75 +528,64 @@ export function GradebookView({
                 </button>
               </div>
 
-              {currentTp && (() => {
-                const hasCurrentSummative = currentTp.summativeColumns.length > 0;
-                return (
+              {currentTp && (
                 <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
-                  <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-gradient-to-r from-indigo-50/70 via-white to-violet-50/50 dark:from-indigo-950/35 dark:via-slate-900 dark:to-violet-950/20">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-bold">
-                        <span className="text-indigo-600 dark:text-indigo-400">
-                          {currentTp.code} · Bobot {currentTp.weight}%
+                        <span className="text-indigo-700 dark:text-indigo-300">
+                          Asesmen Formatif · {currentTp.code} · Bobot {currentTp.weight}%
                         </span>
-                        <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
-                        {hasCurrentSummative ? (
-                          <span className="text-emerald-600 dark:text-emerald-400">
-                            Formatif {activeClass.weights.formativeWeight}% / Sumatif{' '}
-                            {activeClass.weights.summativeWeight}%
-                          </span>
-                        ) : (
-                          <span className="text-amber-600 dark:text-amber-400">
-                            Sumatif Tidak Dilaksanakan (Formatif 100%)
-                          </span>
-                        )}
+                        <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">
+                          ·
+                        </span>
+                        <span className="text-slate-600 dark:text-slate-400 font-semibold">
+                          Kelas {activeClass.name}
+                        </span>
                       </div>
                       <p className="text-sm font-medium text-slate-800 dark:text-slate-200 mt-0.5">
                         {currentTp.description}
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <span className="text-[11px] text-slate-500 whitespace-nowrap hidden xl:inline">
-                        Tersimpan otomatis saat berubah
-                      </span>
                       <button
                         type="button"
                         onClick={() => openEditTp(currentTp)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/80 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 hover:bg-indigo-50 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
                       >
                         <Pencil className="w-3.5 h-3.5" />
                         Edit TP
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => setViewMode('summative')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <span>Penilaian Sumatif</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </div>
 
-                  {/* Desktop Spreadsheet Table */}
+                  {/* Desktop Formative Table */}
                   <div className="hidden md:block overflow-x-auto">
                     <table className="w-full text-sm">
                       <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs text-slate-500 dark:text-slate-400 font-semibold">
                         <tr>
                           <th className="py-3 px-4 text-left w-10">No</th>
-                          <th className="py-3 px-4 text-left min-w-[200px]">Nama Siswa</th>
+                          <th className="py-3 px-4 text-left min-w-[220px]">Nama Siswa</th>
                           {currentTp.formativeColumns.map((col) => (
-                            <th key={`f-${col}`} className="py-3 px-2 text-center text-indigo-600 dark:text-indigo-400">
-                              F: {col}
+                            <th
+                              key={`f-${col}`}
+                              className="py-3 px-2 text-center text-indigo-600 dark:text-indigo-400"
+                            >
+                              {col}
                             </th>
                           ))}
-                          <th className="py-3 px-2 text-center bg-indigo-50/50 dark:bg-indigo-950/30">
-                            Rata F
+                          <th className="py-3 px-3 text-center bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300">
+                            Rata F (TP)
                           </th>
-                          {hasCurrentSummative && (
-                            <>
-                              {currentTp.summativeColumns.map((col) => (
-                                <th key={`s-${col}`} className="py-3 px-2 text-center text-emerald-600 dark:text-emerald-400">
-                                  S: {col}
-                                </th>
-                              ))}
-                              <th className="py-3 px-2 text-center bg-emerald-50/50 dark:bg-emerald-950/30">
-                                Rata S
-                              </th>
-                            </>
-                          )}
-                          <th className="py-3 px-3 text-center">NA TP</th>
+                          <th className="py-3 px-3 text-center">Rata F Kelas</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800 tabular-nums">
@@ -490,13 +594,20 @@ export function GradebookView({
                           const tpEntry = g?.tpScores?.[currentTp.id];
                           const tpCalc = summary.perTp.find((p) => p.tpId === currentTp.id);
                           return (
-                            <tr key={student.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30">
-                              <td className="py-2.5 px-4 font-mono text-xs text-slate-500">{idx + 1}</td>
+                            <tr
+                              key={student.id}
+                              className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30"
+                            >
+                              <td className="py-2.5 px-4 font-mono text-xs text-slate-500">
+                                {idx + 1}
+                              </td>
                               <td className="py-2.5 px-4">
                                 <div className="font-semibold text-slate-900 dark:text-white text-sm">
                                   {student.name}
                                 </div>
-                                <div className="text-[11px] font-mono text-slate-400">{student.nis}</div>
+                                <div className="text-[11px] font-mono text-slate-400">
+                                  {student.nis}
+                                </div>
                               </td>
                               {currentTp.formativeColumns.map((col) => (
                                 <td key={`f-${col}`} className="py-2 px-1.5 text-center">
@@ -507,47 +618,32 @@ export function GradebookView({
                                     defaultValue={tpEntry?.formative?.[col] ?? ''}
                                     key={`${student.id}-${currentTp.id}-f-${col}-${tpEntry?.formative?.[col] ?? ''}`}
                                     onBlur={(e) =>
-                                      updateScore(student, currentTp.id, 'formative', col, e.target.value)
+                                      updateScore(
+                                        student,
+                                        currentTp.id,
+                                        'formative',
+                                        col,
+                                        e.target.value,
+                                      )
                                     }
-                                    className="w-16 px-2 py-1.5 text-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                    className="w-20 px-2 py-1.5 text-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
                                   />
                                 </td>
                               ))}
-                              <td className="py-2.5 px-2 text-center font-mono text-xs font-bold bg-indigo-50/40 dark:bg-indigo-950/20 text-indigo-700 dark:text-indigo-300">
-                                {tpCalc?.formativeAvg ?? '-'}
-                              </td>
-                              {hasCurrentSummative && (
-                                <>
-                                  {currentTp.summativeColumns.map((col) => (
-                                    <td key={`s-${col}`} className="py-2 px-1.5 text-center">
-                                      <input
-                                        type="number"
-                                        min={0}
-                                        max={100}
-                                        defaultValue={tpEntry?.summative?.[col] ?? ''}
-                                        key={`${student.id}-${currentTp.id}-s-${col}-${tpEntry?.summative?.[col] ?? ''}`}
-                                        onBlur={(e) =>
-                                          updateScore(student, currentTp.id, 'summative', col, e.target.value)
-                                        }
-                                        className="w-16 px-2 py-1.5 text-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                                      />
-                                    </td>
-                                  ))}
-                                  <td className="py-2.5 px-2 text-center font-mono text-xs font-bold bg-emerald-50/40 dark:bg-emerald-950/20 text-emerald-700 dark:text-emerald-300">
-                                    {tpCalc?.summativeAvg ?? '-'}
-                                  </td>
-                                </>
-                              )}
                               <td
-                                className={`py-2.5 px-3 text-center font-mono text-xs font-extrabold ${
-                                  tpCalc?.tpFinal !== null && tpCalc?.tpFinal !== undefined
-                                    ? tpCalc.tpFinal >= activeClass.kktp
-                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                className={`py-2.5 px-3 text-center font-mono text-xs font-extrabold bg-indigo-50/40 dark:bg-indigo-950/20 ${
+                                  tpCalc?.formativeAvg !== null &&
+                                  tpCalc?.formativeAvg !== undefined
+                                    ? tpCalc.formativeAvg >= activeClass.kktp
+                                      ? 'text-indigo-700 dark:text-indigo-300'
                                       : 'text-rose-600 dark:text-rose-400'
                                     : 'text-slate-400'
                                 }`}
                               >
-                                {tpCalc?.tpFinal ?? '-'}
+                                {tpCalc?.formativeAvg ?? '-'}
+                              </td>
+                              <td className="py-2.5 px-3 text-center font-mono text-xs font-bold text-slate-700 dark:text-slate-300">
+                                {summary.formativeOverall ?? '-'}
                               </td>
                             </tr>
                           );
@@ -556,7 +652,7 @@ export function GradebookView({
                     </table>
                   </div>
 
-                  {/* Mobile Card Layout */}
+                  {/* Mobile Formative Cards */}
                   <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
                     {summaries.map(({ student, summary }) => {
                       const g = gradeMap.get(student.id);
@@ -569,27 +665,28 @@ export function GradebookView({
                               <div className="text-sm font-bold text-slate-900 dark:text-white">
                                 {student.name}
                               </div>
-                              <div className="text-[11px] font-mono text-slate-400">{student.nis}</div>
+                              <div className="text-[11px] font-mono text-slate-400">
+                                {student.nis}
+                              </div>
                             </div>
                             <div className="text-right">
-                              <div className="text-[10px] text-slate-400">
-                                {hasCurrentSummative ? 'NA TP' : 'NA TP (100% F)'}
-                              </div>
+                              <div className="text-[10px] text-slate-400">Rata F (TP)</div>
                               <div
                                 className={`font-mono text-base font-extrabold tabular-nums ${
-                                  tpCalc?.tpFinal !== null && (tpCalc?.tpFinal ?? 0) < activeClass.kktp
+                                  tpCalc?.formativeAvg !== null &&
+                                  (tpCalc?.formativeAvg ?? 0) < activeClass.kktp
                                     ? 'text-rose-600'
-                                    : 'text-emerald-600'
+                                    : 'text-indigo-600 dark:text-indigo-400'
                                 }`}
                               >
-                                {tpCalc?.tpFinal ?? '-'}
+                                {tpCalc?.formativeAvg ?? '-'}
                               </div>
                             </div>
                           </div>
                           <div className="grid grid-cols-2 gap-2">
                             {currentTp.formativeColumns.map((col) => (
                               <label key={`mf-${col}`} className="text-[11px] text-slate-500">
-                                F: {col}
+                                {col}
                                 <input
                                   type="number"
                                   min={0}
@@ -597,43 +694,392 @@ export function GradebookView({
                                   defaultValue={tpEntry?.formative?.[col] ?? ''}
                                   key={`m-${student.id}-${currentTp.id}-f-${col}-${tpEntry?.formative?.[col] ?? ''}`}
                                   onBlur={(e) =>
-                                    updateScore(student, currentTp.id, 'formative', col, e.target.value)
+                                    updateScore(
+                                      student,
+                                      currentTp.id,
+                                      'formative',
+                                      col,
+                                      e.target.value,
+                                    )
                                   }
                                   className="mt-1 w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-xs"
                                 />
                               </label>
                             ))}
-                            {hasCurrentSummative &&
-                              currentTp.summativeColumns.map((col) => (
-                                <label key={`ms-${col}`} className="text-[11px] text-slate-500">
-                                  S: {col}
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    max={100}
-                                    defaultValue={tpEntry?.summative?.[col] ?? ''}
-                                    key={`m-${student.id}-${currentTp.id}-s-${col}-${tpEntry?.summative?.[col] ?? ''}`}
-                                    onBlur={(e) =>
-                                      updateScore(student, currentTp.id, 'summative', col, e.target.value)
-                                    }
-                                    className="mt-1 w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-xs"
-                                  />
-                                </label>
-                              ))}
                           </div>
                         </div>
                       );
                     })}
                   </div>
                 </div>
-                );
-              })()}
+              )}
             </>
           )}
         </div>
       )}
 
-      {/* Mode 2: Final Grades, Competency Descriptions & Distribution Chart */}
+      {/* Mode 2: Dedicated Summative Assessment (UH dynamic + fixed STS + fixed SAS) */}
+      {viewMode === 'summative' && (
+        <div className="space-y-4">
+          {/* 3-Component Summative Overview Strip */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {/* 1. Ulangan Harian (Dinamis) */}
+            <div className="rounded-2xl border border-emerald-200/80 dark:border-emerald-800/60 bg-gradient-to-br from-emerald-50 via-white to-teal-50/70 dark:from-emerald-950/50 dark:via-slate-900 dark:to-teal-950/25 p-4 flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                  <ClipboardCheck className="w-4 h-4 shrink-0" />
+                  <span>1. Ulangan Harian (UH)</span>
+                </div>
+                <div className="font-display text-2xl font-extrabold text-emerald-950 dark:text-emerald-100 tabular-nums">
+                  {uhColumns.length} Kolom
+                </div>
+                <div className="text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
+                  Dinamis · Rata kelas: <strong>{summativeStats.classUhAvg ?? '-'}</strong>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={openAddUhModal}
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm cursor-pointer shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Tambah UH
+              </button>
+            </div>
+
+            {/* 2. Sumatif Tengah Semester (Tetap - 1x) */}
+            <div className="rounded-2xl border border-sky-200/80 dark:border-sky-800/60 bg-gradient-to-br from-sky-50 via-white to-cyan-50/70 dark:from-sky-950/50 dark:via-slate-900 dark:to-cyan-950/25 p-4 space-y-1">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-sky-700 dark:text-sky-300">
+                <CalendarClock className="w-4 h-4 shrink-0" />
+                <span>2. Sumatif Tengah Semester (STS)</span>
+              </div>
+              <div className="font-display text-2xl font-extrabold text-sky-950 dark:text-sky-100 tabular-nums">
+                {summativeStats.classStsAvg ?? '-'}
+              </div>
+              <div className="text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
+                Tetap (1× penilaian) · {summativeStats.stsCount}/{sortedStudents.length} siswa dinilai
+              </div>
+            </div>
+
+            {/* 3. Sumatif Akhir Semester (Tetap - 1x) */}
+            <div className="rounded-2xl border border-violet-200/80 dark:border-violet-800/60 bg-gradient-to-br from-violet-50 via-white to-fuchsia-50/70 dark:from-violet-950/50 dark:via-slate-900 dark:to-fuchsia-950/25 p-4 space-y-1">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-violet-700 dark:text-violet-300">
+                <Award className="w-4 h-4 shrink-0" />
+                <span>3. Sumatif Akhir Semester (SAS)</span>
+              </div>
+              <div className="font-display text-2xl font-extrabold text-violet-950 dark:text-violet-100 tabular-nums">
+                {summativeStats.classSasAvg ?? '-'}
+              </div>
+              <div className="text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
+                Tetap (1× penilaian) · {summativeStats.sasCount}/{sortedStudents.length} siswa dinilai
+              </div>
+            </div>
+          </div>
+
+          {/* Dedicated Summative Table */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+            <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-gradient-to-r from-emerald-50/70 via-white to-sky-50/50 dark:from-emerald-950/35 dark:via-slate-900 dark:to-sky-950/20">
+              <div>
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  Penilaian Sumatif — Kelas {activeClass.name}
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  Nilai tersimpan otomatis saat berpindah kolom. Komponen kosong tidak menurunkan rata-rata sementara siswa.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={openAddUhModal}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-semibold cursor-pointer w-fit shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" /> Tambah Ulangan Harian
+              </button>
+            </div>
+
+            {/* Desktop Grouped Summative Table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="text-xs font-semibold">
+                  <tr>
+                    <th
+                      rowSpan={2}
+                      className="py-2.5 px-4 text-left w-10 bg-slate-50 dark:bg-slate-800/60 text-slate-500 border-b border-slate-200 dark:border-slate-700"
+                    >
+                      No
+                    </th>
+                    <th
+                      rowSpan={2}
+                      className="py-2.5 px-4 text-left min-w-[210px] bg-slate-50 dark:bg-slate-800/60 text-slate-500 border-b border-slate-200 dark:border-slate-700"
+                    >
+                      Nama Siswa
+                    </th>
+                    <th
+                      colSpan={uhColumns.length + 1}
+                      className="py-2 px-3 text-center bg-emerald-100/70 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-l border-r border-b border-emerald-200 dark:border-emerald-800/70"
+                    >
+                      Ulangan Harian (Dinamis — Jumlah Bisa Ditambah)
+                    </th>
+                    <th
+                      colSpan={2}
+                      className="py-2 px-3 text-center bg-sky-100/70 dark:bg-sky-950/60 text-sky-800 dark:text-sky-300 border-r border-b border-sky-200 dark:border-sky-800/70"
+                    >
+                      Penilaian Tetap (1×)
+                    </th>
+                    <th
+                      rowSpan={2}
+                      className="py-2.5 px-3 text-center bg-teal-50/80 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300 border-b border-slate-200 dark:border-slate-700"
+                    >
+                      Rata Sumatif
+                    </th>
+                    <th
+                      rowSpan={2}
+                      className="py-2.5 px-3 text-center bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200 border-b border-slate-200 dark:border-slate-700"
+                    >
+                      NA Kelas
+                    </th>
+                  </tr>
+                  <tr className="text-[11px]">
+                    {uhColumns.map((col) => (
+                      <th
+                        key={`uh-h-${col}`}
+                        className="py-2 px-2 text-center bg-emerald-50/60 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 border-l border-b border-emerald-100 dark:border-emerald-900/50 whitespace-nowrap"
+                      >
+                        <div className="inline-flex items-center gap-1">
+                          <span>{col}</span>
+                          {uhColumns.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => setUhToDelete(col)}
+                              title={`Hapus kolom ${col}`}
+                              aria-label={`Hapus kolom ${col}`}
+                              className="p-0.5 rounded text-emerald-600/60 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer transition-colors"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      </th>
+                    ))}
+                    <th className="py-2 px-2.5 text-center bg-emerald-100/50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 border-l border-r border-b border-emerald-200 dark:border-emerald-800/60 whitespace-nowrap">
+                      Rata UH
+                    </th>
+                    <th className="py-2 px-3 text-center bg-sky-50/70 dark:bg-sky-950/35 text-sky-700 dark:text-sky-300 border-b border-sky-100 dark:border-sky-900/50 whitespace-nowrap">
+                      STS
+                    </th>
+                    <th className="py-2 px-3 text-center bg-violet-50/70 dark:bg-violet-950/35 text-violet-700 dark:text-violet-300 border-r border-b border-violet-100 dark:border-violet-900/50 whitespace-nowrap">
+                      SAS
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 tabular-nums">
+                  {summaries.map(({ student, summary }, idx) => {
+                    const g = gradeMap.get(student.id);
+                    const uhMap = g?.tpScores?.[SUMMATIVE_UH_KEY]?.summative;
+                    return (
+                      <tr
+                        key={student.id}
+                        className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30"
+                      >
+                        <td className="py-2.5 px-4 font-mono text-xs text-slate-500">{idx + 1}</td>
+                        <td className="py-2.5 px-4">
+                          <div className="font-semibold text-slate-900 dark:text-white text-sm">
+                            {student.name}
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-400">{student.nis}</div>
+                        </td>
+                        {uhColumns.map((col) => (
+                          <td
+                            key={`uh-c-${col}`}
+                            className="py-2 px-1.5 text-center border-l border-slate-100 dark:border-slate-800/70"
+                          >
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              defaultValue={uhMap?.[col] ?? ''}
+                              key={`uh-${student.id}-${col}-${uhMap?.[col] ?? ''}`}
+                              onBlur={(e) =>
+                                updateScore(
+                                  student,
+                                  SUMMATIVE_UH_KEY,
+                                  'summative',
+                                  col,
+                                  e.target.value,
+                                )
+                              }
+                              className="w-16 px-2 py-1.5 text-center rounded-lg border border-emerald-200/80 dark:border-emerald-800/60 bg-white dark:bg-slate-800 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                            />
+                          </td>
+                        ))}
+                        <td className="py-2.5 px-2.5 text-center font-mono text-xs font-bold bg-emerald-50/40 dark:bg-emerald-950/20 text-emerald-700 dark:text-emerald-300 border-l border-r border-emerald-100 dark:border-emerald-900/40">
+                          {summary.uhAvg ?? '-'}
+                        </td>
+                        <td className="py-2 px-1.5 text-center bg-sky-50/20 dark:bg-sky-950/10">
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            defaultValue={g?.sts ?? ''}
+                            key={`sum-sts-${student.id}-${g?.sts ?? ''}`}
+                            onBlur={(e) => updateExamScore(student, 'sts', e.target.value)}
+                            className="w-16 px-2 py-1.5 text-center rounded-lg border border-sky-200 dark:border-sky-800/70 bg-white dark:bg-slate-800 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-sky-500"
+                          />
+                        </td>
+                        <td className="py-2 px-1.5 text-center bg-violet-50/20 dark:bg-violet-950/10 border-r border-slate-100 dark:border-slate-800">
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            defaultValue={g?.sas ?? ''}
+                            key={`sum-sas-${student.id}-${g?.sas ?? ''}`}
+                            onBlur={(e) => updateExamScore(student, 'sas', e.target.value)}
+                            className="w-16 px-2 py-1.5 text-center rounded-lg border border-violet-200 dark:border-violet-800/70 bg-white dark:bg-slate-800 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-violet-500"
+                          />
+                        </td>
+                        <td className="py-2.5 px-3 text-center font-mono text-xs font-extrabold bg-teal-50/40 dark:bg-teal-950/20 text-teal-700 dark:text-teal-300">
+                          {summary.summativeOverall ?? '-'}
+                        </td>
+                        <td
+                          className={`py-2.5 px-3 text-center font-mono text-xs font-extrabold ${
+                            summary.finalScore === null
+                              ? 'text-slate-400'
+                              : summary.isComplete
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        >
+                          {summary.finalScore ?? '-'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Mobile Summative Cards */}
+            <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+              {summaries.map(({ student, summary }) => {
+                const g = gradeMap.get(student.id);
+                const uhMap = g?.tpScores?.[SUMMATIVE_UH_KEY]?.summative;
+                return (
+                  <div key={student.id} className="p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-sm font-bold text-slate-900 dark:text-white">
+                          {student.name}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-400">{student.nis}</div>
+                      </div>
+                      <div className="flex items-center gap-3 text-right">
+                        <div>
+                          <div className="text-[10px] text-slate-400">Rata S</div>
+                          <div className="font-mono text-sm font-bold text-teal-600 dark:text-teal-400 tabular-nums">
+                            {summary.summativeOverall ?? '-'}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-400">NA</div>
+                          <div
+                            className={`font-mono text-base font-extrabold tabular-nums ${
+                              summary.finalScore === null
+                                ? 'text-slate-400'
+                                : summary.isComplete
+                                  ? 'text-emerald-600'
+                                  : 'text-rose-600'
+                            }`}
+                          >
+                            {summary.finalScore ?? '-'}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Ulangan Harian section */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                        <span>Ulangan Harian</span>
+                        <span className="font-mono">Rata UH: {summary.uhAvg ?? '-'}</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {uhColumns.map((col) => (
+                          <label key={`muh-${col}`} className="text-[11px] text-slate-500">
+                            <span className="flex items-center justify-between">
+                              <span className="truncate">{col}</span>
+                              {uhColumns.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setUhToDelete(col)}
+                                  className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                                  aria-label={`Hapus ${col}`}
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              )}
+                            </span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              defaultValue={uhMap?.[col] ?? ''}
+                              key={`muh-${student.id}-${col}-${uhMap?.[col] ?? ''}`}
+                              onBlur={(e) =>
+                                updateScore(
+                                  student,
+                                  SUMMATIVE_UH_KEY,
+                                  'summative',
+                                  col,
+                                  e.target.value,
+                                )
+                              }
+                              className="mt-1 w-full px-2.5 py-2 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-white dark:bg-slate-800 font-mono text-xs"
+                            />
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Fixed STS & SAS section */}
+                    <div className="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      <div className="text-[11px] font-semibold text-sky-700 dark:text-sky-300">
+                        Penilaian Tetap (1×)
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="text-[11px] text-sky-700 dark:text-sky-300">
+                          STS (Tengah Semester)
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            defaultValue={g?.sts ?? ''}
+                            key={`msts-${student.id}-${g?.sts ?? ''}`}
+                            onBlur={(e) => updateExamScore(student, 'sts', e.target.value)}
+                            className="mt-1 w-full px-2.5 py-2 rounded-lg border border-sky-200 dark:border-sky-800/70 bg-white dark:bg-slate-800 font-mono text-xs text-slate-900 dark:text-white"
+                          />
+                        </label>
+                        <label className="text-[11px] text-violet-700 dark:text-violet-300">
+                          SAS (Akhir Semester)
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            defaultValue={g?.sas ?? ''}
+                            key={`msas-${student.id}-${g?.sas ?? ''}`}
+                            onBlur={(e) => updateExamScore(student, 'sas', e.target.value)}
+                            className="mt-1 w-full px-2.5 py-2 rounded-lg border border-violet-200 dark:border-violet-800/70 bg-white dark:bg-slate-800 font-mono text-xs text-slate-900 dark:text-white"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mode 3: Final Grades, Competency Descriptions & Distribution Chart */}
       {viewMode === 'summary' && (
         <div className="space-y-5">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
@@ -663,7 +1109,8 @@ export function GradebookView({
                 Rekap Nilai Akhir & Deskripsi Capaian Kompetensi
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                KKTP: {activeClass.kktp} · Deskripsi otomatis merangkum TP tertinggi dan terendah.
+                KKTP: {activeClass.kktp} · Gabungan Rata Formatif dan Penilaian Sumatif (UH, STS,
+                SAS). Deskripsi otomatis merangkum TP tertinggi dan terendah.
               </p>
             </div>
             <div className="overflow-x-auto">
@@ -671,97 +1118,80 @@ export function GradebookView({
                 <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs text-slate-500 dark:text-slate-400 font-semibold">
                   <tr>
                     <th className="py-3 px-4 text-left min-w-[180px]">Siswa</th>
-                    {tps.map((t) => (
-                      <th key={t.id} className="py-3 px-2 text-center">
-                        {t.code}
-                      </th>
-                    ))}
-                    {activeClass.weights.useStsSas && (
-                      <>
-                        <th className="py-3 px-2 text-center">STS</th>
-                        <th className="py-3 px-2 text-center">SAS</th>
-                      </>
-                    )}
+                    <th className="py-3 px-2.5 text-center text-indigo-600 dark:text-indigo-400">
+                      Rata F
+                    </th>
+                    <th className="py-3 px-2.5 text-center text-emerald-600 dark:text-emerald-400">
+                      Rata UH
+                    </th>
+                    <th className="py-3 px-2.5 text-center text-sky-600 dark:text-sky-400">STS</th>
+                    <th className="py-3 px-2.5 text-center text-violet-600 dark:text-violet-400">
+                      SAS
+                    </th>
+                    <th className="py-3 px-2.5 text-center text-teal-600 dark:text-teal-400">
+                      Rata S
+                    </th>
                     <th className="py-3 px-3 text-center">NA</th>
                     <th className="py-3 px-2 text-center">Pred.</th>
                     <th className="py-3 px-4 text-left min-w-[260px]">Capaian Kompetensi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800 tabular-nums">
-                  {summaries.map(({ student, summary }) => {
-                    const g = gradeMap.get(student.id);
-                    return (
-                      <tr key={student.id}>
-                        <td className="py-3 px-4">
-                          <div className="font-semibold text-slate-900 dark:text-white">
-                            {student.name}
-                          </div>
-                          <div className="text-[11px] font-mono text-slate-400">{student.nis}</div>
-                        </td>
-                        {summary.perTp.map((p) => (
-                          <td key={p.tpId} className="py-3 px-2 text-center font-mono text-xs">
-                            {p.tpFinal ?? '-'}
-                          </td>
-                        ))}
-                        {activeClass.weights.useStsSas && (
-                          <>
-                            <td className="py-2 px-1 text-center">
-                              <input
-                                type="number"
-                                min={0}
-                                max={100}
-                                defaultValue={g?.sts ?? ''}
-                                key={`sts-${student.id}-${g?.sts ?? ''}`}
-                                onBlur={(e) => updateExamScore(student, 'sts', e.target.value)}
-                                className="w-14 px-1.5 py-1 text-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-xs"
-                              />
-                            </td>
-                            <td className="py-2 px-1 text-center">
-                              <input
-                                type="number"
-                                min={0}
-                                max={100}
-                                defaultValue={g?.sas ?? ''}
-                                key={`sas-${student.id}-${g?.sas ?? ''}`}
-                                onBlur={(e) => updateExamScore(student, 'sas', e.target.value)}
-                                className="w-14 px-1.5 py-1 text-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-xs"
-                              />
-                            </td>
-                          </>
-                        )}
-                        <td
-                          className={`py-3 px-3 text-center font-mono font-extrabold ${
-                            summary.finalScore === null
-                              ? 'text-slate-400'
-                              : summary.isComplete
-                                ? 'text-emerald-600 dark:text-emerald-400'
-                                : 'text-rose-600 dark:text-rose-400'
+                  {summaries.map(({ student, summary }) => (
+                    <tr key={student.id}>
+                      <td className="py-3 px-4">
+                        <div className="font-semibold text-slate-900 dark:text-white">
+                          {student.name}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-400">{student.nis}</div>
+                      </td>
+                      <td className="py-3 px-2.5 text-center font-mono text-xs">
+                        {summary.formativeOverall ?? '-'}
+                      </td>
+                      <td className="py-3 px-2.5 text-center font-mono text-xs">
+                        {summary.uhAvg ?? '-'}
+                      </td>
+                      <td className="py-3 px-2.5 text-center font-mono text-xs">
+                        {summary.stsScore ?? '-'}
+                      </td>
+                      <td className="py-3 px-2.5 text-center font-mono text-xs">
+                        {summary.sasScore ?? '-'}
+                      </td>
+                      <td className="py-3 px-2.5 text-center font-mono text-xs font-semibold">
+                        {summary.summativeOverall ?? '-'}
+                      </td>
+                      <td
+                        className={`py-3 px-3 text-center font-mono font-extrabold ${
+                          summary.finalScore === null
+                            ? 'text-slate-400'
+                            : summary.isComplete
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {summary.finalScore ?? '-'}
+                      </td>
+                      <td className="py-3 px-2 text-center font-bold text-xs">
+                        {summary.predicate}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        <span
+                          className={`font-semibold mr-1.5 ${
+                            summary.isComplete
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-amber-600 dark:text-amber-400'
                           }`}
                         >
-                          {summary.finalScore ?? '-'}
-                        </td>
-                        <td className="py-3 px-2 text-center font-bold text-xs">
-                          {summary.predicate}
-                        </td>
-                        <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                          <span
-                            className={`font-semibold mr-1.5 ${
-                              summary.isComplete
-                                ? 'text-emerald-600 dark:text-emerald-400'
-                                : 'text-amber-600 dark:text-amber-400'
-                            }`}
-                          >
-                            {summary.finalScore === null
-                              ? ''
-                              : summary.isComplete
-                                ? '[Tuntas]'
-                                : '[Remedial]'}
-                          </span>
-                          {summary.competencyDescription}
-                        </td>
-                      </tr>
-                    );
-                  })}
+                          {summary.finalScore === null
+                            ? ''
+                            : summary.isComplete
+                              ? '[Tuntas]'
+                              : '[Remedial]'}
+                        </span>
+                        {summary.competencyDescription}
+                      </td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>
@@ -769,7 +1199,7 @@ export function GradebookView({
         </div>
       )}
 
-      {/* Mode 3: Manage TP */}
+      {/* Mode 4: Unified TP Bank */}
       {viewMode === 'tp' && (
         <div className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -778,7 +1208,9 @@ export function GradebookView({
                 Bank Tujuan Pembelajaran (Seluruh Kelas)
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Cukup kelola TP sekali di sini — setiap TP yang ditambah, diubah, atau dihapus otomatis terbaca di seluruh kelas yang Anda ampu.
+                Cukup kelola TP sekali di sini — setiap TP yang ditambah, diubah, atau dihapus
+                otomatis terbaca di seluruh kelas yang Anda ampu. Penilaian Ulangan Harian, STS,
+                dan SAS dilakukan di tab <strong>Penilaian Sumatif</strong>.
               </p>
             </div>
             <button
@@ -791,7 +1223,7 @@ export function GradebookView({
           {tps.length === 0 ? (
             <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-8 text-center space-y-3">
               <p className="text-sm text-slate-600 dark:text-slate-400">
-                Belum ada Tujuan Pembelajaran (TP) pada kelas ini.
+                Belum ada Tujuan Pembelajaran (TP) pada Bank TP Anda.
               </p>
               <button
                 onClick={openAddTp}
@@ -848,14 +1280,14 @@ export function GradebookView({
                         </span>
                       </div>
                       <div>
-                        Sumatif:{' '}
+                        Rencana Sumatif:{' '}
                         {hasSum ? (
                           <span className="font-medium text-emerald-700 dark:text-emerald-400">
-                            {tp.summativeColumns.join(', ')}
+                            Melaksanakan ({tp.summativeColumns.join(', ')})
                           </span>
                         ) : (
                           <span className="font-medium text-amber-600 dark:text-amber-400">
-                            Tidak dilaksanakan (NA TP 100% dari Formatif)
+                            Tidak dilaksanakan (hanya Formatif)
                           </span>
                         )}
                       </div>
@@ -865,6 +1297,90 @@ export function GradebookView({
               })}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Add Ulangan Harian Modal */}
+      {uhModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-[2px]">
+          <form
+            onSubmit={submitAddUh}
+            className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-lg font-bold">Tambah Ulangan Harian</h3>
+              <button
+                type="button"
+                onClick={() => setUhModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">
+                Nama Kolom Ulangan Harian
+              </label>
+              <input
+                value={newUhName}
+                maxLength={30}
+                onChange={(e) => setNewUhName(e.target.value)}
+                placeholder="Contoh: UH 3 atau UH Bab 2"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                autoFocus
+                required
+              />
+              <p className="mt-1.5 text-[11px] text-slate-500">
+                Kolom ini akan ditambahkan untuk seluruh siswa di Kelas {activeClass.name}.
+              </p>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setUhModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold cursor-pointer"
+              >
+                <Plus className="w-4 h-4" /> Tambah
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Delete UH Confirm Modal */}
+      {uhToDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-[2px]">
+          <div className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4 shadow-xl">
+            <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+              Hapus Kolom &quot;{uhToDelete}&quot;?
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              Kolom ini tidak lagi ditampilkan dan tidak dihitung dalam rata-rata Ulangan Harian
+              kelas {activeClass.name}. Kolom STS dan SAS tetap aman.
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setUhToDelete(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={confirmDeleteUh}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold cursor-pointer"
+              >
+                Hapus Kolom
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -939,7 +1455,7 @@ export function GradebookView({
             </div>
             <div className="space-y-2.5 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80">
               <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                Pelaksanaan Asesmen Sumatif
+                Pelaksanaan Asesmen Sumatif pada TP Ini
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <button
@@ -968,9 +1484,9 @@ export function GradebookView({
                 </button>
               </div>
               {tpHasSummative ? (
-                <div className="pt-1">
-                  <label className="block text-xs font-semibold mb-1">
-                    Kolom Asesmen Sumatif (pisahkan dengan koma)
+                <div className="pt-1 space-y-1">
+                  <label className="block text-xs font-semibold">
+                    Label Asesmen Sumatif (pisahkan dengan koma)
                   </label>
                   <input
                     value={tpSummativeCols}
@@ -978,11 +1494,14 @@ export function GradebookView({
                     placeholder="Sumatif 1"
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
                   />
+                  <p className="text-[11px] text-slate-500">
+                    Input nilai Ulangan Harian, STS, dan SAS dilakukan pada tab{' '}
+                    <strong>Penilaian Sumatif</strong>.
+                  </p>
                 </div>
               ) : (
                 <p className="text-[11px] text-amber-700 dark:text-amber-300 leading-relaxed pt-0.5">
-                  Penilaian sumatif tidak dilaksanakan pada TP ini. Kolom sumatif disembunyikan dari
-                  tabel nilai dan Nilai Akhir TP otomatis dihitung 100% dari rata-rata Formatif.
+                  TP ini ditandai hanya menggunakan asesmen Formatif tanpa penilaian sumatif khusus.
                 </p>
               )}
             </div>
@@ -1048,14 +1567,19 @@ export function GradebookView({
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono"
               />
             </div>
-            <label className="flex items-center gap-2 text-sm font-medium cursor-pointer">
+            <label className="flex items-start gap-2 text-sm font-medium cursor-pointer">
               <input
                 type="checkbox"
                 checked={wUseStsSas}
                 onChange={(e) => setWUseStsSas(e.target.checked)}
-                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
               />
-              Sertakan Nilai STS & SAS pada Nilai Akhir
+              <span>
+                Atur bobot khusus STS & SAS pada Nilai Akhir
+                <span className="block text-[11px] font-normal text-slate-500">
+                  Jika dimatikan, Rata Sumatif dihitung merata dari UH, STS, dan SAS.
+                </span>
+              </span>
             </label>
             {wUseStsSas && (
               <div className="grid grid-cols-2 gap-3">

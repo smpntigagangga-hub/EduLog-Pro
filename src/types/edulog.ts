@@ -73,7 +73,11 @@ export interface GradeWeights {
   useStsSas: boolean;
   stsWeight: number; // percentage when useStsSas is true
   sasWeight: number; // percentage when useStsSas is true
+  dailyTestColumns?: string[]; // dynamic Ulangan Harian columns per class
 }
+
+export const SUMMATIVE_UH_KEY = '__sumatif_uh__';
+export const DEFAULT_UH_COLUMNS = ['UH 1', 'UH 2'];
 
 export interface MasterClass {
   id: string;
