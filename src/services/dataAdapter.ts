@@ -26,19 +26,51 @@ import {
   type AttendanceSheet,
   type BkCase,
   type GlobalSettings,
+  type HeroSlide,
   type LearningObjective,
   type MasterClass,
   type MasterStudent,
+  type PublicHeroConfig,
   type SchoolClass,
   type Student,
   type StudentGrade,
   type TeachingJournal,
   type UserProfile,
   type AuditLog,
+  MAX_HERO_SLIDES,
 } from '../types/edulog';
 
 const LOCAL_STORAGE_KEY = 'edulog_pro_local_db_v1';
 const DRAFT_PREFIX = 'edulog_pro_draft_';
+const HERO_SLIDES_CACHE_KEY = 'edulog_hero_slides_v1';
+
+export function loadCachedHeroSlides(): HeroSlide[] {
+  try {
+    const raw = localStorage.getItem(HERO_SLIDES_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is HeroSlide =>
+          item &&
+          typeof item.id === 'string' &&
+          typeof item.imageDataUrl === 'string' &&
+          item.imageDataUrl.length > 0,
+      )
+      .slice(0, MAX_HERO_SLIDES);
+  } catch {
+    return [];
+  }
+}
+
+export function saveCachedHeroSlides(slides: HeroSlide[]): void {
+  try {
+    localStorage.setItem(HERO_SLIDES_CACHE_KEY, JSON.stringify(slides.slice(0, MAX_HERO_SLIDES)));
+  } catch {
+    // storage full fallback
+  }
+}
 
 export function loadLocalSnapshot(): AppDataSnapshot {
   try {
@@ -175,6 +207,43 @@ export async function saveCloudGlobalSettings(settings: GlobalSettings): Promise
       ...settings,
       updatedAt: new Date().toISOString(),
     });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchPublicHeroSlides(): Promise<HeroSlide[]> {
+  try {
+    const snap = await getDoc(doc(db, 'publicConfig', 'hero'));
+    if (!snap.exists()) return loadCachedHeroSlides();
+    const data = snap.data() as Partial<PublicHeroConfig>;
+    if (!Array.isArray(data.slides)) return [];
+    const clean = data.slides
+      .filter(
+        (s): s is HeroSlide =>
+          !!s && typeof s.id === 'string' && typeof s.imageDataUrl === 'string' && s.imageDataUrl.length > 0,
+      )
+      .slice(0, MAX_HERO_SLIDES);
+    saveCachedHeroSlides(clean);
+    return clean;
+  } catch {
+    return loadCachedHeroSlides();
+  }
+}
+
+export async function savePublicHeroSlides(slides: HeroSlide[]): Promise<void> {
+  const path = 'publicConfig/hero';
+  const payload: PublicHeroConfig = {
+    slides: slides.slice(0, MAX_HERO_SLIDES).map((s) => ({
+      id: s.id,
+      imageDataUrl: s.imageDataUrl,
+      ...(s.caption?.trim() ? { caption: s.caption.trim().slice(0, 120) } : {}),
+    })),
+    updatedAt: new Date().toISOString(),
+  };
+  try {
+    await setDoc(doc(db, 'publicConfig', 'hero'), payload);
+    saveCachedHeroSlides(payload.slides);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }

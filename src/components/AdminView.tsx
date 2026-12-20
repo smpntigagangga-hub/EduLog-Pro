@@ -18,6 +18,9 @@ import {
   X,
   SlidersHorizontal,
   Code2,
+  Image as ImageIcon,
+  ArrowLeft,
+  ArrowRight,
 } from 'lucide-react';
 import { DeveloperCard } from './DeveloperCard';
 import { downloadCsvFile, sortStudentsAlphabetically } from '../utils/calculations';
@@ -28,11 +31,14 @@ import {
   isSafeImageSrc,
   isSafeUrl,
   MAX_DEVELOPER_PHOTO_DATA_URL_LENGTH,
+  MAX_HERO_SLIDES,
+  MAX_HERO_SLIDE_DATA_URL_LENGTH,
   type AccountStatus,
   type AppDataSnapshot,
   type EducationLevel,
   type Gender,
   type GlobalSettings,
+  type HeroSlide,
   type MasterClass,
   type MasterStudent,
   type RegistrationMode,
@@ -50,6 +56,8 @@ interface AdminViewProps {
   onUpdateTeacherRole: (uid: string, role: UserRole) => Promise<void>;
   onUpdateBkAssignedClasses?: (uid: string, classNames: string[]) => Promise<void>;
   onSaveGlobalSettings: (settings: GlobalSettings) => Promise<void>;
+  heroSlides: HeroSlide[];
+  onSaveHeroSlides: (slides: HeroSlide[]) => Promise<void>;
   onSaveMasterClass: (mc: MasterClass) => Promise<void>;
   onDeleteMasterClass: (id: string) => Promise<void>;
   onSaveMasterStudent: (ms: MasterStudent) => Promise<void>;
@@ -68,6 +76,8 @@ export function AdminView({
   onUpdateTeacherRole,
   onUpdateBkAssignedClasses,
   onSaveGlobalSettings,
+  heroSlides,
+  onSaveHeroSlides,
   onSaveMasterClass,
   onDeleteMasterClass,
   onSaveMasterStudent,
@@ -107,6 +117,12 @@ export function AdminView({
   const [devPhotoUrl, setDevPhotoUrl] = useState(snapshot.settings.developerPhotoUrl ?? '');
   const [devPhotoFailedUrl, setDevPhotoFailedUrl] = useState<string | null>(null);
   const [uploadingDevPhoto, setUploadingDevPhoto] = useState(false);
+
+  // School Hero Slideshow state
+  const [draftSlides, setDraftSlides] = useState<HeroSlide[]>(() => heroSlides);
+  const [slidesDirty, setSlidesDirty] = useState(false);
+  const [uploadingSlides, setUploadingSlides] = useState(false);
+  const [savingSlides, setSavingSlides] = useState(false);
 
   // Master Data state
   const masterClasses = snapshot.masterClasses || [];
@@ -290,6 +306,129 @@ export function AdminView({
     };
     reader.readAsDataURL(file);
   };
+
+  const compressHeroImageFile = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Gagal membaca berkas foto.'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('Berkas gambar rusak atau tidak didukung.'));
+        img.onload = () => {
+          const encodeWithSize = (maxW: number, maxH: number, qualities: number[]): string | null => {
+            const scale = Math.min(maxW / img.width, maxH / img.height, 1);
+            const targetW = Math.max(1, Math.round(img.width * scale));
+            const targetH = Math.max(1, Math.round(img.height * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = targetW;
+            canvas.height = targetH;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return null;
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, targetW, targetH);
+            ctx.drawImage(img, 0, 0, targetW, targetH);
+            for (const q of qualities) {
+              const out = canvas.toDataURL('image/jpeg', q);
+              if (out.length <= MAX_HERO_SLIDE_DATA_URL_LENGTH) return out;
+            }
+            return null;
+          };
+
+          const result =
+            encodeWithSize(880, 660, [0.74, 0.58, 0.45]) ??
+            encodeWithSize(640, 480, [0.6, 0.45]);
+          if (!result) {
+            reject(new Error('Ukuran foto terlalu besar setelah dikompresi.'));
+            return;
+          }
+          resolve(result);
+        };
+        img.src = String(reader.result);
+      };
+      reader.readAsDataURL(file);
+    });
+
+  const handleHeroSlidesUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const fileList = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    if (fileList.length === 0) return;
+
+    const remainingSlots = MAX_HERO_SLIDES - draftSlides.length;
+    if (remainingSlots <= 0) {
+      notify('warning', `Maksimal ${MAX_HERO_SLIDES} foto slide. Hapus salah satu foto terlebih dahulu.`);
+      return;
+    }
+
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
+    const selected = fileList.slice(0, remainingSlots);
+    if (fileList.length > remainingSlots) {
+      notify(
+        'info',
+        `Hanya ${remainingSlots} foto pertama yang diproses (maksimal ${MAX_HERO_SLIDES} foto).`,
+      );
+    }
+
+    setUploadingSlides(true);
+    try {
+      const added: HeroSlide[] = [];
+      let skipped = 0;
+      for (const file of selected) {
+        if (!allowedTypes.includes(file.type) || file.size > 5 * 1024 * 1024) {
+          skipped += 1;
+          continue;
+        }
+        try {
+          const dataUrl = await compressHeroImageFile(file);
+          added.push({
+            id: createSafeId('slide'),
+            imageDataUrl: dataUrl,
+            caption: '',
+          });
+        } catch {
+          skipped += 1;
+        }
+      }
+      if (added.length > 0) {
+        setDraftSlides((prev) => [...prev, ...added].slice(0, MAX_HERO_SLIDES));
+        setSlidesDirty(true);
+        notify(
+          'success',
+          `${added.length} foto berhasil dikompresi & ditambahkan. Klik Simpan Foto Slide untuk menerapkan.`,
+        );
+      }
+      if (skipped > 0) {
+        notify('warning', `${skipped} berkas dilewati (format harus JPG/PNG/WebP, maks. 5 MB).`);
+      }
+    } finally {
+      setUploadingSlides(false);
+    }
+  };
+
+  const handleMoveSlide = (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (target < 0 || target >= draftSlides.length) return;
+    setDraftSlides((prev) => {
+      const copy = [...prev];
+      const [moved] = copy.splice(index, 1);
+      copy.splice(target, 0, moved);
+      return copy;
+    });
+    setSlidesDirty(true);
+  };
+
+  const handleSaveSlidesClick = async () => {
+    setSavingSlides(true);
+    try {
+      await onSaveHeroSlides(draftSlides);
+      setSlidesDirty(false);
+    } finally {
+      setSavingSlides(false);
+    }
+  };
+
+  const totalSlidesKb = Math.round(
+    draftSlides.reduce((sum, s) => sum + (s.imageDataUrl.length * 0.75) / 1024, 0),
+  );
 
   const devInitials = (devName.trim() || 'IK')
     .replace(/,.*$/, '')
@@ -1339,6 +1478,167 @@ export function AdminView({
               }}
               compact
             />
+          </div>
+
+          {/* School Hero Slideshow Manager */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-rose-500 to-amber-500 text-white flex items-center justify-center shrink-0">
+                  <ImageIcon className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                    Galeri Foto Halaman Utama (Slide 5 Detik)
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Unggah hingga {MAX_HERO_SLIDES} foto kegiatan sekolah (JPG/PNG/WebP). Foto dikompresi otomatis agar aplikasi tetap ringan dan tampil bergantian setiap 5 detik.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <label
+                  className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors ${
+                    draftSlides.length >= MAX_HERO_SLIDES || uploadingSlides
+                      ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed'
+                      : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 cursor-pointer'
+                  }`}
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  {uploadingSlides ? 'Mengompresi...' : 'Unggah Foto'}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    multiple
+                    disabled={draftSlides.length >= MAX_HERO_SLIDES || uploadingSlides}
+                    onChange={handleHeroSlidesUpload}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {draftSlides.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center space-y-2 bg-slate-50/60 dark:bg-slate-800/30">
+                <ImageIcon className="w-8 h-8 text-slate-400 mx-auto" />
+                <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+                  Belum ada foto sekolah yang diunggah
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                  Halaman utama akan menampilkan foto ilustrasi bawaan sampai Anda mengunggah foto kegiatan atau gedung sekolah.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {draftSlides.map((slide, idx) => {
+                  const approxKb = Math.max(1, Math.round((slide.imageDataUrl.length * 0.75) / 1024));
+                  return (
+                    <div
+                      key={slide.id}
+                      className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden bg-slate-50/50 dark:bg-slate-800/40 flex flex-col"
+                    >
+                      <div className="relative aspect-[16/10] bg-slate-200 dark:bg-slate-800">
+                        <img
+                          src={slide.imageDataUrl}
+                          alt={slide.caption || `Slide sekolah ${idx + 1}`}
+                          loading="lazy"
+                          decoding="async"
+                          className="w-full h-full object-cover"
+                        />
+                        <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-slate-950/65 text-white text-[10px] font-bold">
+                          Slide #{idx + 1}
+                        </span>
+                        <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-slate-950/65 text-emerald-300 text-[10px] font-semibold">
+                          ~{approxKb} KB
+                        </span>
+                      </div>
+                      <div className="p-3 space-y-2.5 flex-1 flex flex-col">
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                            Keterangan Singkat (Opsional)
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={120}
+                            value={slide.caption ?? ''}
+                            onChange={(e) => {
+                              const value = e.target.value;
+                              setDraftSlides((prev) =>
+                                prev.map((item) =>
+                                  item.id === slide.id ? { ...item, caption: value } : item,
+                                ),
+                              );
+                              setSlidesDirty(true);
+                            }}
+                            placeholder="Misal: Upacara Bendera Senin Pagi"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs"
+                          />
+                        </div>
+                        <div className="flex items-center justify-between gap-1.5 mt-auto pt-1">
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              aria-label="Geser ke kiri"
+                              disabled={idx === 0}
+                              onClick={() => handleMoveSlide(idx, -1)}
+                              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-35 cursor-pointer"
+                            >
+                              <ArrowLeft className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="Geser ke kanan"
+                              disabled={idx === draftSlides.length - 1}
+                              onClick={() => handleMoveSlide(idx, 1)}
+                              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-35 cursor-pointer"
+                            >
+                              <ArrowRight className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDraftSlides((prev) => prev.filter((item) => item.id !== slide.id));
+                              setSlidesDirty(true);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            Hapus
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-2">
+                <span>
+                  <strong className="text-slate-700 dark:text-slate-200">
+                    {draftSlides.length}/{MAX_HERO_SLIDES}
+                  </strong>{' '}
+                  foto • total{' '}
+                  <strong className="text-slate-700 dark:text-slate-200">~{totalSlidesKb} KB</strong>
+                </span>
+                {slidesDirty && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 font-semibold text-[11px]">
+                    Perubahan belum disimpan
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={savingSlides || uploadingSlides}
+                onClick={handleSaveSlidesClick}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-rose-600 to-amber-500 hover:from-rose-700 hover:to-amber-600 disabled:opacity-60 text-white text-xs font-semibold shadow-sm cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {savingSlides ? 'Menyimpan...' : 'Simpan Foto Slide'}
+              </button>
+            </div>
           </div>
         </div>
       )}

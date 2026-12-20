@@ -105,6 +105,32 @@ service cloud.firestore {
         && isValidIsoDate(data.updatedAt);
     }
 
+    function isValidHeroSlide(slide) {
+      return slide is map
+        && slide.keys().hasAll(['id', 'imageDataUrl'])
+        && slide.keys().hasOnly(['id', 'imageDataUrl', 'caption'])
+        && slide.id is string && slide.id.size() >= 1 && slide.id.size() <= 80 && slide.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && slide.imageDataUrl is string && (
+          (slide.imageDataUrl.size() <= 500 && slide.imageDataUrl.matches('^https?://.*')) ||
+          (slide.imageDataUrl.size() <= 110000 && slide.imageDataUrl.split(',')[0] in ['data:image/jpeg;base64', 'data:image/png;base64', 'data:image/webp;base64'])
+        )
+        && (!('caption' in slide) || (slide.caption is string && slide.caption.size() <= 120));
+    }
+
+    function isValidPublicHero(data) {
+      return data.keys().hasAll(['slides', 'updatedAt'])
+        && data.keys().hasOnly(['slides', 'updatedAt'])
+        && data.slides is list
+        && data.slides.size() <= 6
+        && (data.slides.size() <= 0 || isValidHeroSlide(data.slides[0]))
+        && (data.slides.size() <= 1 || isValidHeroSlide(data.slides[1]))
+        && (data.slides.size() <= 2 || isValidHeroSlide(data.slides[2]))
+        && (data.slides.size() <= 3 || isValidHeroSlide(data.slides[3]))
+        && (data.slides.size() <= 4 || isValidHeroSlide(data.slides[4]))
+        && (data.slides.size() <= 5 || isValidHeroSlide(data.slides[5]))
+        && isValidIsoDate(data.updatedAt);
+    }
+
     function isValidSchoolClass(data) {
       return data.keys().hasAll(['id', 'ownerId', 'name', 'academicYear', 'semester', 'educationLevel', 'subject', 'kktp', 'weights', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['id', 'ownerId', 'masterClassId', 'name', 'academicYear', 'semester', 'educationLevel', 'subject', 'teacherName', 'kktp', 'weights', 'createdAt', 'updatedAt'])
@@ -326,6 +352,14 @@ service cloud.firestore {
       allow get: if isValidId(settingId) && isSignedIn();
       allow list: if isAdmin();
       allow create, update: if isValidId(settingId) && isAdmin() && isValidGlobalSettings(incoming());
+      allow delete: if false;
+    }
+
+    // Public non-PII landing page branding (school hero slideshow)
+    match /publicConfig/{docId} {
+      allow get: if docId == 'hero';
+      allow list: if false;
+      allow create, update: if docId == 'hero' && isAdmin() && isValidPublicHero(incoming());
       allow delete: if false;
     }
 

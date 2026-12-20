@@ -9,10 +9,14 @@ import {
   fetchCloudGlobalSettings,
   fetchCloudSnapshotForUser,
   fetchCloudUserProfile,
+  fetchPublicHeroSlides,
+  loadCachedHeroSlides,
   loadLocalSnapshot,
   resetLocalSnapshot,
+  saveCachedHeroSlides,
   saveCloudGlobalSettings,
   saveLocalSnapshot,
+  savePublicHeroSlides,
   seedCloudMasterData,
   seedCloudWorkspaceForTeacher,
   updateCloudUserProfile,
@@ -40,6 +44,7 @@ import {
   type BkCase,
   type EducationLevel,
   type GlobalSettings,
+  type HeroSlide,
   type LearningObjective,
   type MasterClass,
   type MasterStudent,
@@ -75,6 +80,7 @@ function EduLogApp() {
   const [needsOnboarding, setNeedsOnboarding] = useState(false);
 
   const [snapshot, setSnapshot] = useState<AppDataSnapshot>(() => loadLocalSnapshot());
+  const [heroSlides, setHeroSlides] = useState<HeroSlide[]>(() => loadCachedHeroSlides());
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [adminInitialSection, setAdminInitialSection] = useState<'teachers' | 'master' | 'settings' | 'logs'>('teachers');
@@ -134,9 +140,12 @@ function EduLogApp() {
     };
   }, [notify]);
 
-  // Initial Firebase connection probe & auth subscription
+  // Initial Firebase connection probe, public hero slides fetch & auth subscription
   useEffect(() => {
     testConnection();
+    fetchPublicHeroSlides().then((slides) => {
+      setHeroSlides(slides);
+    });
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       setFirebaseUser(fbUser);
       if (fbUser && mode !== 'demo') {
@@ -1005,6 +1014,42 @@ function EduLogApp() {
     notify('success', 'Pengaturan global & profil pengembang berhasil diperbarui.');
   };
 
+  const handleSaveHeroSlides = async (slides: HeroSlide[]) => {
+    const cleaned = slides.map((s) => ({
+      id: s.id,
+      imageDataUrl: s.imageDataUrl,
+      ...(s.caption?.trim() ? { caption: s.caption.trim().slice(0, 120) } : {}),
+    }));
+    if (mode === 'cloud') {
+      await savePublicHeroSlides(cleaned);
+      if (currentUser) {
+        await appendCloudAuditLog(
+          currentUser,
+          'UPDATE_HERO_SLIDES',
+          'Halaman Utama',
+          `Memperbarui galeri foto slide (${cleaned.length} foto).`,
+        );
+      }
+    } else {
+      saveCachedHeroSlides(cleaned);
+      if (currentUser) {
+        addLocalAudit(
+          currentUser,
+          'UPDATE_HERO_SLIDES',
+          'Halaman Utama',
+          `Memperbarui galeri foto slide (${cleaned.length} foto).`,
+        );
+      }
+    }
+    setHeroSlides(cleaned);
+    notify(
+      'success',
+      cleaned.length > 0
+        ? `Galeri foto slide berhasil disimpan (${cleaned.length} foto).`
+        : 'Galeri foto dikosongkan. Halaman utama kembali memakai gambar bawaan.',
+    );
+  };
+
   // Master Class & Student handlers (Admin only)
   const handleSaveMasterClass = async (mc: MasterClass) => {
     if (mode === 'cloud') {
@@ -1224,6 +1269,7 @@ function EduLogApp() {
           onToggleDark={() => setDarkMode((d) => !d)}
           registrationMode={snapshot.settings.registrationMode}
           settings={snapshot.settings}
+          heroSlides={heroSlides}
           authLoading={authLoading}
           needsOnboardingEmail={needsOnboarding ? firebaseUser?.email || null : null}
           needsOnboardingName={needsOnboarding ? firebaseUser?.displayName || null : null}
@@ -1411,6 +1457,8 @@ function EduLogApp() {
             onUpdateTeacherRole={handleUpdateTeacherRole}
             onUpdateBkAssignedClasses={handleUpdateBkAssignedClasses}
             onSaveGlobalSettings={handleSaveGlobalSettings}
+            heroSlides={heroSlides}
+            onSaveHeroSlides={handleSaveHeroSlides}
             onSaveMasterClass={handleSaveMasterClass}
             onDeleteMasterClass={handleDeleteMasterClass}
             onSaveMasterStudent={handleSaveMasterStudent}

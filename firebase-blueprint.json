@@ -231,6 +231,28 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "actorUid", "actorName", "action", "createdAt"]
+    },
+    "PublicHeroConfig": {
+      "title": "PublicHeroConfig",
+      "description": "Public school hero slideshow photos and optional captions shown on the landing page.",
+      "type": "object",
+      "properties": {
+        "slides": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+              "imageDataUrl": { "type": "string", "maxLength": 110000 },
+              "caption": { "type": "string", "maxLength": 120 }
+            },
+            "required": ["id", "imageDataUrl"]
+          }
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slides", "updatedAt"]
     }
   },
   "firestore": {
@@ -241,6 +263,10 @@
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/GlobalSettings" },
       "description": "Global application settings (registration mode, default kop surat, weights, announcement)."
+    },
+    "/publicConfig/{docId}": {
+      "schema": { "$ref": "#/entities/PublicHeroConfig" },
+      "description": "Public non-PII landing page branding configuration (school hero slideshow)."
     },
     "/classes/{classId}": {
       "schema": { "$ref": "#/entities/SchoolClass" },

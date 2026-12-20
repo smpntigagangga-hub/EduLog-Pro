@@ -296,7 +296,21 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   updatedAt: new Date().toISOString(),
 };
 
+export interface HeroSlide {
+  id: string;
+  imageDataUrl: string;
+  caption?: string;
+}
+
+export interface PublicHeroConfig {
+  slides: HeroSlide[];
+  updatedAt: string;
+}
+
 export const MAX_DEVELOPER_PHOTO_DATA_URL_LENGTH = 120000;
+export const MAX_HERO_SLIDES = 6;
+export const MAX_HERO_SLIDE_DATA_URL_LENGTH = 110000;
+export const HERO_SLIDE_INTERVAL_MS = 5000;
 
 export const isSafeUrl = (url?: string): boolean => {
   if (!url) return false;

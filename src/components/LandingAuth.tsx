@@ -1,9 +1,11 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { motion } from 'framer-motion';
 import {
   ArrowRight,
   BookOpenCheck,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ClipboardCheck,
   Clock3,
   Printer,
@@ -24,13 +26,22 @@ import {
   SEED_GURU_2_UID,
 } from '../data/seedData';
 import { DeveloperCard } from './DeveloperCard';
-import type { EducationLevel, GlobalSettings, RegistrationMode, UserProfile } from '../types/edulog';
+import {
+  HERO_SLIDE_INTERVAL_MS,
+  isSafeImageSrc,
+  type EducationLevel,
+  type GlobalSettings,
+  type HeroSlide,
+  type RegistrationMode,
+  type UserProfile,
+} from '../types/edulog';
 
 interface LandingAuthProps {
   darkMode: boolean;
   onToggleDark: () => void;
   registrationMode: RegistrationMode;
   settings: GlobalSettings;
+  heroSlides?: HeroSlide[];
   authLoading: boolean;
   needsOnboardingEmail?: string | null;
   needsOnboardingName?: string | null;
@@ -64,6 +75,7 @@ export function LandingAuth({
   onToggleDark,
   registrationMode,
   settings,
+  heroSlides = [],
   authLoading,
   needsOnboardingEmail,
   needsOnboardingName,
@@ -85,6 +97,36 @@ export function LandingAuth({
   const [subject, setSubject] = useState('Matematika');
   const [selectedRole, setSelectedRole] = useState<'guru' | 'bk'>('guru');
   const [formError, setFormError] = useState('');
+
+  // Lightweight 5-second school photo slideshow
+  const [activeSlideIndex, setActiveSlideIndex] = useState(0);
+  const [slidePaused, setSlidePaused] = useState(false);
+  const [failedSlideIds, setFailedSlideIds] = useState<Record<string, boolean>>({});
+
+  const effectiveSlides = useMemo<HeroSlide[]>(() => {
+    const valid = heroSlides.filter(
+      (s) => s && s.id && isSafeImageSrc(s.imageDataUrl) && !failedSlideIds[s.id],
+    );
+    if (valid.length > 0) return valid;
+    return [
+      {
+        id: 'default-hero',
+        imageDataUrl: HERO_CLASSROOM_IMG,
+        caption: 'Dari absensi pagi sampai cetak laporan F4 siap tanda tangan kepala sekolah.',
+      },
+    ];
+  }, [heroSlides, failedSlideIds]);
+
+  const safeSlideIndex = effectiveSlides.length > 0 ? activeSlideIndex % effectiveSlides.length : 0;
+  const activeSlide = effectiveSlides[safeSlideIndex];
+
+  useEffect(() => {
+    if (effectiveSlides.length <= 1 || slidePaused) return;
+    const timer = window.setInterval(() => {
+      setActiveSlideIndex((prev) => (prev + 1) % effectiveSlides.length);
+    }, HERO_SLIDE_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [effectiveSlides.length, slidePaused, activeSlideIndex]);
 
   const handleOnboardingSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -591,27 +633,100 @@ export function LandingAuth({
             </div>
           </motion.div>
 
-          {/* Right Hero Visual */}
+          {/* Right Hero Visual: Lightweight 5-Second School Photo Slideshow */}
           <motion.div
             initial={{ opacity: 0, scale: 0.98 }}
             animate={{ opacity: 1, scale: 1 }}
             transition={{ duration: 0.35 }}
-            className="lg:col-span-6 relative rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 min-h-[300px] bg-gradient-to-br from-indigo-100 to-emerald-50 dark:from-slate-900 dark:to-indigo-950"
+            onMouseEnter={() => setSlidePaused(true)}
+            onMouseLeave={() => setSlidePaused(false)}
+            onFocus={() => setSlidePaused(true)}
+            onBlur={() => setSlidePaused(false)}
+            className="group lg:col-span-6 relative rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 min-h-[300px] sm:min-h-[340px] lg:min-h-full bg-gradient-to-br from-indigo-100 to-emerald-50 dark:from-slate-900 dark:to-indigo-950"
           >
-            <img
-              src={HERO_CLASSROOM_IMG}
-              alt="Ruang kerja administrasi guru modern dengan laptop dan buku pelajaran"
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover lg:h-full"
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-slate-950/20 to-transparent" />
-            <div className="absolute bottom-0 inset-x-0 p-6 text-white space-y-2">
-              <p className="text-xs font-medium text-emerald-300">
-                Teruji untuk Perangkat Laptop, Tablet & Ponsel
+            {effectiveSlides.map((slide, idx) => {
+              const isActive = idx === safeSlideIndex;
+              return (
+                <img
+                  key={slide.id}
+                  src={slide.imageDataUrl}
+                  alt={slide.caption || `Dokumentasi kegiatan sekolah ${idx + 1}`}
+                  loading={idx === 0 || isActive ? 'eager' : 'lazy'}
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  onError={() => {
+                    if (slide.id !== 'default-hero') {
+                      setFailedSlideIds((prev) => ({ ...prev, [slide.id]: true }));
+                    }
+                  }}
+                  className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-700 ease-in-out ${
+                    isActive ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                  }`}
+                />
+              );
+            })}
+            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-slate-950/20 to-transparent pointer-events-none" />
+
+            {effectiveSlides.length > 1 && (
+              <>
+                <button
+                  type="button"
+                  aria-label="Foto sebelumnya"
+                  onClick={() =>
+                    setActiveSlideIndex(
+                      (safeSlideIndex - 1 + effectiveSlides.length) % effectiveSlides.length,
+                    )
+                  }
+                  className="absolute left-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-slate-950/45 hover:bg-slate-950/70 text-white backdrop-blur-sm flex items-center justify-center transition-opacity opacity-80 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 cursor-pointer"
+                >
+                  <ChevronLeft className="w-5 h-5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Foto berikutnya"
+                  onClick={() => setActiveSlideIndex((safeSlideIndex + 1) % effectiveSlides.length)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-slate-950/45 hover:bg-slate-950/70 text-white backdrop-blur-sm flex items-center justify-center transition-opacity opacity-80 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 cursor-pointer"
+                >
+                  <ChevronRight className="w-5 h-5" />
+                </button>
+              </>
+            )}
+
+            <div className="absolute bottom-0 inset-x-0 p-6 text-white space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-medium text-emerald-300">
+                  {settings.defaultSchoolName || 'Galeri Sekolah'}
+                </p>
+                {effectiveSlides.length > 1 && (
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-950/55 backdrop-blur-sm text-white/90 tabular-nums">
+                    {safeSlideIndex + 1} / {effectiveSlides.length}
+                  </span>
+                )}
+              </div>
+              <p className="font-display text-lg sm:text-xl font-bold leading-snug max-w-md">
+                {activeSlide?.caption ||
+                  'Dari absensi pagi sampai cetak laporan F4 siap tanda tangan kepala sekolah.'}
               </p>
-              <p className="font-display text-xl font-bold leading-snug max-w-md">
-                Dari absensi pagi sampai cetak laporan F4 siap tanda tangan kepala sekolah.
-              </p>
+              {effectiveSlides.length > 1 && (
+                <div className="flex items-center gap-1.5 pt-1" role="tablist" aria-label="Pilih foto sekolah">
+                  {effectiveSlides.map((slide, idx) => {
+                    const isActive = idx === safeSlideIndex;
+                    return (
+                      <button
+                        key={slide.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        aria-label={`Tampilkan foto ${idx + 1}`}
+                        onClick={() => setActiveSlideIndex(idx)}
+                        className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                          isActive ? 'w-6 bg-white' : 'w-1.5 bg-white/45 hover:bg-white/75'
+                        }`}
+                      />
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </motion.div>
         </div>
