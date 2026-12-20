@@ -8,6 +8,8 @@ import {
   Download,
   X,
   Save,
+  CheckCircle2,
+  Ban,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -72,6 +74,7 @@ export function GradebookView({
   const [tpDesc, setTpDesc] = useState('');
   const [tpWeight, setTpWeight] = useState(30);
   const [tpFormativeCols, setTpFormativeCols] = useState('Kuis 1, Tugas 1');
+  const [tpHasSummative, setTpHasSummative] = useState(true);
   const [tpSummativeCols, setTpSummativeCols] = useState('Sumatif 1');
 
   // Weights Form
@@ -148,17 +151,20 @@ export function GradebookView({
     setTpDesc('');
     setTpWeight(Math.round(100 / Math.max(1, tps.length + 1)));
     setTpFormativeCols('Kuis 1, LKPD 1');
+    setTpHasSummative(true);
     setTpSummativeCols('Sumatif 1');
     setTpModalOpen(true);
   };
 
   const openEditTp = (tp: LearningObjective) => {
+    const hasSum = tp.summativeColumns.length > 0;
     setEditingTp(tp);
     setTpCode(tp.code);
     setTpDesc(tp.description);
     setTpWeight(tp.weight);
     setTpFormativeCols(tp.formativeColumns.join(', '));
-    setTpSummativeCols(tp.summativeColumns.join(', '));
+    setTpHasSummative(hasSum);
+    setTpSummativeCols(hasSum ? tp.summativeColumns.join(', ') : 'Sumatif 1');
     setTpModalOpen(true);
   };
 
@@ -173,11 +179,16 @@ export function GradebookView({
       .map((s) => s.trim())
       .filter(Boolean)
       .slice(0, 10);
-    const summativeColumns = tpSummativeCols
+    const parsedSummative = tpSummativeCols
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean)
       .slice(0, 5);
+    const summativeColumns = tpHasSummative
+      ? parsedSummative.length
+        ? parsedSummative
+        : ['Sumatif 1']
+      : [];
     const now = new Date().toISOString();
     const payload: LearningObjective = editingTp
       ? {
@@ -186,7 +197,7 @@ export function GradebookView({
           description: tpDesc.trim(),
           weight: Math.max(1, Math.min(100, Number(tpWeight) || 25)),
           formativeColumns: formativeColumns.length ? formativeColumns : ['Tugas 1'],
-          summativeColumns: summativeColumns.length ? summativeColumns : ['Sumatif 1'],
+          summativeColumns,
           updatedAt: now,
         }
       : {
@@ -197,7 +208,7 @@ export function GradebookView({
           description: tpDesc.trim(),
           weight: Math.max(1, Math.min(100, Number(tpWeight) || 25)),
           formativeColumns: formativeColumns.length ? formativeColumns : ['Tugas 1'],
-          summativeColumns: summativeColumns.length ? summativeColumns : ['Sumatif 1'],
+          summativeColumns,
           createdAt: now,
           updatedAt: now,
         };
@@ -363,19 +374,27 @@ export function GradebookView({
             <>
               {/* TP Selector Tabs */}
               <div className="flex flex-wrap items-center gap-2">
-                {tps.map((tp) => (
-                  <button
-                    key={tp.id}
-                    onClick={() => setActiveTpId(tp.id)}
-                    className={`px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
-                      currentTp?.id === tp.id
-                        ? 'bg-indigo-600 text-white border-indigo-600'
-                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-indigo-400'
-                    }`}
-                  >
-                    {tp.code} ({tp.weight}%)
-                  </button>
-                ))}
+                {tps.map((tp) => {
+                  const hasSum = tp.summativeColumns.length > 0;
+                  return (
+                    <button
+                      key={tp.id}
+                      onClick={() => setActiveTpId(tp.id)}
+                      title={
+                        hasSum
+                          ? `Formatif & Sumatif (${tp.summativeColumns.join(', ')})`
+                          : 'Tanpa asesmen sumatif (100% Formatif)'
+                      }
+                      className={`px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                        currentTp?.id === tp.id
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-indigo-400'
+                      }`}
+                    >
+                      {tp.code} ({tp.weight}%{hasSum ? '' : ' · F'})
+                    </button>
+                  );
+                })}
                 <button
                   onClick={openAddTp}
                   className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:border-indigo-400 hover:text-indigo-600 cursor-pointer"
@@ -384,21 +403,45 @@ export function GradebookView({
                 </button>
               </div>
 
-              {currentTp && (
+              {currentTp && (() => {
+                const hasCurrentSummative = currentTp.summativeColumns.length > 0;
+                return (
                 <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
-                  <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div>
-                      <div className="text-xs font-bold text-indigo-600 dark:text-indigo-400">
-                        {currentTp.code} · Formatif {activeClass.weights.formativeWeight}% / Sumatif{' '}
-                        {activeClass.weights.summativeWeight}%
+                  <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-bold">
+                        <span className="text-indigo-600 dark:text-indigo-400">
+                          {currentTp.code} · Bobot {currentTp.weight}%
+                        </span>
+                        <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
+                        {hasCurrentSummative ? (
+                          <span className="text-emerald-600 dark:text-emerald-400">
+                            Formatif {activeClass.weights.formativeWeight}% / Sumatif{' '}
+                            {activeClass.weights.summativeWeight}%
+                          </span>
+                        ) : (
+                          <span className="text-amber-600 dark:text-amber-400">
+                            Sumatif Tidak Dilaksanakan (Formatif 100%)
+                          </span>
+                        )}
                       </div>
                       <p className="text-sm font-medium text-slate-800 dark:text-slate-200 mt-0.5">
                         {currentTp.description}
                       </p>
                     </div>
-                    <span className="text-xs text-slate-500 whitespace-nowrap">
-                      Nilai tersimpan otomatis saat berubah
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <span className="text-[11px] text-slate-500 whitespace-nowrap hidden xl:inline">
+                        Tersimpan otomatis saat berubah
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openEditTp(currentTp)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/80 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        Edit TP
+                      </button>
+                    </div>
                   </div>
 
                   {/* Desktop Spreadsheet Table */}
@@ -416,14 +459,18 @@ export function GradebookView({
                           <th className="py-3 px-2 text-center bg-indigo-50/50 dark:bg-indigo-950/30">
                             Rata F
                           </th>
-                          {currentTp.summativeColumns.map((col) => (
-                            <th key={`s-${col}`} className="py-3 px-2 text-center text-emerald-600 dark:text-emerald-400">
-                              S: {col}
-                            </th>
-                          ))}
-                          <th className="py-3 px-2 text-center bg-emerald-50/50 dark:bg-emerald-950/30">
-                            Rata S
-                          </th>
+                          {hasCurrentSummative && (
+                            <>
+                              {currentTp.summativeColumns.map((col) => (
+                                <th key={`s-${col}`} className="py-3 px-2 text-center text-emerald-600 dark:text-emerald-400">
+                                  S: {col}
+                                </th>
+                              ))}
+                              <th className="py-3 px-2 text-center bg-emerald-50/50 dark:bg-emerald-950/30">
+                                Rata S
+                              </th>
+                            </>
+                          )}
                           <th className="py-3 px-3 text-center">NA TP</th>
                         </tr>
                       </thead>
@@ -459,24 +506,28 @@ export function GradebookView({
                               <td className="py-2.5 px-2 text-center font-mono text-xs font-bold bg-indigo-50/40 dark:bg-indigo-950/20 text-indigo-700 dark:text-indigo-300">
                                 {tpCalc?.formativeAvg ?? '-'}
                               </td>
-                              {currentTp.summativeColumns.map((col) => (
-                                <td key={`s-${col}`} className="py-2 px-1.5 text-center">
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    max={100}
-                                    defaultValue={tpEntry?.summative?.[col] ?? ''}
-                                    key={`${student.id}-${currentTp.id}-s-${col}-${tpEntry?.summative?.[col] ?? ''}`}
-                                    onBlur={(e) =>
-                                      updateScore(student, currentTp.id, 'summative', col, e.target.value)
-                                    }
-                                    className="w-16 px-2 py-1.5 text-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                                  />
-                                </td>
-                              ))}
-                              <td className="py-2.5 px-2 text-center font-mono text-xs font-bold bg-emerald-50/40 dark:bg-emerald-950/20 text-emerald-700 dark:text-emerald-300">
-                                {tpCalc?.summativeAvg ?? '-'}
-                              </td>
+                              {hasCurrentSummative && (
+                                <>
+                                  {currentTp.summativeColumns.map((col) => (
+                                    <td key={`s-${col}`} className="py-2 px-1.5 text-center">
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        max={100}
+                                        defaultValue={tpEntry?.summative?.[col] ?? ''}
+                                        key={`${student.id}-${currentTp.id}-s-${col}-${tpEntry?.summative?.[col] ?? ''}`}
+                                        onBlur={(e) =>
+                                          updateScore(student, currentTp.id, 'summative', col, e.target.value)
+                                        }
+                                        className="w-16 px-2 py-1.5 text-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                                      />
+                                    </td>
+                                  ))}
+                                  <td className="py-2.5 px-2 text-center font-mono text-xs font-bold bg-emerald-50/40 dark:bg-emerald-950/20 text-emerald-700 dark:text-emerald-300">
+                                    {tpCalc?.summativeAvg ?? '-'}
+                                  </td>
+                                </>
+                              )}
                               <td
                                 className={`py-2.5 px-3 text-center font-mono text-xs font-extrabold ${
                                   tpCalc?.tpFinal !== null && tpCalc?.tpFinal !== undefined
@@ -511,7 +562,9 @@ export function GradebookView({
                               <div className="text-[11px] font-mono text-slate-400">{student.nis}</div>
                             </div>
                             <div className="text-right">
-                              <div className="text-[10px] text-slate-400">NA TP</div>
+                              <div className="text-[10px] text-slate-400">
+                                {hasCurrentSummative ? 'NA TP' : 'NA TP (100% F)'}
+                              </div>
                               <div
                                 className={`font-mono text-base font-extrabold tabular-nums ${
                                   tpCalc?.tpFinal !== null && (tpCalc?.tpFinal ?? 0) < activeClass.kktp
@@ -540,29 +593,31 @@ export function GradebookView({
                                 />
                               </label>
                             ))}
-                            {currentTp.summativeColumns.map((col) => (
-                              <label key={`ms-${col}`} className="text-[11px] text-slate-500">
-                                S: {col}
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={100}
-                                  defaultValue={tpEntry?.summative?.[col] ?? ''}
-                                  key={`m-${student.id}-${currentTp.id}-s-${col}-${tpEntry?.summative?.[col] ?? ''}`}
-                                  onBlur={(e) =>
-                                    updateScore(student, currentTp.id, 'summative', col, e.target.value)
-                                  }
-                                  className="mt-1 w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-xs"
-                                />
-                              </label>
-                            ))}
+                            {hasCurrentSummative &&
+                              currentTp.summativeColumns.map((col) => (
+                                <label key={`ms-${col}`} className="text-[11px] text-slate-500">
+                                  S: {col}
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={100}
+                                    defaultValue={tpEntry?.summative?.[col] ?? ''}
+                                    key={`m-${student.id}-${currentTp.id}-s-${col}-${tpEntry?.summative?.[col] ?? ''}`}
+                                    onBlur={(e) =>
+                                      updateScore(student, currentTp.id, 'summative', col, e.target.value)
+                                    }
+                                    className="mt-1 w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-xs"
+                                  />
+                                </label>
+                              ))}
                           </div>
                         </div>
                       );
                     })}
                   </div>
                 </div>
-              )}
+                );
+              })()}
             </>
           )}
         </div>
@@ -718,47 +773,83 @@ export function GradebookView({
               <Plus className="w-4 h-4" /> Tambah TP
             </button>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {tps.map((tp) => (
-              <div
-                key={tp.id}
-                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3"
+          {tps.length === 0 ? (
+            <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-8 text-center space-y-3">
+              <p className="text-sm text-slate-600 dark:text-slate-400">
+                Belum ada Tujuan Pembelajaran (TP) pada kelas ini.
+              </p>
+              <button
+                onClick={openAddTp}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold cursor-pointer"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-bold text-indigo-600 dark:text-indigo-400">
-                      {tp.code} · Bobot {tp.weight}%
+                <Plus className="w-4 h-4" /> Tambah TP Pertama
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {tps.map((tp) => {
+                const hasSum = tp.summativeColumns.length > 0;
+                return (
+                  <div
+                    key={tp.id}
+                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-bold text-indigo-600 dark:text-indigo-400">
+                          {tp.code} · Bobot {tp.weight}%
+                        </div>
+                        <p className="text-sm font-medium text-slate-900 dark:text-white mt-1 leading-relaxed">
+                          {tp.description}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openEditTp(tp)}
+                          title="Edit TP"
+                          aria-label={`Edit ${tp.code}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteTp(tp.id)}
+                          title="Hapus TP"
+                          aria-label={`Hapus ${tp.code}`}
+                          className="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
-                    <p className="text-sm font-medium text-slate-900 dark:text-white mt-1 leading-relaxed">
-                      {tp.description}
-                    </p>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1">
+                      <div>
+                        Formatif:{' '}
+                        <span className="font-medium text-slate-700 dark:text-slate-300">
+                          {tp.formativeColumns.join(', ')}
+                        </span>
+                      </div>
+                      <div>
+                        Sumatif:{' '}
+                        {hasSum ? (
+                          <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                            {tp.summativeColumns.join(', ')}
+                          </span>
+                        ) : (
+                          <span className="font-medium text-amber-600 dark:text-amber-400">
+                            Tidak dilaksanakan (NA TP 100% dari Formatif)
+                          </span>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      onClick={() => openEditTp(tp)}
-                      className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 cursor-pointer"
-                    >
-                      <Pencil className="w-4 h-4" />
-                    </button>
-                    <button
-                      onClick={() => onDeleteTp(tp.id)}
-                      className="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-                <div className="text-xs text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1">
-                  <div>
-                    Formatif: <span className="font-medium text-slate-700 dark:text-slate-300">{tp.formativeColumns.join(', ')}</span>
-                  </div>
-                  <div>
-                    Sumatif: <span className="font-medium text-slate-700 dark:text-slate-300">{tp.summativeColumns.join(', ')}</span>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -826,16 +917,54 @@ export function GradebookView({
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
               />
             </div>
-            <div>
-              <label className="block text-xs font-semibold mb-1">
-                Kolom Asesmen Sumatif (pisahkan dengan koma)
-              </label>
-              <input
-                value={tpSummativeCols}
-                onChange={(e) => setTpSummativeCols(e.target.value)}
-                placeholder="Sumatif 1"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-              />
+            <div className="space-y-2.5 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80">
+              <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                Pelaksanaan Asesmen Sumatif
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTpHasSummative(true)}
+                  className={`flex items-center gap-2 px-3 py-2.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                    tpHasSummative
+                      ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-500 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:border-emerald-300'
+                  }`}
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>Melaksanakan</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTpHasSummative(false)}
+                  className={`flex items-center gap-2 px-3 py-2.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                    !tpHasSummative
+                      ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-500 text-amber-700 dark:text-amber-300'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:border-amber-300'
+                  }`}
+                >
+                  <Ban className="w-4 h-4 shrink-0" />
+                  <span>Tidak Melaksanakan</span>
+                </button>
+              </div>
+              {tpHasSummative ? (
+                <div className="pt-1">
+                  <label className="block text-xs font-semibold mb-1">
+                    Kolom Asesmen Sumatif (pisahkan dengan koma)
+                  </label>
+                  <input
+                    value={tpSummativeCols}
+                    onChange={(e) => setTpSummativeCols(e.target.value)}
+                    placeholder="Sumatif 1"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                  />
+                </div>
+              ) : (
+                <p className="text-[11px] text-amber-700 dark:text-amber-300 leading-relaxed pt-0.5">
+                  Penilaian sumatif tidak dilaksanakan pada TP ini. Kolom sumatif disembunyikan dari
+                  tabel nilai dan Nilai Akhir TP otomatis dihitung 100% dari rata-rata Formatif.
+                </p>
+              )}
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
