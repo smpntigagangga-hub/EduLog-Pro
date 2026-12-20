@@ -23,12 +23,14 @@ import {
   SEED_GURU_1_UID,
   SEED_GURU_2_UID,
 } from '../data/seedData';
-import type { EducationLevel, RegistrationMode, UserProfile } from '../types/edulog';
+import { DeveloperCard } from './DeveloperCard';
+import type { EducationLevel, GlobalSettings, RegistrationMode, UserProfile } from '../types/edulog';
 
 interface LandingAuthProps {
   darkMode: boolean;
   onToggleDark: () => void;
   registrationMode: RegistrationMode;
+  settings: GlobalSettings;
   authLoading: boolean;
   needsOnboardingEmail?: string | null;
   needsOnboardingName?: string | null;
@@ -61,6 +63,7 @@ export function LandingAuth({
   darkMode,
   onToggleDark,
   registrationMode,
+  settings,
   authLoading,
   needsOnboardingEmail,
   needsOnboardingName,
@@ -131,7 +134,9 @@ export function LandingAuth({
       name: 'Indra Kusuma, M.Pd.',
       meta: 'Admin · Kelola Guru, BK & Master',
       avatar: AVATAR_ADMIN_IMG,
-      accent: 'border-indigo-200 dark:border-indigo-800/80 hover:border-indigo-500',
+      labelColor: 'text-indigo-700 dark:text-indigo-300',
+      accent:
+        'bg-gradient-to-br from-indigo-50/90 to-violet-50/70 dark:from-indigo-950/40 dark:to-violet-950/20 border-indigo-200 dark:border-indigo-800/80 hover:border-indigo-500',
     },
     {
       uid: SEED_GURU_1_UID,
@@ -139,7 +144,9 @@ export function LandingAuth({
       name: 'Siti Rahma, S.Pd.',
       meta: 'Matematika · Kelas VIII-A',
       avatar: AVATAR_SITI_IMG,
-      accent: 'border-emerald-200 dark:border-emerald-800/80 hover:border-emerald-500',
+      labelColor: 'text-emerald-700 dark:text-emerald-300',
+      accent:
+        'bg-gradient-to-br from-emerald-50/90 to-teal-50/70 dark:from-emerald-950/40 dark:to-teal-950/20 border-emerald-200 dark:border-emerald-800/80 hover:border-emerald-500',
     },
     {
       uid: SEED_BK_1_UID,
@@ -147,7 +154,9 @@ export function LandingAuth({
       name: 'Dewi Anggraini, S.Pd.',
       meta: 'BK · Rekap Absensi Sekolah',
       avatar: AVATAR_SITI_IMG,
-      accent: 'border-sky-200 dark:border-sky-800/80 hover:border-sky-500',
+      labelColor: 'text-sky-700 dark:text-sky-300',
+      accent:
+        'bg-gradient-to-br from-sky-50/90 to-cyan-50/70 dark:from-sky-950/40 dark:to-cyan-950/20 border-sky-200 dark:border-sky-800/80 hover:border-sky-500',
     },
     {
       uid: SEED_GURU_2_UID,
@@ -155,7 +164,9 @@ export function LandingAuth({
       name: 'Budi Santoso, S.Pd.',
       meta: 'IPA · Menunggu Persetujuan',
       avatar: AVATAR_BUDI_IMG,
-      accent: 'border-amber-200 dark:border-amber-800/80 hover:border-amber-500',
+      labelColor: 'text-amber-700 dark:text-amber-300',
+      accent:
+        'bg-gradient-to-br from-amber-50/90 to-orange-50/70 dark:from-amber-950/40 dark:to-orange-950/20 border-amber-200 dark:border-amber-800/80 hover:border-amber-500',
     },
   ];
 
@@ -361,41 +372,45 @@ export function LandingAuth({
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
-      {/* Clean 3-zone Top Bar Contract */}
-      <header className="sticky top-0 z-30 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/90 dark:bg-slate-950/90 backdrop-blur">
+    <div className="min-h-screen edulog-canvas text-slate-900 dark:text-slate-100">
+      {/* Clean 3-zone Top Bar Contract with vibrant gradient accent */}
+      <header className="sticky top-0 z-30 border-b border-indigo-200/60 dark:border-slate-800/80 bg-white/85 dark:bg-slate-950/85 backdrop-blur-md">
+        <div className="h-1 w-full bg-gradient-to-r from-indigo-500 via-sky-500 via-emerald-500 to-amber-400" />
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
           <a
             href="#beranda"
-            className="font-display text-lg font-extrabold tracking-tight text-indigo-600 dark:text-indigo-400 whitespace-nowrap shrink-0"
+            className="font-display text-lg font-extrabold tracking-tight bg-gradient-to-r from-indigo-600 via-violet-600 to-emerald-600 dark:from-indigo-400 dark:via-sky-400 dark:to-emerald-400 bg-clip-text text-transparent whitespace-nowrap shrink-0"
           >
             EduLog Pro
           </a>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-400">
-            <a href="#fitur" className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
+          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300">
+            <a href="#fitur" className="hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors whitespace-nowrap shrink-0">
               Fitur Utama
             </a>
-            <a href="#cetak-f4" className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
-              Cetak F4
-            </a>
-            <a href="#demo-akses" className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
+            <a href="#demo-akses" className="hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors whitespace-nowrap shrink-0">
               Akses Demo
+            </a>
+            <a href="#pengembang" className="hover:text-sky-600 dark:hover:text-sky-400 transition-colors whitespace-nowrap shrink-0">
+              Pengembang
+            </a>
+            <a href="#cetak-f4" className="hover:text-amber-600 dark:hover:text-amber-400 transition-colors whitespace-nowrap shrink-0">
+              Cetak F4
             </a>
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">
             <button
               onClick={onToggleDark}
-              className="p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
               aria-label="Ganti tema terang atau gelap"
             >
-              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-indigo-600" />}
             </button>
             <button
               onClick={onGoogleLogin}
               disabled={authLoading}
-              className="px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+              className="px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-700 hover:to-sky-700 rounded-xl shadow-sm transition-all whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
             >
               Masuk Google
             </button>
@@ -468,7 +483,7 @@ export function LandingAuth({
                   <button
                     onClick={onGoogleLogin}
                     disabled={authLoading}
-                    className="w-full py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-sm font-semibold flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
+                    className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-indigo-600 via-violet-600 to-sky-600 hover:from-indigo-700 hover:via-violet-700 hover:to-sky-700 disabled:opacity-60 text-white text-sm font-semibold shadow-sm flex items-center justify-center gap-2.5 transition-all cursor-pointer"
                   >
                     <ShieldCheck className="w-4 h-4" />
                     {authLoading ? 'Menghubungkan Akun...' : 'Masuk dengan Google (Cloud Firestore)'}
@@ -601,45 +616,55 @@ export function LandingAuth({
           </motion.div>
         </div>
 
-        {/* Full-width 4-column Highlights Strip */}
+        {/* Full-width 4-column Colorful Highlights Strip */}
         <section id="fitur" className="mt-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {[
             {
               icon: ClipboardCheck,
               title: 'Absensi Harian Cepat',
               desc: 'Satu klik Hadir Semua, catatan sakit/izin/alpa, dan rekap persentase otomatis.',
-              color: 'text-emerald-600 dark:text-emerald-400',
+              cardClass:
+                'bg-gradient-to-br from-emerald-50 to-teal-50/70 dark:from-emerald-950/50 dark:to-teal-950/25 border-emerald-200/80 dark:border-emerald-800/60',
+              iconBg: 'bg-gradient-to-br from-emerald-500 to-teal-600 text-white',
             },
             {
               icon: BookOpenCheck,
               title: 'Nilai Formatif & Sumatif',
               desc: 'Matriks per Tujuan Pembelajaran, bobot kustom, deskripsi capaian & status KKTP.',
-              color: 'text-indigo-600 dark:text-indigo-400',
+              cardClass:
+                'bg-gradient-to-br from-indigo-50 to-violet-50/70 dark:from-indigo-950/50 dark:to-violet-950/25 border-indigo-200/80 dark:border-indigo-800/60',
+              iconBg: 'bg-gradient-to-br from-indigo-500 to-violet-600 text-white',
             },
             {
               icon: CheckCircle2,
               title: 'Jurnal & Refleksi Guru',
               desc: 'Catat materi, kendala, refleksi tiga bagian, tindak lanjut, dan tautan bahan ajar.',
-              color: 'text-amber-600 dark:text-amber-400',
+              cardClass:
+                'bg-gradient-to-br from-amber-50 to-orange-50/70 dark:from-amber-950/50 dark:to-orange-950/25 border-amber-200/80 dark:border-amber-800/60',
+              iconBg: 'bg-gradient-to-br from-amber-500 to-orange-500 text-white',
             },
             {
               icon: Printer,
               title: 'Mesin Cetak F4 Presisi',
               desc: 'Pratinjau 215mm × 330mm dengan atur margin, kop surat, skala, dan tanda tangan.',
-              color: 'text-sky-600 dark:text-sky-400',
+              cardClass:
+                'bg-gradient-to-br from-sky-50 to-cyan-50/70 dark:from-sky-950/50 dark:to-cyan-950/25 border-sky-200/80 dark:border-sky-800/60',
+              iconBg: 'bg-gradient-to-br from-sky-500 to-cyan-600 text-white',
             },
           ].map((item) => {
             const Icon = item.icon;
             return (
               <div
                 key={item.title}
-                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-2"
+                className={`border rounded-2xl p-5 space-y-3 transition-transform hover:-translate-y-0.5 ${item.cardClass}`}
               >
-                <Icon className={`w-5 h-5 ${item.color}`} />
+                <div className={`w-10 h-10 rounded-xl flex items-center justify-center shadow-sm ${item.iconBg}`}>
+                  <Icon className="w-5 h-5" />
+                </div>
                 <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
                   {item.title}
                 </h3>
-                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                   {item.desc}
                 </p>
               </div>
@@ -671,22 +696,22 @@ export function LandingAuth({
               <button
                 key={card.uid}
                 onClick={() => onEnterDemo(card.uid)}
-                className={`text-left p-4 rounded-xl border bg-slate-50/70 dark:bg-slate-800/50 transition-all hover:-translate-y-0.5 cursor-pointer flex items-center gap-3.5 ${card.accent}`}
+                className={`text-left p-4 rounded-xl border transition-all hover:-translate-y-0.5 cursor-pointer flex items-center gap-3.5 ${card.accent}`}
               >
                 <img
                   src={card.avatar}
                   alt={card.name}
                   referrerPolicy="no-referrer"
-                  className="w-12 h-12 rounded-xl object-cover shrink-0 bg-slate-200 dark:bg-slate-700"
+                  className="w-12 h-12 rounded-xl object-cover shrink-0 bg-slate-200 dark:bg-slate-700 ring-2 ring-white dark:ring-slate-800"
                 />
                 <div className="min-w-0 flex-1">
-                  <div className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                  <div className={`text-[11px] font-bold ${card.labelColor}`}>
                     {card.label}
                   </div>
                   <div className="font-display text-sm font-bold text-slate-900 dark:text-white truncate">
                     {card.name}
                   </div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                  <div className="text-xs text-slate-600 dark:text-slate-400 truncate">
                     {card.meta}
                   </div>
                 </div>
@@ -696,10 +721,15 @@ export function LandingAuth({
           </div>
         </section>
 
+        {/* Editable Developer Profile Section */}
+        <div className="mt-10">
+          <DeveloperCard settings={settings} />
+        </div>
+
         {/* F4 Highlight Footer Info */}
         <section
           id="cetak-f4"
-          className="mt-10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-t border-slate-200 dark:border-slate-800 pt-6 text-xs text-slate-500 dark:text-slate-400"
+          className="mt-10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-t border-indigo-200/60 dark:border-slate-800 pt-6 text-xs text-slate-600 dark:text-slate-400"
         >
           <p>© 2026 EduLog Pro · Administrasi Guru Terpadu untuk Sekolah Indonesia.</p>
           <div className="flex items-center gap-3">

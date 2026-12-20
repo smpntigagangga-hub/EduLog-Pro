@@ -213,6 +213,7 @@ export function createSeedBkUsers(): UserProfile[] {
       subject: 'Bimbingan & Konseling',
       role: 'bk',
       status: 'active',
+      assignedClassNames: ['VII-A', 'VIII-A'],
       avatarUrl: AVATAR_SITI_IMG,
       letterhead: {
         ...DEFAULT_LETTERHEAD,
@@ -232,6 +233,7 @@ export function createSeedBkUsers(): UserProfile[] {
       subject: 'Bimbingan & Konseling',
       role: 'bk',
       status: 'pending',
+      assignedClassNames: ['IX-A'],
       avatarUrl: AVATAR_BUDI_IMG,
       letterhead: {
         ...DEFAULT_LETTERHEAD,

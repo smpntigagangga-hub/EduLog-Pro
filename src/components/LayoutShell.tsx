@@ -47,16 +47,91 @@ const NAV_ITEMS: Array<{
   label: string;
   short: string;
   icon: typeof LayoutDashboard;
+  iconColor: string;
+  activeBg: string;
+  mobileActive: string;
   roles?: Array<'admin' | 'guru' | 'bk'>;
 }> = [
-  { id: 'dashboard', label: 'Ringkasan', short: 'Beranda', icon: LayoutDashboard, roles: ['admin', 'guru'] },
-  { id: 'classes', label: 'Kelas & Siswa', short: 'Kelas', icon: Users, roles: ['admin', 'guru'] },
-  { id: 'attendance', label: 'Kehadiran', short: 'Absensi', icon: ClipboardCheck, roles: ['admin', 'guru'] },
-  { id: 'grades', label: 'Nilai & TP', short: 'Nilai', icon: GraduationCap, roles: ['admin', 'guru'] },
-  { id: 'journals', label: 'Jurnal & Refleksi', short: 'Jurnal', icon: BookOpenText, roles: ['admin', 'guru'] },
-  { id: 'bk', label: 'Bimbingan Konseling', short: 'BK', icon: HeartHandshake, roles: ['admin', 'bk'] },
-  { id: 'settings', label: 'Kop Surat & Backup', short: 'Kop', icon: Settings2, roles: ['admin', 'guru', 'bk'] },
-  { id: 'admin', label: 'Panel Admin', short: 'Admin', icon: ShieldAlert, roles: ['admin'] },
+  {
+    id: 'dashboard',
+    label: 'Ringkasan',
+    short: 'Beranda',
+    icon: LayoutDashboard,
+    iconColor: 'text-indigo-500 dark:text-indigo-400',
+    activeBg: 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-sm',
+    mobileActive: 'text-indigo-600 dark:text-indigo-400',
+    roles: ['admin', 'guru'],
+  },
+  {
+    id: 'classes',
+    label: 'Kelas & Siswa',
+    short: 'Kelas',
+    icon: Users,
+    iconColor: 'text-sky-500 dark:text-sky-400',
+    activeBg: 'bg-gradient-to-r from-sky-500 to-cyan-600 text-white shadow-sm',
+    mobileActive: 'text-sky-600 dark:text-sky-400',
+    roles: ['admin', 'guru'],
+  },
+  {
+    id: 'attendance',
+    label: 'Kehadiran',
+    short: 'Absensi',
+    icon: ClipboardCheck,
+    iconColor: 'text-emerald-500 dark:text-emerald-400',
+    activeBg: 'bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-sm',
+    mobileActive: 'text-emerald-600 dark:text-emerald-400',
+    roles: ['admin', 'guru'],
+  },
+  {
+    id: 'grades',
+    label: 'Nilai & TP',
+    short: 'Nilai',
+    icon: GraduationCap,
+    iconColor: 'text-violet-500 dark:text-violet-400',
+    activeBg: 'bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white shadow-sm',
+    mobileActive: 'text-violet-600 dark:text-violet-400',
+    roles: ['admin', 'guru'],
+  },
+  {
+    id: 'journals',
+    label: 'Jurnal & Refleksi',
+    short: 'Jurnal',
+    icon: BookOpenText,
+    iconColor: 'text-amber-500 dark:text-amber-400',
+    activeBg: 'bg-gradient-to-r from-amber-500 to-orange-500 text-white shadow-sm',
+    mobileActive: 'text-amber-600 dark:text-amber-400',
+    roles: ['admin', 'guru'],
+  },
+  {
+    id: 'bk',
+    label: 'Bimbingan Konseling',
+    short: 'BK',
+    icon: HeartHandshake,
+    iconColor: 'text-rose-500 dark:text-rose-400',
+    activeBg: 'bg-gradient-to-r from-rose-500 to-pink-600 text-white shadow-sm',
+    mobileActive: 'text-rose-600 dark:text-rose-400',
+    roles: ['admin', 'bk'],
+  },
+  {
+    id: 'settings',
+    label: 'Kop Surat & Backup',
+    short: 'Kop',
+    icon: Settings2,
+    iconColor: 'text-teal-500 dark:text-teal-400',
+    activeBg: 'bg-gradient-to-r from-teal-500 to-emerald-600 text-white shadow-sm',
+    mobileActive: 'text-teal-600 dark:text-teal-400',
+    roles: ['admin', 'guru', 'bk'],
+  },
+  {
+    id: 'admin',
+    label: 'Panel Admin',
+    short: 'Admin',
+    icon: ShieldAlert,
+    iconColor: 'text-fuchsia-500 dark:text-fuchsia-400',
+    activeBg: 'bg-gradient-to-r from-fuchsia-600 to-indigo-600 text-white shadow-sm',
+    mobileActive: 'text-fuchsia-600 dark:text-fuchsia-400',
+    roles: ['admin'],
+  },
 ];
 
 export function LayoutShell({
@@ -113,23 +188,24 @@ export function LayoutShell({
   };
 
   return (
-    <div className="min-h-screen flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+    <div className="min-h-screen flex edulog-canvas text-slate-900 dark:text-slate-100">
       {/* Desktop / Tablet Sidebar */}
       <aside
-        className={`no-print hidden md:flex flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0 transition-all duration-200 ${
+        className={`no-print hidden md:flex flex-col border-r border-indigo-200/60 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md shrink-0 transition-all duration-200 ${
           collapsed ? 'w-[74px]' : 'w-64'
         } sticky top-0 h-screen z-20`}
       >
+        <div className="h-1 w-full bg-gradient-to-r from-indigo-500 via-sky-500 to-emerald-500 shrink-0" />
         {/* Brand row */}
         <div className="h-16 px-4 flex items-center justify-between border-b border-slate-100 dark:border-slate-800">
           {!collapsed && (
-            <span className="font-display text-lg font-extrabold tracking-tight text-indigo-600 dark:text-indigo-400 whitespace-nowrap truncate">
+            <span className="font-display text-lg font-extrabold tracking-tight bg-gradient-to-r from-indigo-600 via-violet-600 to-emerald-600 dark:from-indigo-400 dark:via-sky-400 dark:to-emerald-400 bg-clip-text text-transparent whitespace-nowrap truncate">
               EduLog Pro
             </span>
           )}
           <button
             onClick={() => setCollapsed((c) => !c)}
-            className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer mx-auto"
+            className="p-2 rounded-lg text-slate-500 hover:text-indigo-600 dark:hover:text-white hover:bg-indigo-50 dark:hover:bg-slate-800 transition-colors cursor-pointer mx-auto"
             aria-label={collapsed ? 'Perluas menu samping' : 'Perkecil menu samping'}
           >
             {collapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
@@ -146,13 +222,13 @@ export function LayoutShell({
                 key={item.id}
                 onClick={() => onSelectTab(item.id)}
                 title={collapsed ? item.label : undefined}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
                   active
-                    ? 'bg-indigo-600 text-white shadow-sm'
-                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
+                    ? item.activeBg
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-indigo-50/70 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white'
                 } ${collapsed ? 'justify-center px-0' : ''}`}
               >
-                <Icon className="w-4 h-4 shrink-0" />
+                <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-white' : item.iconColor}`} />
                 {!collapsed && <span className="truncate">{item.label}</span>}
               </button>
             );
@@ -211,8 +287,9 @@ export function LayoutShell({
               transition={{ duration: 0.2 }}
               className="relative z-10 w-72 max-w-[82vw] bg-white dark:bg-slate-900 h-full flex flex-col border-r border-slate-200 dark:border-slate-800 shadow-xl"
             >
+              <div className="h-1 w-full bg-gradient-to-r from-indigo-500 via-sky-500 to-emerald-500" />
               <div className="h-16 px-4 flex items-center justify-between border-b border-slate-100 dark:border-slate-800">
-                <span className="font-display text-lg font-extrabold text-indigo-600 dark:text-indigo-400">
+                <span className="font-display text-lg font-extrabold bg-gradient-to-r from-indigo-600 via-violet-600 to-emerald-600 dark:from-indigo-400 dark:via-sky-400 dark:to-emerald-400 bg-clip-text text-transparent">
                   EduLog Pro
                 </span>
                 <button
@@ -234,13 +311,13 @@ export function LayoutShell({
                         onSelectTab(item.id);
                         setDrawerOpen(false);
                       }}
-                      className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
+                      className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
                         active
-                          ? 'bg-indigo-600 text-white'
-                          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          ? item.activeBg
+                          : 'text-slate-700 dark:text-slate-300 hover:bg-indigo-50/70 dark:hover:bg-slate-800'
                       }`}
                     >
-                      <Icon className="w-4 h-4" />
+                      <Icon className={`w-4 h-4 ${active ? 'text-white' : item.iconColor}`} />
                       {item.label}
                     </button>
                   );
@@ -274,7 +351,9 @@ export function LayoutShell({
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Topbar */}
-        <header className="no-print sticky top-0 z-10 h-16 px-4 sm:px-6 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur flex items-center justify-between gap-4">
+        <header className="no-print sticky top-0 z-10 border-b border-indigo-200/60 dark:border-slate-800 bg-white/85 dark:bg-slate-900/85 backdrop-blur-md">
+          <div className="h-1 w-full bg-gradient-to-r from-indigo-500 via-sky-500 via-emerald-500 to-amber-400 md:hidden" />
+          <div className="h-16 px-4 sm:px-6 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
               onClick={() => setDrawerOpen(true)}
@@ -324,7 +403,7 @@ export function LayoutShell({
             {activeTab !== 'bk' && user.role !== 'bk' && (
               <button
                 onClick={onOpenPrint}
-                className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-700 hover:to-sky-700 text-white text-xs font-semibold shadow-sm transition-all cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Printer className="w-3.5 h-3.5" />
                 Cetak F4
@@ -333,11 +412,12 @@ export function LayoutShell({
 
             <button
               onClick={onToggleDark}
-              className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
               aria-label="Ubah tema"
             >
-              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-indigo-600" />}
             </button>
+          </div>
           </div>
         </header>
 
@@ -391,7 +471,7 @@ export function LayoutShell({
           </AnimatePresence>
           <button
             onClick={() => setFabOpen((o) => !o)}
-            className="w-12 h-12 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-lg flex items-center justify-center transition-transform cursor-pointer"
+            className="w-12 h-12 rounded-2xl bg-gradient-to-br from-indigo-600 via-violet-600 to-sky-600 text-white shadow-lg flex items-center justify-center transition-transform cursor-pointer"
             aria-label="Aksi cepat"
           >
             <Plus className={`w-5 h-5 transition-transform ${fabOpen ? 'rotate-45' : ''}`} />
@@ -401,7 +481,7 @@ export function LayoutShell({
 
       {/* Mobile Bottom Navigation Bar */}
       <nav
-        className={`no-print md:hidden fixed bottom-0 inset-x-0 z-20 h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-t border-slate-200 dark:border-slate-800 grid ${
+        className={`no-print md:hidden fixed bottom-0 inset-x-0 z-20 h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-t border-indigo-200/60 dark:border-slate-800 grid ${
           mobileBottomItems.length === 2 ? 'grid-cols-2' : 'grid-cols-5'
         }`}
       >
@@ -413,9 +493,7 @@ export function LayoutShell({
               key={item.id}
               onClick={() => onSelectTab(item.id)}
               className={`flex flex-col items-center justify-center gap-1 text-[10px] font-semibold cursor-pointer ${
-                active
-                  ? 'text-indigo-600 dark:text-indigo-400'
-                  : 'text-slate-500 dark:text-slate-400'
+                active ? item.mobileActive : 'text-slate-500 dark:text-slate-400'
               }`}
             >
               <Icon className="w-4 h-4" />

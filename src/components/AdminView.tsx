@@ -16,7 +16,10 @@ import {
   Search,
   Database,
   X,
+  SlidersHorizontal,
+  Code2,
 } from 'lucide-react';
+import { DeveloperCard } from './DeveloperCard';
 import { downloadCsvFile, sortStudentsAlphabetically } from '../utils/calculations';
 import {
   createSafeId,
@@ -38,8 +41,10 @@ interface AdminViewProps {
   snapshot: AppDataSnapshot;
   currentUser: UserProfile;
   mode: 'cloud' | 'demo';
+  initialSection?: 'teachers' | 'master' | 'settings' | 'logs';
   onUpdateTeacherStatus: (uid: string, status: AccountStatus) => Promise<void>;
   onUpdateTeacherRole: (uid: string, role: UserRole) => Promise<void>;
+  onUpdateBkAssignedClasses?: (uid: string, classNames: string[]) => Promise<void>;
   onSaveGlobalSettings: (settings: GlobalSettings) => Promise<void>;
   onSaveMasterClass: (mc: MasterClass) => Promise<void>;
   onDeleteMasterClass: (id: string) => Promise<void>;
@@ -54,8 +59,10 @@ export function AdminView({
   snapshot,
   currentUser,
   mode,
+  initialSection = 'teachers',
   onUpdateTeacherStatus,
   onUpdateTeacherRole,
+  onUpdateBkAssignedClasses,
   onSaveGlobalSettings,
   onSaveMasterClass,
   onDeleteMasterClass,
@@ -65,7 +72,7 @@ export function AdminView({
   onSeedMasterData,
   notify,
 }: AdminViewProps) {
-  const [section, setSection] = useState<'teachers' | 'master' | 'settings' | 'logs'>('teachers');
+  const [section, setSection] = useState<'teachers' | 'master' | 'settings' | 'logs'>(initialSection);
   const [roleFilter, setRoleFilter] = useState<'ALL' | UserRole>('ALL');
 
   // Global Settings state
@@ -77,6 +84,23 @@ export function AdminView({
   const [defAgency, setDefAgency] = useState(snapshot.settings.defaultAgencyName);
   const [defSchool, setDefSchool] = useState(snapshot.settings.defaultSchoolName);
   const [defAddr, setDefAddr] = useState(snapshot.settings.defaultAddress);
+
+  // Developer Profile fields (editable by Admin, displayed on main page)
+  const [devName, setDevName] = useState(snapshot.settings.developerName ?? 'Indra Kusuma, M.Pd.');
+  const [devRole, setDevRole] = useState(
+    snapshot.settings.developerRole ?? 'Guru & Pengembang Aplikasi',
+  );
+  const [devSchool, setDevSchool] = useState(
+    snapshot.settings.developerSchool ?? snapshot.settings.defaultSchoolName,
+  );
+  const [devEmail, setDevEmail] = useState(snapshot.settings.developerEmail ?? '');
+  const [devPhone, setDevPhone] = useState(snapshot.settings.developerPhone ?? '');
+  const [devWebsite, setDevWebsite] = useState(snapshot.settings.developerWebsite ?? '');
+  const [devBio, setDevBio] = useState(
+    snapshot.settings.developerBio ??
+      'Berdedikasi menghadirkan perangkat administrasi pendidikan digital yang praktis, rapi, dan ramah digunakan oleh guru di seluruh Indonesia.',
+  );
+  const [devPhotoUrl, setDevPhotoUrl] = useState(snapshot.settings.developerPhotoUrl ?? '');
 
   // Master Data state
   const masterClasses = snapshot.masterClasses || [];
@@ -105,6 +129,59 @@ export function AdminView({
   const [msName, setMsName] = useState('');
   const [msGender, setMsGender] = useState<Gender>('L');
   const [msActive, setMsActive] = useState(true);
+
+  // Admin BK class assignment modal
+  const [assignTargetUser, setAssignTargetUser] = useState<UserProfile | null>(null);
+  const [assignDraft, setAssignDraft] = useState<string[]>([]);
+  const [savingAssign, setSavingAssign] = useState(false);
+
+  const allSchoolClassNames = useMemo(() => {
+    const map = new Map<string, string>();
+    masterClasses.forEach((mc) => {
+      const name = mc.name.trim();
+      if (name) map.set(name.toLowerCase(), name);
+    });
+    snapshot.classes.forEach((cls) => {
+      const name = cls.name.trim();
+      if (name && !map.has(name.toLowerCase())) {
+        map.set(name.toLowerCase(), name);
+      }
+    });
+    return Array.from(map.values()).sort((a, b) =>
+      a.localeCompare(b, 'id', { sensitivity: 'base', numeric: true }),
+    );
+  }, [masterClasses, snapshot.classes]);
+
+  const openAssignBkModal = (u: UserProfile) => {
+    setAssignTargetUser(u);
+    setAssignDraft([...(u.assignedClassNames || [])]);
+  };
+
+  const toggleAdminBkClass = (name: string) => {
+    const norm = name.trim().toLowerCase();
+    setAssignDraft((prev) =>
+      prev.some((p) => p.trim().toLowerCase() === norm)
+        ? prev.filter((p) => p.trim().toLowerCase() !== norm)
+        : [...prev, name.trim()],
+    );
+  };
+
+  const submitAdminBkAssign = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!assignTargetUser || !onUpdateBkAssignedClasses) return;
+    setSavingAssign(true);
+    try {
+      const cleaned = Array.from(
+        new Map(assignDraft.map((n) => [n.trim().toLowerCase(), n.trim()])).values(),
+      )
+        .sort((a, b) => a.localeCompare(b, 'id', { sensitivity: 'base', numeric: true }))
+        .slice(0, 50);
+      await onUpdateBkAssignedClasses(assignTargetUser.uid, cleaned);
+      setAssignTargetUser(null);
+    } finally {
+      setSavingAssign(false);
+    }
+  };
 
   const activeCount = snapshot.users.filter((u) => u.status === 'active').length;
   const pendingCount = snapshot.users.filter((u) => u.status === 'pending').length;
@@ -141,10 +218,18 @@ export function AdminView({
       defaultFormativeWeight: Number(defF) || 40,
       defaultSummativeWeight: Number(defS) || 60,
       defaultKktp: Number(defKktp) || 75,
-      announcement: announcement.trim(),
-      defaultAgencyName: defAgency.trim(),
-      defaultSchoolName: defSchool.trim(),
-      defaultAddress: defAddr.trim(),
+      announcement: announcement.trim().slice(0, 1000),
+      defaultAgencyName: defAgency.trim().slice(0, 200),
+      defaultSchoolName: defSchool.trim().slice(0, 200),
+      defaultAddress: defAddr.trim().slice(0, 300),
+      developerName: devName.trim().slice(0, 120),
+      developerRole: devRole.trim().slice(0, 120),
+      developerSchool: devSchool.trim().slice(0, 160),
+      developerEmail: devEmail.trim().slice(0, 254),
+      developerPhone: devPhone.trim().slice(0, 40),
+      developerWebsite: devWebsite.trim().slice(0, 300),
+      developerBio: devBio.trim().slice(0, 600),
+      developerPhotoUrl: devPhotoUrl.trim().slice(0, 500),
       updatedAt: new Date().toISOString(),
     });
   };
@@ -314,28 +399,66 @@ export function AdminView({
 
   return (
     <div className="space-y-6">
-      {/* Admin KPI Strip */}
+      {/* Colorful Admin KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {[
-          { label: 'Total Akun', val: snapshot.users.length, sub: `${activeCount} aktif`, icon: Users, color: 'text-indigo-600' },
-          { label: 'Akun Guru BK', val: bkUsers.length, sub: `${bkActiveCount} aktif · ${bkPendingCount} pending`, icon: HeartHandshake, color: 'text-emerald-600' },
-          { label: 'Menunggu Approval', val: pendingCount, sub: 'Guru & BK pending', icon: Clock3, color: 'text-amber-600' },
-          { label: 'Data Master Siswa', val: masterStudents.length, sub: `${masterClasses.length} kelas master`, icon: Database, color: 'text-sky-600' },
+          {
+            label: 'Total Akun',
+            val: snapshot.users.length,
+            sub: `${activeCount} aktif`,
+            icon: Users,
+            cardClass:
+              'bg-gradient-to-br from-indigo-50 via-white to-violet-50/80 dark:from-indigo-950/55 dark:via-slate-900 dark:to-violet-950/30 border-indigo-200/80 dark:border-indigo-800/60',
+            iconBg: 'bg-gradient-to-br from-indigo-500 to-violet-600 text-white',
+            valueColor: 'text-indigo-950 dark:text-indigo-100',
+          },
+          {
+            label: 'Akun Guru BK',
+            val: bkUsers.length,
+            sub: `${bkActiveCount} aktif · ${bkPendingCount} pending`,
+            icon: HeartHandshake,
+            cardClass:
+              'bg-gradient-to-br from-rose-50 via-white to-pink-50/80 dark:from-rose-950/55 dark:via-slate-900 dark:to-pink-950/30 border-rose-200/80 dark:border-rose-800/60',
+            iconBg: 'bg-gradient-to-br from-rose-500 to-pink-600 text-white',
+            valueColor: 'text-rose-950 dark:text-rose-100',
+          },
+          {
+            label: 'Menunggu Approval',
+            val: pendingCount,
+            sub: 'Guru & BK pending',
+            icon: Clock3,
+            cardClass:
+              'bg-gradient-to-br from-amber-50 via-white to-orange-50/80 dark:from-amber-950/55 dark:via-slate-900 dark:to-orange-950/30 border-amber-200/80 dark:border-amber-800/60',
+            iconBg: 'bg-gradient-to-br from-amber-500 to-orange-500 text-white',
+            valueColor: 'text-amber-950 dark:text-amber-100',
+          },
+          {
+            label: 'Data Master Siswa',
+            val: masterStudents.length,
+            sub: `${masterClasses.length} kelas master`,
+            icon: Database,
+            cardClass:
+              'bg-gradient-to-br from-sky-50 via-white to-cyan-50/80 dark:from-sky-950/55 dark:via-slate-900 dark:to-cyan-950/30 border-sky-200/80 dark:border-sky-800/60',
+            iconBg: 'bg-gradient-to-br from-sky-500 to-cyan-600 text-white',
+            valueColor: 'text-sky-950 dark:text-sky-100',
+          },
         ].map((k) => {
           const Icon = k.icon;
           return (
             <div
               key={k.label}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-1.5"
+              className={`border rounded-2xl p-4 sm:p-5 space-y-2 transition-transform hover:-translate-y-0.5 ${k.cardClass}`}
             >
-              <div className="flex items-center justify-between text-xs text-slate-500 font-medium">
+              <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300 font-semibold">
                 <span>{k.label}</span>
-                <Icon className={`w-4 h-4 ${k.color}`} />
+                <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 shadow-sm ${k.iconBg}`}>
+                  <Icon className="w-4 h-4" />
+                </div>
               </div>
-              <div className="font-display text-2xl sm:text-3xl font-extrabold tabular-nums">
+              <div className={`font-display text-2xl sm:text-3xl font-extrabold tabular-nums ${k.valueColor}`}>
                 {k.val}
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+              <div className="text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
                 {k.sub}
               </div>
             </div>
@@ -438,9 +561,31 @@ export function AdminView({
                       </td>
                       <td className="py-3.5 px-4 text-xs tabular-nums">
                         {u.role === 'bk' ? (
-                          <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
-                            <UserCheck className="w-3.5 h-3.5 text-emerald-600" />
-                            <span>{ownBkCases} catatan konseling</span>
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
+                              <UserCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                              <span>{ownBkCases} catatan konseling</span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-[11px] text-slate-500">
+                                Binaan:{' '}
+                                <strong className="text-slate-700 dark:text-slate-300">
+                                  {(u.assignedClassNames || []).length > 0
+                                    ? u.assignedClassNames!.join(', ')
+                                    : 'Semua kelas'}
+                                </strong>
+                              </span>
+                              {onUpdateBkAssignedClasses && (
+                                <button
+                                  type="button"
+                                  onClick={() => openAssignBkModal(u)}
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                                >
+                                  <SlidersHorizontal className="w-3 h-3" />
+                                  Atur
+                                </button>
+                              )}
+                            </div>
                           </div>
                         ) : (
                           <>
@@ -799,108 +944,238 @@ export function AdminView({
       )}
 
       {section === 'settings' && (
-        <form
-          onSubmit={submitSettings}
-          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5 max-w-2xl"
-        >
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="w-5 h-5 text-indigo-600" />
-            <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-              Pengaturan Global Sistem
-            </h3>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold mb-1.5">Mode Registrasi Guru Baru</label>
-              <select
-                value={regMode}
-                onChange={(e) => setRegMode(e.target.value as RegistrationMode)}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-              >
-                <option value="approval">Perlu Persetujuan Admin (status pending)</option>
-                <option value="auto">Otomatis Aktif setelah mendaftar</option>
-              </select>
-              <p className="mt-1 text-[11px] text-slate-500">
-                Catatan: Pendaftaran akun <strong>Guru BK</strong> tetap selalu berstatus <em>pending</em> hingga disetujui Admin.
-              </p>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold mb-1">Bobot Formatif Default (%)</label>
-              <input
-                type="number"
-                min={0}
-                max={100}
-                value={defF}
-                onChange={(e) => setDefF(Number(e.target.value))}
-                className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold mb-1">Bobot Sumatif Default (%)</label>
-              <input
-                type="number"
-                min={0}
-                max={100}
-                value={defS}
-                onChange={(e) => setDefS(Number(e.target.value))}
-                className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold mb-1">KKTP Default</label>
-              <input
-                type="number"
-                min={0}
-                max={100}
-                value={defKktp}
-                onChange={(e) => setDefKktp(Number(e.target.value))}
-                className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono"
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold mb-1">Pengumuman Internal</label>
-              <textarea
-                rows={3}
-                value={announcement}
-                onChange={(e) => setAnnouncement(e.target.value)}
-                className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold mb-1">Kop Surat Default — Dinas/Yayasan</label>
-              <input
-                value={defAgency}
-                onChange={(e) => setDefAgency(e.target.value)}
-                className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold mb-1">Nama Sekolah Default</label>
-              <input
-                value={defSchool}
-                onChange={(e) => setDefSchool(e.target.value)}
-                className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold mb-1">Alamat Default</label>
-              <input
-                value={defAddr}
-                onChange={(e) => setDefAddr(e.target.value)}
-                className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-              />
-            </div>
-          </div>
-
-          <button
-            type="submit"
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold cursor-pointer"
+        <div className="space-y-6 max-w-3xl">
+          <form
+            onSubmit={submitSettings}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-6"
           >
-            <Save className="w-4 h-4" />
-            Simpan Pengaturan Global
-          </button>
-        </form>
+            <div className="space-y-5">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white flex items-center justify-center">
+                  <ShieldCheck className="w-4 h-4" />
+                </div>
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  Pengaturan Global Sistem
+                </h3>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold mb-1.5">Mode Registrasi Guru Baru</label>
+                  <select
+                    value={regMode}
+                    onChange={(e) => setRegMode(e.target.value as RegistrationMode)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  >
+                    <option value="approval">Perlu Persetujuan Admin (status pending)</option>
+                    <option value="auto">Otomatis Aktif setelah mendaftar</option>
+                  </select>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Catatan: Pendaftaran akun <strong>Guru BK</strong> tetap selalu berstatus <em>pending</em> hingga disetujui Admin.
+                  </p>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Bobot Formatif Default (%)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={defF}
+                    onChange={(e) => setDefF(Number(e.target.value))}
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Bobot Sumatif Default (%)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={defS}
+                    onChange={(e) => setDefS(Number(e.target.value))}
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">KKTP Default</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={defKktp}
+                    onChange={(e) => setDefKktp(Number(e.target.value))}
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold mb-1">Pengumuman Internal</label>
+                  <textarea
+                    rows={3}
+                    value={announcement}
+                    onChange={(e) => setAnnouncement(e.target.value)}
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold mb-1">Kop Surat Default — Dinas/Yayasan</label>
+                  <input
+                    value={defAgency}
+                    onChange={(e) => setDefAgency(e.target.value)}
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Nama Sekolah Default</label>
+                  <input
+                    value={defSchool}
+                    onChange={(e) => setDefSchool(e.target.value)}
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Alamat Default</label>
+                  <input
+                    value={defAddr}
+                    onChange={(e) => setDefAddr(e.target.value)}
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="border-t border-slate-100 dark:border-slate-800 pt-6 space-y-5">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-emerald-500 to-sky-600 text-white flex items-center justify-center">
+                  <Code2 className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                    Profil Pengembang Aplikasi
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Ditampilkan di halaman utama (beranda & dashboard) dan dapat diperbarui kapan saja oleh Admin.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Nama Pengembang</label>
+                  <input
+                    value={devName}
+                    maxLength={120}
+                    onChange={(e) => setDevName(e.target.value)}
+                    placeholder="Contoh: Indra Kusuma, M.Pd."
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Peran / Jabatan</label>
+                  <input
+                    value={devRole}
+                    maxLength={120}
+                    onChange={(e) => setDevRole(e.target.value)}
+                    placeholder="Guru & Pengembang Aplikasi"
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Sekolah / Instansi</label>
+                  <input
+                    value={devSchool}
+                    maxLength={160}
+                    onChange={(e) => setDevSchool(e.target.value)}
+                    placeholder="SMP Negeri 1 Nusantara"
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Nomor HP / WhatsApp</label>
+                  <input
+                    value={devPhone}
+                    maxLength={40}
+                    onChange={(e) => setDevPhone(e.target.value)}
+                    placeholder="0812-3456-7890"
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Email Kontak</label>
+                  <input
+                    type="email"
+                    value={devEmail}
+                    maxLength={254}
+                    onChange={(e) => setDevEmail(e.target.value)}
+                    placeholder="email@sekolah.sch.id"
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Tautan Website / Portofolio</label>
+                  <input
+                    type="url"
+                    value={devWebsite}
+                    maxLength={300}
+                    onChange={(e) => setDevWebsite(e.target.value)}
+                    placeholder="https://..."
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold mb-1">URL Foto Profil Pengembang (Opsional)</label>
+                  <input
+                    type="url"
+                    value={devPhotoUrl}
+                    maxLength={500}
+                    onChange={(e) => setDevPhotoUrl(e.target.value)}
+                    placeholder="https://... (kosongkan untuk menggunakan inisial nama)"
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold mb-1">Deskripsi / Pesan Singkat</label>
+                  <textarea
+                    rows={3}
+                    value={devBio}
+                    maxLength={600}
+                    onChange={(e) => setDevBio(e.target.value)}
+                    placeholder="Tuliskan deskripsi singkat mengenai pengembang atau tujuan aplikasi..."
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-700 hover:to-sky-700 text-white text-sm font-semibold shadow-sm cursor-pointer"
+            >
+              <Save className="w-4 h-4" />
+              Simpan Pengaturan & Profil Pengembang
+            </button>
+          </form>
+
+          {/* Live Preview */}
+          <div className="space-y-2">
+            <div className="text-xs font-semibold text-slate-600 dark:text-slate-400">
+              Pratinjau Tampilan Pengembang di Halaman Utama
+            </div>
+            <DeveloperCard
+              settings={{
+                ...snapshot.settings,
+                developerName: devName,
+                developerRole: devRole,
+                developerSchool: devSchool,
+                developerEmail: devEmail,
+                developerPhone: devPhone,
+                developerWebsite: devWebsite,
+                developerBio: devBio,
+                developerPhotoUrl: devPhotoUrl,
+              }}
+              compact
+            />
+          </div>
+        </div>
       )}
 
       {section === 'logs' && (
@@ -1102,6 +1377,107 @@ export function AdminView({
                 className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold cursor-pointer"
               >
                 Simpan Siswa Master
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {/* Admin BK Assigned Classes Modal */}
+      {assignTargetUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-[2px]">
+          <form
+            onSubmit={submitAdminBkAssign}
+            className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                  Atur Kelas Binaan BK
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {assignTargetUser.fullName}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAssignTargetUser(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                Terpilih: {assignDraft.length} / {allSchoolClassNames.length} kelas
+              </span>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setAssignDraft([...allSchoolClassNames])}
+                  className="font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                >
+                  Pilih Semua
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAssignDraft([])}
+                  className="font-semibold text-slate-500 hover:text-rose-600 hover:underline cursor-pointer"
+                >
+                  Kosongkan
+                </button>
+              </div>
+            </div>
+            <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl">
+              {allSchoolClassNames.length === 0 ? (
+                <p className="p-6 text-center text-xs text-slate-500">
+                  Belum ada data kelas di sekolah.
+                </p>
+              ) : (
+                allSchoolClassNames.map((clsName) => {
+                  const norm = clsName.toLowerCase();
+                  const checked = assignDraft.some((d) => d.trim().toLowerCase() === norm);
+                  return (
+                    <button
+                      key={clsName}
+                      type="button"
+                      onClick={() => toggleAdminBkClass(clsName)}
+                      className={`w-full px-4 py-2.5 flex items-center justify-between text-left cursor-pointer ${
+                        checked
+                          ? 'bg-indigo-50/80 dark:bg-indigo-950/40'
+                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                      }`}
+                    >
+                      <span className="text-sm font-semibold text-slate-900 dark:text-white">
+                        Kelas {clsName}
+                      </span>
+                      <span
+                        className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${
+                          checked
+                            ? 'bg-indigo-600 border-indigo-600 text-white'
+                            : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800'
+                        }`}
+                      >
+                        {checked && <Check className="w-3.5 h-3.5" />}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setAssignTargetUser(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={savingAssign}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
+              >
+                {savingAssign ? 'Menyimpan...' : 'Simpan'}
               </button>
             </div>
           </form>

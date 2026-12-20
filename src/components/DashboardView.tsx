@@ -21,6 +21,7 @@ import {
   ArrowRight,
   Printer,
 } from 'lucide-react';
+import { DeveloperCard } from './DeveloperCard';
 import {
   buildScoreDistribution,
   calculateAttendanceSummary,
@@ -49,6 +50,7 @@ interface DashboardViewProps {
   grades: StudentGrade[];
   journals: TeachingJournal[];
   onNavigate: (tab: NavTab) => void;
+  onEditDeveloper?: () => void;
   onOpenPrint: () => void;
   onSeedDemo?: () => void;
   seeding?: boolean;
@@ -64,6 +66,7 @@ export function DashboardView({
   grades,
   journals,
   onNavigate,
+  onEditDeveloper,
   onOpenPrint,
   onSeedDemo,
   seeding,
@@ -175,46 +178,48 @@ export function DashboardView({
     <div className="space-y-6">
       {/* Announcement Banner */}
       {settings.announcement && (
-        <div className="flex items-start gap-3 p-4 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900/60">
-          <Megaphone className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+        <div className="flex items-start gap-3 p-4 rounded-2xl bg-gradient-to-r from-amber-50 via-orange-50/90 to-rose-50/60 dark:from-amber-950/45 dark:via-orange-950/30 dark:to-rose-950/20 border border-amber-200/90 dark:border-amber-800/60">
+          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-amber-500 to-orange-500 text-white flex items-center justify-center shrink-0 mt-0.5">
+            <Megaphone className="w-4 h-4" />
+          </div>
           <div className="min-w-0 flex-1">
-            <div className="text-xs font-bold text-indigo-700 dark:text-indigo-300">
+            <div className="text-xs font-bold text-amber-800 dark:text-amber-300">
               Pengumuman Sekolah
             </div>
-            <p className="text-sm text-indigo-950/80 dark:text-indigo-100/90 leading-snug mt-0.5">
+            <p className="text-sm text-amber-950/85 dark:text-amber-100/90 leading-snug mt-0.5">
               {settings.announcement}
             </p>
           </div>
         </div>
       )}
 
-      {/* Welcome & Quick Action Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+      {/* Colorful Welcome & Quick Action Hero Banner */}
+      <div className="rounded-2xl p-5 sm:p-6 bg-gradient-to-r from-indigo-600 via-violet-600 to-sky-600 text-white shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-xs font-medium text-indigo-100">
             Kelas {activeClass.name} · {activeClass.subject} · Semester {activeClass.semester}{' '}
             {activeClass.academicYear}
           </p>
-          <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-white mt-0.5">
+          <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white mt-0.5 tracking-tight">
             Halo, {user.fullName.split(',')[0]}
           </h2>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-2 shrink-0">
           <button
             onClick={() => onNavigate('attendance')}
-            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+            className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-white text-xs sm:text-sm font-bold shadow-sm transition-colors cursor-pointer"
           >
             Input Absensi
           </button>
           <button
             onClick={() => onNavigate('journals')}
-            className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+            className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs sm:text-sm font-bold shadow-sm transition-colors cursor-pointer"
           >
             Tulis Jurnal
           </button>
           <button
             onClick={onOpenPrint}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
           >
             <Printer className="w-4 h-4" />
             Pratinjau F4
@@ -222,7 +227,7 @@ export function DashboardView({
         </div>
       </div>
 
-      {/* KPI Cards */}
+      {/* Colorful KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {[
           {
@@ -230,47 +235,61 @@ export function DashboardView({
             value: `${analytics.totalStudents}`,
             sub: `KKTP Kelas: ${activeClass.kktp}`,
             icon: Users,
-            color: 'text-indigo-600 dark:text-indigo-400',
+            cardClass:
+              'bg-gradient-to-br from-indigo-50 via-white to-violet-50/80 dark:from-indigo-950/55 dark:via-slate-900 dark:to-violet-950/30 border-indigo-200/80 dark:border-indigo-800/60',
+            iconBg: 'bg-gradient-to-br from-indigo-500 to-violet-600 text-white',
+            valueColor: 'text-indigo-950 dark:text-indigo-100',
           },
           {
             label: 'Rata-Rata Kehadiran',
             value: `${analytics.avgAttendance}%`,
             sub: `${attendanceSheets.length} hari tercatat`,
             icon: ClipboardCheck,
-            color: 'text-emerald-600 dark:text-emerald-400',
+            cardClass:
+              'bg-gradient-to-br from-emerald-50 via-white to-teal-50/80 dark:from-emerald-950/55 dark:via-slate-900 dark:to-teal-950/30 border-emerald-200/80 dark:border-emerald-800/60',
+            iconBg: 'bg-gradient-to-br from-emerald-500 to-teal-600 text-white',
+            valueColor: 'text-emerald-950 dark:text-emerald-100',
           },
           {
             label: 'Rata-Rata Nilai Akhir',
             value: `${analytics.avgScore}`,
             sub: `${analytics.masteryCount}/${analytics.totalStudents} siswa tuntas`,
             icon: GraduationCap,
-            color: 'text-sky-600 dark:text-sky-400',
+            cardClass:
+              'bg-gradient-to-br from-sky-50 via-white to-cyan-50/80 dark:from-sky-950/55 dark:via-slate-900 dark:to-cyan-950/30 border-sky-200/80 dark:border-sky-800/60',
+            iconBg: 'bg-gradient-to-br from-sky-500 to-cyan-600 text-white',
+            valueColor: 'text-sky-950 dark:text-sky-100',
           },
           {
             label: 'Jurnal Mengajar',
             value: `${journals.length}`,
             sub: `${tps.length} Tujuan Pembelajaran`,
             icon: BookOpenText,
-            color: 'text-amber-600 dark:text-amber-400',
+            cardClass:
+              'bg-gradient-to-br from-amber-50 via-white to-orange-50/80 dark:from-amber-950/55 dark:via-slate-900 dark:to-orange-950/30 border-amber-200/80 dark:border-amber-800/60',
+            iconBg: 'bg-gradient-to-br from-amber-500 to-orange-500 text-white',
+            valueColor: 'text-amber-950 dark:text-amber-100',
           },
         ].map((kpi) => {
           const Icon = kpi.icon;
           return (
             <div
               key={kpi.label}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3"
+              className={`border rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3 transition-transform hover:-translate-y-0.5 ${kpi.cardClass}`}
             >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                   {kpi.label}
                 </span>
-                <Icon className={`w-4 h-4 ${kpi.color}`} />
+                <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 shadow-sm ${kpi.iconBg}`}>
+                  <Icon className="w-4 h-4" />
+                </div>
               </div>
               <div>
-                <div className="font-display text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tabular-nums">
+                <div className={`font-display text-2xl sm:text-3xl font-extrabold tabular-nums ${kpi.valueColor}`}>
                   {kpi.value}
                 </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+                <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 tabular-nums">
                   {kpi.sub}
                 </div>
               </div>
@@ -459,6 +478,13 @@ export function DashboardView({
           )}
         </div>
       </div>
+      {/* Developer Info Card (Editable by Admin) */}
+      <DeveloperCard
+        settings={settings}
+        compact
+        canEdit={user.role === 'admin'}
+        onEdit={onEditDeveloper}
+      />
     </div>
   );
 }

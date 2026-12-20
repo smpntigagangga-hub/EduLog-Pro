@@ -21,6 +21,9 @@ import {
   Pencil,
   Trash2,
   X,
+  SlidersHorizontal,
+  Check,
+  GraduationCap,
 } from 'lucide-react';
 import { compareStudentNames, downloadCsvFile } from '../utils/calculations';
 import {
@@ -57,6 +60,7 @@ export interface BkAttendanceRow {
 interface BkViewProps {
   user: UserProfile;
   snapshot: AppDataSnapshot;
+  onSaveAssignedClasses: (classNames: string[]) => Promise<void>;
   onSaveBkCase: (item: BkCase) => Promise<void>;
   onDeleteBkCase: (id: string) => Promise<void>;
   onOpenBkPrint: (payload: {
@@ -79,11 +83,19 @@ const SEVERITY: Record<AttendanceCode, number> = {
 export function BkView({
   user,
   snapshot,
+  onSaveAssignedClasses,
   onSaveBkCase,
   onDeleteBkCase,
   onOpenBkPrint,
   notify,
 }: BkViewProps) {
+  const savedAssigned = useMemo(
+    () => (user.assignedClassNames || []).map((n) => n.trim()).filter(Boolean),
+    [user.assignedClassNames],
+  );
+  const [scopeMode, setScopeMode] = useState<'assigned' | 'all'>(() =>
+    user.role === 'bk' && (user.assignedClassNames?.length || 0) > 0 ? 'assigned' : 'all',
+  );
   const [tab, setTab] = useState<'recap' | 'attention' | 'cases'>('recap');
   const [classFilter, setClassFilter] = useState<string>('SEMUA');
   const [rangeStart, setRangeStart] = useState<string>('2026-12-01');
@@ -92,10 +104,17 @@ export function BkView({
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ALPA' | 'LOW'>('ALL');
   const [caseStatusFilter, setCaseStatusFilter] = useState<'ALL' | BkCaseStatus>('ALL');
 
+  // Assigned classes picker modal state
+  const [assignModalOpen, setAssignModalOpen] = useState(false);
+  const [draftAssigned, setDraftAssigned] = useState<string[]>([]);
+  const [savingAssigned, setSavingAssigned] = useState(false);
+  const [assignSearch, setAssignSearch] = useState('');
+
   // Case modal state
   const [caseModalOpen, setCaseModalOpen] = useState(false);
   const [editingCase, setEditingCase] = useState<BkCase | null>(null);
   const [fStudentKey, setFStudentKey] = useState('');
+  const [fShowAllStudents, setFShowAllStudents] = useState(false);
   const [fDate, setFDate] = useState(getTodayYmd());
   const [fCategory, setFCategory] = useState<BkCaseCategory>('Kehadiran');
   const [fStatus, setFStatus] = useState<BkCaseStatus>('Baru');
@@ -118,8 +137,33 @@ export function BkView({
         map.set(norm, { id: cls.masterClassId || cls.id, name: cls.name });
       }
     });
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+    return Array.from(map.values()).sort((a, b) =>
+      a.name.trim().localeCompare(b.name.trim(), 'id', { sensitivity: 'base', numeric: true }),
+    );
   }, [masterClasses, snapshot.classes]);
+
+  const assignedSet = useMemo(
+    () => new Set(savedAssigned.map((n) => n.trim().toLowerCase())),
+    [savedAssigned],
+  );
+
+  // Only classes that belong to active scope (assigned vs all)
+  const effectiveScopeMode: 'assigned' | 'all' =
+    scopeMode === 'assigned' && assignedSet.size > 0 ? 'assigned' : 'all';
+
+  const visibleClassOptions = useMemo(() => {
+    if (effectiveScopeMode === 'assigned') {
+      return classOptions.filter((c) => assignedSet.has(c.name.trim().toLowerCase()));
+    }
+    return classOptions;
+  }, [classOptions, effectiveScopeMode, assignedSet]);
+
+  // Reset single-class filter if it falls outside active visible options
+  const activeClassFilter =
+    classFilter === 'SEMUA' ||
+    visibleClassOptions.some((c) => c.name.trim().toLowerCase() === classFilter.trim().toLowerCase())
+      ? classFilter
+      : 'SEMUA';
 
   // Aggregate school-wide attendance per student across all teacher classes
   const aggregatedRows = useMemo<BkAttendanceRow[]>(() => {
@@ -260,12 +304,20 @@ export function BkView({
     });
   }, [snapshot.classes, snapshot.students, snapshot.attendance, masterClasses, masterStudents, rangeStart, rangeEnd]);
 
+  // Rows within active BK scope (assigned classes vs all school classes)
+  const scopedRows = useMemo(() => {
+    if (effectiveScopeMode === 'assigned') {
+      return aggregatedRows.filter((r) => assignedSet.has(r.className.trim().toLowerCase()));
+    }
+    return aggregatedRows;
+  }, [aggregatedRows, effectiveScopeMode, assignedSet]);
+
   const classScopedRows = useMemo(() => {
-    if (classFilter === 'SEMUA') return aggregatedRows;
-    return aggregatedRows.filter(
-      (r) => r.className.trim().toLowerCase() === classFilter.trim().toLowerCase(),
+    if (activeClassFilter === 'SEMUA') return scopedRows;
+    return scopedRows.filter(
+      (r) => r.className.trim().toLowerCase() === activeClassFilter.trim().toLowerCase(),
     );
-  }, [aggregatedRows, classFilter]);
+  }, [scopedRows, activeClassFilter]);
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -292,13 +344,21 @@ export function BkView({
     [classScopedRows],
   );
 
+  // Cases filtered by active scope (assigned classes vs all)
+  const scopedCases = useMemo(() => {
+    if (effectiveScopeMode === 'assigned') {
+      return bkCases.filter((c) => assignedSet.has(c.className.trim().toLowerCase()));
+    }
+    return bkCases;
+  }, [bkCases, effectiveScopeMode, assignedSet]);
+
   const filteredCases = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return bkCases
+    return scopedCases
       .filter(
         (c) =>
-          classFilter === 'SEMUA' ||
-          c.className.trim().toLowerCase() === classFilter.trim().toLowerCase(),
+          activeClassFilter === 'SEMUA' ||
+          c.className.trim().toLowerCase() === activeClassFilter.trim().toLowerCase(),
       )
       .filter((c) => caseStatusFilter === 'ALL' || c.status === caseStatusFilter)
       .filter(
@@ -309,7 +369,7 @@ export function BkView({
           c.notes.toLowerCase().includes(q),
       )
       .sort((a, b) => b.date.localeCompare(a.date));
-  }, [bkCases, classFilter, caseStatusFilter, search]);
+  }, [scopedCases, activeClassFilter, caseStatusFilter, search]);
 
   // KPI metrics
   const kpi = useMemo(() => {
@@ -324,7 +384,13 @@ export function BkView({
     const totalA = classScopedRows.reduce((acc, r) => acc + r.A, 0);
     const totalS = classScopedRows.reduce((acc, r) => acc + r.S, 0);
     const totalI = classScopedRows.reduce((acc, r) => acc + r.I, 0);
-    const activeCases = bkCases.filter((c) => c.status !== 'Selesai').length;
+    const scopedByClassFilter =
+      activeClassFilter === 'SEMUA'
+        ? scopedCases
+        : scopedCases.filter(
+            (c) => c.className.trim().toLowerCase() === activeClassFilter.trim().toLowerCase(),
+          );
+    const activeCases = scopedByClassFilter.filter((c) => c.status !== 'Selesai').length;
     return {
       totalStudents,
       avgAttendance,
@@ -333,13 +399,14 @@ export function BkView({
       totalI,
       attentionCount: attentionRows.length,
       activeCases,
+      totalScopedCases: scopedByClassFilter.length,
     };
-  }, [classScopedRows, attentionRows, bkCases]);
+  }, [classScopedRows, attentionRows, scopedCases, activeClassFilter]);
 
-  // Chart data: Attendance % per class
+  // Chart data: Attendance % per class inside current scope
   const classChartData = useMemo(() => {
     const map = new Map<string, { H: number; total: number; A: number }>();
-    aggregatedRows.forEach((r) => {
+    scopedRows.forEach((r) => {
       const cur = map.get(r.className) || { H: 0, total: 0, A: 0 };
       cur.H += r.H;
       cur.total += r.totalDays;
@@ -351,15 +418,78 @@ export function BkView({
       persen: val.total > 0 ? Math.round((val.H / val.total) * 100) : 100,
       alpa: val.A,
     }));
+  }, [scopedRows]);
+
+  const classCountMap = useMemo(() => {
+    const counts = new Map<string, number>();
+    aggregatedRows.forEach((r) => {
+      const norm = r.className.trim().toLowerCase();
+      counts.set(norm, (counts.get(norm) || 0) + 1);
+    });
+    return counts;
   }, [aggregatedRows]);
 
   const classFilterLabel =
-    classFilter === 'SEMUA' ? 'Seluruh Kelas' : `Kelas ${classFilter}`;
+    activeClassFilter !== 'SEMUA'
+      ? `Kelas ${activeClassFilter}`
+      : effectiveScopeMode === 'assigned'
+        ? `Kelas Binaan (${visibleClassOptions.map((c) => c.name).join(', ')})`
+        : 'Seluruh Kelas';
   const rangeLabel = `${formatDateIndo(rangeStart)} s.d. ${formatDateIndo(rangeEnd)}`;
 
+  const modalStudentOptions = useMemo(() => {
+    if (fShowAllStudents || effectiveScopeMode === 'all') return aggregatedRows;
+    return scopedRows.length > 0 ? scopedRows : aggregatedRows;
+  }, [fShowAllStudents, effectiveScopeMode, aggregatedRows, scopedRows]);
+
+  const filteredAssignOptions = useMemo(() => {
+    const q = assignSearch.trim().toLowerCase();
+    if (!q) return classOptions;
+    return classOptions.filter((c) => c.name.toLowerCase().includes(q));
+  }, [classOptions, assignSearch]);
+
+  const openAssignModal = () => {
+    setDraftAssigned([...savedAssigned]);
+    setAssignSearch('');
+    setAssignModalOpen(true);
+  };
+
+  const toggleDraftClass = (name: string) => {
+    const norm = name.trim().toLowerCase();
+    setDraftAssigned((prev) => {
+      const exists = prev.some((p) => p.trim().toLowerCase() === norm);
+      if (exists) return prev.filter((p) => p.trim().toLowerCase() !== norm);
+      return [...prev, name.trim()];
+    });
+  };
+
+  const submitAssignedClasses = async (e: FormEvent) => {
+    e.preventDefault();
+    setSavingAssigned(true);
+    try {
+      const cleaned = Array.from(
+        new Map(draftAssigned.map((n) => [n.trim().toLowerCase(), n.trim()])).values(),
+      )
+        .sort((a, b) => a.localeCompare(b, 'id', { sensitivity: 'base', numeric: true }))
+        .slice(0, 50);
+      await onSaveAssignedClasses(cleaned);
+      setScopeMode(cleaned.length > 0 ? 'assigned' : 'all');
+      setClassFilter('SEMUA');
+      setAssignModalOpen(false);
+    } finally {
+      setSavingAssigned(false);
+    }
+  };
+
   const handleExportCsv = () => {
+    const suffix =
+      activeClassFilter !== 'SEMUA'
+        ? activeClassFilter
+        : effectiveScopeMode === 'assigned'
+          ? 'kelas_binaan'
+          : 'semua_kelas';
     downloadCsvFile(
-      `rekap_kehadiran_bk_${classFilter === 'SEMUA' ? 'semua_kelas' : classFilter}.csv`,
+      `rekap_kehadiran_bk_${suffix}.csv`,
       ['Kelas', 'NIS', 'Nama Siswa', 'L/P', 'Hadir', 'Sakit', 'Izin', 'Alpa', 'Persentase (%)', 'Catatan Terakhir'],
       filteredRows.map((r) => [
         r.className,
@@ -379,9 +509,11 @@ export function BkView({
 
   const openNewCase = (row?: BkAttendanceRow) => {
     setEditingCase(null);
-    setFStudentKey(row?.key || aggregatedRows[0]?.key || '');
+    const defaultList = effectiveScopeMode === 'assigned' && scopedRows.length > 0 ? scopedRows : aggregatedRows;
+    setFShowAllStudents(false);
+    setFStudentKey(row?.key || defaultList[0]?.key || '');
     setFDate(getTodayYmd());
-    setFCategory(row && row.A > 0 ? 'Kehadiran' : 'Kehadiran');
+    setFCategory('Kehadiran');
     setFStatus('Baru');
     setFNotes(
       row && row.A > 0
@@ -397,6 +529,10 @@ export function BkView({
     const match = aggregatedRows.find(
       (r) => r.studentId === item.studentId || r.nis === item.studentNis,
     );
+    const inScoped = match
+      ? scopedRows.some((r) => r.key === match.key)
+      : true;
+    setFShowAllStudents(!inScoped);
     setFStudentKey(match?.key || '');
     setFDate(item.date);
     setFCategory(item.category);
@@ -456,20 +592,20 @@ export function BkView({
 
   return (
     <div className="space-y-6">
-      {/* BK Header & Primary Actions */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      {/* BK Colorful Header Banner & Primary Actions */}
+      <div className="rounded-2xl p-5 sm:p-6 bg-gradient-to-r from-rose-600 via-pink-600 to-indigo-600 text-white shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white">
+          <h2 className="font-display text-xl sm:text-2xl font-extrabold text-white tracking-tight">
             Layanan Bimbingan & Konseling (BK)
           </h2>
-          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+          <p className="text-xs sm:text-sm text-rose-100 mt-0.5">
             Rekap kehadiran seluruh siswa per kelas, deteksi dini ketidakhadiran, dan catatan tindak lanjut konseling.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             onClick={handleExportCsv}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 text-white text-xs font-semibold cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             Ekspor CSV
@@ -484,14 +620,14 @@ export function BkView({
                 rangeLabel,
               })
             }
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white text-indigo-700 hover:bg-indigo-50 text-xs font-bold shadow-sm cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
             Cetak F4 {tab === 'cases' ? 'Laporan BK' : 'Kehadiran'}
           </button>
           <button
             onClick={() => openNewCase()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-white text-xs font-bold shadow-sm cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             Catat Konseling
@@ -499,7 +635,104 @@ export function BkView({
         </div>
       </div>
 
-      {/* KPI Cards */}
+      {/* Kelas Binaan Selector Bar */}
+      <div className="bg-gradient-to-r from-indigo-50/90 via-sky-50/70 to-emerald-50/70 dark:from-indigo-950/45 dark:via-slate-900 dark:to-emerald-950/30 border border-indigo-200/80 dark:border-indigo-900/60 rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex items-start gap-3 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 to-sky-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+            <GraduationCap className="w-5 h-5" />
+          </div>
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                {user.role === 'admin' ? 'Cakupan Kelas BK' : 'Kelas Binaan Saya'}
+              </span>
+              {savedAssigned.length > 0 ? (
+                <span className="text-xs font-semibold text-indigo-700 dark:text-indigo-300 tabular-nums">
+                  {savedAssigned.length} dari {classOptions.length} kelas dipilih
+                </span>
+              ) : (
+                <span className="text-xs text-amber-700 dark:text-amber-300 font-medium">
+                  Belum dipilih — menampilkan seluruh kelas
+                </span>
+              )}
+            </div>
+            {savedAssigned.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300">
+                <span className="font-medium text-slate-500 dark:text-slate-400">Fokus kelas:</span>
+                {savedAssigned.map((clsName) => (
+                  <button
+                    key={clsName}
+                    type="button"
+                    onClick={() => {
+                      setScopeMode('assigned');
+                      setClassFilter(
+                        activeClassFilter.trim().toLowerCase() === clsName.trim().toLowerCase()
+                          ? 'SEMUA'
+                          : clsName,
+                      );
+                    }}
+                    className={`px-2 py-0.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                      activeClassFilter.trim().toLowerCase() === clsName.trim().toLowerCase()
+                        ? 'bg-indigo-600 border-indigo-600 text-white'
+                        : 'bg-white dark:bg-slate-900 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100/70 dark:hover:bg-indigo-900/40'
+                    }`}
+                  >
+                    {clsName}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Pilih kelas yang Anda ampu agar rekap kehadiran, grafik, catatan konseling, dan cetak F4 fokus pada kelas binaan Anda.
+              </p>
+            )}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {savedAssigned.length > 0 && (
+            <div className="flex items-center gap-1 p-1 bg-white dark:bg-slate-900 border border-indigo-200/80 dark:border-indigo-800 rounded-xl">
+              <button
+                type="button"
+                onClick={() => {
+                  setScopeMode('assigned');
+                  setClassFilter('SEMUA');
+                }}
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                  effectiveScopeMode === 'assigned'
+                    ? 'bg-gradient-to-r from-indigo-600 to-sky-600 text-white'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                Kelas Binaan ({savedAssigned.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setScopeMode('all');
+                  setClassFilter('SEMUA');
+                }}
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                  effectiveScopeMode === 'all'
+                    ? 'bg-gradient-to-r from-indigo-600 to-sky-600 text-white'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                Semua ({classOptions.length})
+              </button>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={openAssignModal}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 hover:bg-indigo-100/70 dark:hover:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 text-xs font-bold cursor-pointer"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            {savedAssigned.length > 0 ? 'Ubah Kelas Binaan' : 'Pilih Kelas Binaan'}
+          </button>
+        </div>
+      </div>
+
+      {/* Colorful KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {[
           {
@@ -507,44 +740,58 @@ export function BkView({
             val: kpi.totalStudents,
             sub: classFilterLabel,
             icon: Users,
-            color: 'text-indigo-600',
+            cardClass:
+              'bg-gradient-to-br from-indigo-50 via-white to-violet-50/80 dark:from-indigo-950/55 dark:via-slate-900 dark:to-violet-950/30 border-indigo-200/80 dark:border-indigo-800/60',
+            iconBg: 'bg-gradient-to-br from-indigo-500 to-violet-600 text-white',
+            valueColor: 'text-indigo-950 dark:text-indigo-100',
           },
           {
             label: 'Rata-rata Kehadiran',
             val: `${kpi.avgAttendance}%`,
             sub: `S:${kpi.totalS} · I:${kpi.totalI} · A:${kpi.totalA}`,
             icon: CheckCircle2,
-            color: 'text-emerald-600',
+            cardClass:
+              'bg-gradient-to-br from-emerald-50 via-white to-teal-50/80 dark:from-emerald-950/55 dark:via-slate-900 dark:to-teal-950/30 border-emerald-200/80 dark:border-emerald-800/60',
+            iconBg: 'bg-gradient-to-br from-emerald-500 to-teal-600 text-white',
+            valueColor: 'text-emerald-950 dark:text-emerald-100',
           },
           {
             label: 'Perlu Perhatian',
             val: kpi.attentionCount,
             sub: 'Alpa > 0 atau < 85%',
             icon: AlertTriangle,
-            color: 'text-amber-600',
+            cardClass:
+              'bg-gradient-to-br from-amber-50 via-white to-orange-50/80 dark:from-amber-950/55 dark:via-slate-900 dark:to-orange-950/30 border-amber-200/80 dark:border-amber-800/60',
+            iconBg: 'bg-gradient-to-br from-amber-500 to-orange-500 text-white',
+            valueColor: 'text-amber-950 dark:text-amber-100',
           },
           {
             label: 'Konseling Aktif',
             val: kpi.activeCases,
-            sub: `Dari ${bkCases.length} total catatan`,
+            sub: `Dari ${kpi.totalScopedCases} catatan di cakupan`,
             icon: HeartHandshake,
-            color: 'text-rose-600',
+            cardClass:
+              'bg-gradient-to-br from-rose-50 via-white to-pink-50/80 dark:from-rose-950/55 dark:via-slate-900 dark:to-pink-950/30 border-rose-200/80 dark:border-rose-800/60',
+            iconBg: 'bg-gradient-to-br from-rose-500 to-pink-600 text-white',
+            valueColor: 'text-rose-950 dark:text-rose-100',
           },
         ].map((k) => {
           const Icon = k.icon;
           return (
             <div
               key={k.label}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-1.5"
+              className={`border rounded-2xl p-4 sm:p-5 space-y-2 transition-transform hover:-translate-y-0.5 ${k.cardClass}`}
             >
-              <div className="flex items-center justify-between text-xs text-slate-500 font-medium">
+              <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300 font-semibold">
                 <span>{k.label}</span>
-                <Icon className={`w-4 h-4 ${k.color}`} />
+                <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 shadow-sm ${k.iconBg}`}>
+                  <Icon className="w-4 h-4" />
+                </div>
               </div>
-              <div className="font-display text-2xl sm:text-3xl font-extrabold tabular-nums">
+              <div className={`font-display text-2xl sm:text-3xl font-extrabold tabular-nums ${k.valueColor}`}>
                 {k.val}
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+              <div className="text-[11px] text-slate-600 dark:text-slate-400 tabular-nums truncate">
                 {k.sub}
               </div>
             </div>
@@ -560,12 +807,14 @@ export function BkView({
               Filter Kelas
             </label>
             <select
-              value={classFilter}
+              value={activeClassFilter}
               onChange={(e) => setClassFilter(e.target.value)}
               className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm font-semibold"
             >
-              <option value="SEMUA">Semua Kelas Sekolah</option>
-              {classOptions.map((c) => (
+              <option value="SEMUA">
+                {effectiveScopeMode === 'assigned' ? 'Semua Kelas Binaan' : 'Semua Kelas Sekolah'}
+              </option>
+              {visibleClassOptions.map((c) => (
                 <option key={c.id} value={c.name}>
                   Kelas {c.name}
                 </option>
@@ -1006,14 +1255,27 @@ export function BkView({
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold mb-1">Siswa</label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-semibold">Siswa</label>
+                  {effectiveScopeMode === 'assigned' && (
+                    <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={fShowAllStudents}
+                        onChange={(e) => setFShowAllStudents(e.target.checked)}
+                        className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      Tampilkan semua kelas
+                    </label>
+                  )}
+                </div>
                 <select
                   value={fStudentKey}
                   onChange={(e) => setFStudentKey(e.target.value)}
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
                   required
                 >
-                  {aggregatedRows.map((r) => (
+                  {modalStudentOptions.map((r) => (
                     <option key={r.key} value={r.key}>
                       {r.className} — {r.name} ({r.nis})
                     </option>
@@ -1090,6 +1352,128 @@ export function BkView({
                 className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold cursor-pointer"
               >
                 Simpan Catatan BK
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {/* Assign Classes Modal (Kelas Binaan Guru BK) */}
+      {assignModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-[2px]">
+          <form
+            onSubmit={submitAssignedClasses}
+            className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                  Pilih Kelas Binaan Guru BK
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Centang kelas yang menjadi tanggung jawab Anda agar tampilan lebih fokus.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAssignModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {classOptions.length > 5 && (
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  value={assignSearch}
+                  onChange={(e) => setAssignSearch(e.target.value)}
+                  placeholder="Cari nama kelas..."
+                  className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm"
+                />
+              </div>
+            )}
+
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                Terpilih: {draftAssigned.length} / {classOptions.length} kelas
+              </span>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setDraftAssigned(classOptions.map((c) => c.name))}
+                  className="font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                >
+                  Pilih Semua
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDraftAssigned([])}
+                  className="font-semibold text-slate-500 hover:text-rose-600 hover:underline cursor-pointer"
+                >
+                  Kosongkan
+                </button>
+              </div>
+            </div>
+
+            <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl">
+              {filteredAssignOptions.length === 0 ? (
+                <p className="p-6 text-center text-xs text-slate-500">
+                  Belum ada kelas tersedia.
+                </p>
+              ) : (
+                filteredAssignOptions.map((c) => {
+                  const norm = c.name.trim().toLowerCase();
+                  const checked = draftAssigned.some((d) => d.trim().toLowerCase() === norm);
+                  const count = classCountMap.get(norm) || 0;
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => toggleDraftClass(c.name)}
+                      className={`w-full px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                        checked
+                          ? 'bg-indigo-50/80 dark:bg-indigo-950/40'
+                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                      }`}
+                    >
+                      <div>
+                        <div className="text-sm font-bold text-slate-900 dark:text-white">
+                          Kelas {c.name}
+                        </div>
+                        <div className="text-[11px] text-slate-500 tabular-nums">
+                          {count} siswa aktif
+                        </div>
+                      </div>
+                      <span
+                        className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                          checked
+                            ? 'bg-indigo-600 border-indigo-600 text-white'
+                            : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800'
+                        }`}
+                      >
+                        {checked && <Check className="w-3.5 h-3.5" />}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setAssignModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={savingAssigned}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
+              >
+                {savingAssigned ? 'Menyimpan...' : 'Simpan Kelas Binaan'}
               </button>
             </div>
           </form>

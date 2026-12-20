@@ -40,6 +40,7 @@ export interface UserProfile {
   subject?: string;
   role: UserRole;
   status: AccountStatus;
+  assignedClassNames?: string[];
   avatarUrl?: string;
   letterhead?: LetterheadConfig;
   createdAt: string;
@@ -55,6 +56,14 @@ export interface GlobalSettings {
   defaultAgencyName: string;
   defaultSchoolName: string;
   defaultAddress: string;
+  developerName?: string;
+  developerRole?: string;
+  developerSchool?: string;
+  developerEmail?: string;
+  developerPhone?: string;
+  developerWebsite?: string;
+  developerBio?: string;
+  developerPhotoUrl?: string;
   updatedAt: string;
 }
 
@@ -271,6 +280,15 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   defaultAgencyName: DEFAULT_LETTERHEAD.agencyName,
   defaultSchoolName: DEFAULT_LETTERHEAD.schoolName,
   defaultAddress: DEFAULT_LETTERHEAD.address,
+  developerName: 'Indra Kusuma, M.Pd.',
+  developerRole: 'Guru & Pengembang Aplikasi',
+  developerSchool: 'SMP Negeri 1 Nusantara',
+  developerEmail: ADMIN_EMAIL,
+  developerPhone: '0812-3456-7890',
+  developerWebsite: 'https://smpntigagangga-hub.github.io/EduLog-Pro/',
+  developerBio:
+    'Berdedikasi menghadirkan perangkat administrasi pendidikan digital yang praktis, rapi, dan ramah digunakan oleh guru di seluruh Indonesia.',
+  developerPhotoUrl: '',
   updatedAt: new Date().toISOString(),
 };
 

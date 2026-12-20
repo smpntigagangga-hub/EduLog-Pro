@@ -14,6 +14,7 @@
         "subject": { "type": "string", "maxLength": 120 },
         "role": { "type": "string", "enum": ["admin", "guru", "bk"] },
         "status": { "type": "string", "enum": ["active", "pending", "suspended"] },
+        "assignedClassNames": { "type": "array", "description": "Bounded list of class names assigned to a Guru BK for focused handling (max 50)." },
         "avatarUrl": { "type": "string", "maxLength": 500 },
         "letterhead": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -34,6 +35,14 @@
         "defaultAgencyName": { "type": "string", "maxLength": 200 },
         "defaultSchoolName": { "type": "string", "maxLength": 200 },
         "defaultAddress": { "type": "string", "maxLength": 300 },
+        "developerName": { "type": "string", "maxLength": 120 },
+        "developerRole": { "type": "string", "maxLength": 120 },
+        "developerSchool": { "type": "string", "maxLength": 160 },
+        "developerEmail": { "type": "string", "maxLength": 254 },
+        "developerPhone": { "type": "string", "maxLength": 40 },
+        "developerWebsite": { "type": "string", "maxLength": 300 },
+        "developerBio": { "type": "string", "maxLength": 600 },
+        "developerPhotoUrl": { "type": "string", "maxLength": 500 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["registrationMode", "defaultFormativeWeight", "defaultSummativeWeight", "defaultKktp", "updatedAt"]

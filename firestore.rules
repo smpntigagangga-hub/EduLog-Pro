@@ -60,7 +60,7 @@ service cloud.firestore {
     // Entity validation blueprints
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'email', 'fullName', 'schoolName', 'educationLevel', 'role', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'fullName', 'nip', 'schoolName', 'educationLevel', 'subject', 'role', 'status', 'avatarUrl', 'letterhead', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'fullName', 'nip', 'schoolName', 'educationLevel', 'subject', 'role', 'status', 'assignedClassNames', 'avatarUrl', 'letterhead', 'createdAt', 'updatedAt'])
         && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
         && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
@@ -70,6 +70,7 @@ service cloud.firestore {
         && (!('subject' in data) || (data.subject is string && data.subject.size() <= 120))
         && data.role in ['admin', 'guru', 'bk']
         && data.status in ['active', 'pending', 'suspended']
+        && (!('assignedClassNames' in data) || (data.assignedClassNames is list && data.assignedClassNames.size() <= 50 && (data.assignedClassNames.size() == 0 || data.assignedClassNames[0] is string)))
         && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 500))
         && (!('letterhead' in data) || data.letterhead is map)
         && isValidIsoDate(data.createdAt)
@@ -78,7 +79,7 @@ service cloud.firestore {
 
     function isValidGlobalSettings(data) {
       return data.keys().hasAll(['registrationMode', 'defaultFormativeWeight', 'defaultSummativeWeight', 'defaultKktp', 'updatedAt'])
-        && data.keys().hasOnly(['registrationMode', 'defaultFormativeWeight', 'defaultSummativeWeight', 'defaultKktp', 'announcement', 'defaultAgencyName', 'defaultSchoolName', 'defaultAddress', 'updatedAt'])
+        && data.keys().hasOnly(['registrationMode', 'defaultFormativeWeight', 'defaultSummativeWeight', 'defaultKktp', 'announcement', 'defaultAgencyName', 'defaultSchoolName', 'defaultAddress', 'developerName', 'developerRole', 'developerSchool', 'developerEmail', 'developerPhone', 'developerWebsite', 'developerBio', 'developerPhotoUrl', 'updatedAt'])
         && data.registrationMode in ['auto', 'approval']
         && isValidNumberRange(data.defaultFormativeWeight, 0, 100)
         && isValidNumberRange(data.defaultSummativeWeight, 0, 100)
@@ -87,6 +88,14 @@ service cloud.firestore {
         && (!('defaultAgencyName' in data) || (data.defaultAgencyName is string && data.defaultAgencyName.size() <= 200))
         && (!('defaultSchoolName' in data) || (data.defaultSchoolName is string && data.defaultSchoolName.size() <= 200))
         && (!('defaultAddress' in data) || (data.defaultAddress is string && data.defaultAddress.size() <= 300))
+        && (!('developerName' in data) || (data.developerName is string && data.developerName.size() <= 120))
+        && (!('developerRole' in data) || (data.developerRole is string && data.developerRole.size() <= 120))
+        && (!('developerSchool' in data) || (data.developerSchool is string && data.developerSchool.size() <= 160))
+        && (!('developerEmail' in data) || (data.developerEmail is string && data.developerEmail.size() <= 254))
+        && (!('developerPhone' in data) || (data.developerPhone is string && data.developerPhone.size() <= 40))
+        && (!('developerWebsite' in data) || (data.developerWebsite is string && data.developerWebsite.size() <= 300))
+        && (!('developerBio' in data) || (data.developerBio is string && data.developerBio.size() <= 600))
+        && (!('developerPhotoUrl' in data) || (data.developerPhotoUrl is string && data.developerPhotoUrl.size() <= 500))
         && isValidIsoDate(data.updatedAt);
     }
 
@@ -300,7 +309,7 @@ service cloud.firestore {
             isOwner(uid) &&
             incoming().role == existing().role &&
             incoming().status == existing().status &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'nip', 'schoolName', 'educationLevel', 'subject', 'avatarUrl', 'letterhead', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'nip', 'schoolName', 'educationLevel', 'subject', 'assignedClassNames', 'avatarUrl', 'letterhead', 'updatedAt'])
           )
         );
       allow delete: if isValidId(uid) && isAdmin();

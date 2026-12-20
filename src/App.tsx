@@ -73,6 +73,7 @@ function EduLogApp() {
   const [snapshot, setSnapshot] = useState<AppDataSnapshot>(() => loadLocalSnapshot());
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [adminInitialSection, setAdminInitialSection] = useState<'teachers' | 'master' | 'settings' | 'logs'>('teachers');
   const [selectedClassId, setSelectedClassId] = useState<string>('');
   const [autoOpenJournal, setAutoOpenJournal] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
@@ -896,6 +897,67 @@ function EduLogApp() {
     notify('success', `Role akun berhasil diperbarui ke ${role}.`);
   };
 
+  const handleUpdateBkAssignedClasses = async (uid: string, classNames: string[]) => {
+    const cleaned = Array.from(
+      new Map(
+        classNames
+          .map((n) => n.trim())
+          .filter(Boolean)
+          .map((n) => [n.toLowerCase(), n]),
+      ).values(),
+    ).slice(0, 50);
+
+    if (mode === 'cloud') {
+      await updateCloudUserProfile(uid, { assignedClassNames: cleaned });
+      setSnapshot((prev) => ({
+        ...prev,
+        users: prev.users.map((u) =>
+          u.uid === uid ? { ...u, assignedClassNames: cleaned } : u,
+        ),
+      }));
+      if (currentUser) {
+        await appendCloudAuditLog(
+          currentUser,
+          'UPDATE_BK_CLASSES',
+          uid,
+          cleaned.length > 0
+            ? `Kelas binaan BK: ${cleaned.join(', ')}`
+            : 'Kelas binaan BK dikosongkan (semua kelas).',
+        );
+      }
+    } else {
+      updateLocal((prev) => ({
+        ...prev,
+        users: prev.users.map((u) =>
+          u.uid === uid ? { ...u, assignedClassNames: cleaned } : u,
+        ),
+      }));
+      if (currentUser) {
+        addLocalAudit(
+          currentUser,
+          'UPDATE_BK_CLASSES',
+          uid,
+          cleaned.length > 0
+            ? `Kelas binaan BK: ${cleaned.join(', ')}.`
+            : 'Kelas binaan BK dikosongkan (semua kelas).',
+        );
+      }
+    }
+    if (currentUser && currentUser.uid === uid) {
+      setCurrentUser({
+        ...currentUser,
+        assignedClassNames: cleaned,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    notify(
+      'success',
+      cleaned.length > 0
+        ? `Kelas binaan BK disimpan (${cleaned.join(', ')}).`
+        : 'Pilihan kelas binaan dikosongkan. Menampilkan seluruh kelas.',
+    );
+  };
+
   const handleSaveGlobalSettings = async (settings: GlobalSettings) => {
     if (mode === 'cloud') {
       await saveCloudGlobalSettings(settings);
@@ -905,7 +967,13 @@ function EduLogApp() {
       updateLocal((prev) => ({ ...prev, settings }));
       if (currentUser) addLocalAudit(currentUser, 'UPDATE_SETTINGS', 'Global', `Mode registrasi: ${settings.registrationMode}.`);
     }
-    notify('success', 'Pengaturan global berhasil diperbarui.');
+    try {
+      const localSnap = loadLocalSnapshot();
+      saveLocalSnapshot({ ...localSnap, settings });
+    } catch {
+      // ignore local cache fallback error
+    }
+    notify('success', 'Pengaturan global & profil pengembang berhasil diperbarui.');
   };
 
   // Master Class & Student handlers (Admin only)
@@ -1126,6 +1194,7 @@ function EduLogApp() {
           darkMode={darkMode}
           onToggleDark={() => setDarkMode((d) => !d)}
           registrationMode={snapshot.settings.registrationMode}
+          settings={snapshot.settings}
           authLoading={authLoading}
           needsOnboardingEmail={needsOnboarding ? firebaseUser?.email || null : null}
           needsOnboardingName={needsOnboarding ? firebaseUser?.displayName || null : null}
@@ -1188,7 +1257,14 @@ function EduLogApp() {
             attendanceSheets={classAttendance}
             grades={classGrades}
             journals={classJournals}
-            onNavigate={setActiveTab}
+            onNavigate={(tab) => {
+              if (tab === 'admin') setAdminInitialSection('teachers');
+              setActiveTab(tab);
+            }}
+            onEditDeveloper={() => {
+              setAdminInitialSection('settings');
+              setActiveTab('admin');
+            }}
             onOpenPrint={() => openPrintWithType('combined')}
             onSeedDemo={mode === 'cloud' ? handleSeedCloud : undefined}
             seeding={seedingCloud}
@@ -1276,6 +1352,9 @@ function EduLogApp() {
           <BkView
             user={currentUser}
             snapshot={snapshot}
+            onSaveAssignedClasses={(classNames) =>
+              handleUpdateBkAssignedClasses(currentUser.uid, classNames)
+            }
             onSaveBkCase={handleSaveBkCase}
             onDeleteBkCase={handleDeleteBkCase}
             onOpenBkPrint={(payload) => {
@@ -1294,11 +1373,14 @@ function EduLogApp() {
 
         {activeTab === 'admin' && currentUser.role === 'admin' && (
           <AdminView
+            key={adminInitialSection}
             snapshot={snapshot}
             currentUser={currentUser}
             mode={mode === 'cloud' ? 'cloud' : 'demo'}
+            initialSection={adminInitialSection}
             onUpdateTeacherStatus={handleUpdateTeacherStatus}
             onUpdateTeacherRole={handleUpdateTeacherRole}
+            onUpdateBkAssignedClasses={handleUpdateBkAssignedClasses}
             onSaveGlobalSettings={handleSaveGlobalSettings}
             onSaveMasterClass={handleSaveMasterClass}
             onDeleteMasterClass={handleDeleteMasterClass}

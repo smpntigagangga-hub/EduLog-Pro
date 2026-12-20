@@ -19,6 +19,27 @@
   }
 }
 
+/* Vibrant ambient canvas for interactive screens (excluded in print) */
+.edulog-canvas {
+  background-color: #f4f6ff;
+  background-image:
+    radial-gradient(at 8% 8%, rgba(99, 102, 241, 0.14) 0px, transparent 48%),
+    radial-gradient(at 92% 4%, rgba(14, 165, 233, 0.14) 0px, transparent 45%),
+    radial-gradient(at 82% 88%, rgba(16, 185, 129, 0.13) 0px, transparent 48%),
+    radial-gradient(at 10% 90%, rgba(245, 158, 11, 0.12) 0px, transparent 45%);
+  background-attachment: fixed;
+}
+
+.dark .edulog-canvas {
+  background-color: #0b1120;
+  background-image:
+    radial-gradient(at 10% 10%, rgba(99, 102, 241, 0.22) 0px, transparent 46%),
+    radial-gradient(at 90% 8%, rgba(14, 165, 233, 0.18) 0px, transparent 44%),
+    radial-gradient(at 85% 88%, rgba(16, 185, 129, 0.16) 0px, transparent 48%),
+    radial-gradient(at 12% 92%, rgba(244, 63, 94, 0.14) 0px, transparent 44%);
+  background-attachment: fixed;
+}
+
 /* Custom subtle scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
