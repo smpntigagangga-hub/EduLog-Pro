@@ -247,6 +247,43 @@ export function sortStudentsAlphabetically<T extends { name: string; nis?: strin
   return [...list].sort(compareStudentNames);
 }
 
+export function normalizeTpCode(code: string): string {
+  return (code || '').trim().toLowerCase();
+}
+
+export function resolveUnifiedTeacherTps(
+  userTps: LearningObjective[],
+  preferredClassId?: string,
+): LearningObjective[] {
+  const byCode = new Map<string, LearningObjective>();
+
+  for (const tp of userTps) {
+    const key = normalizeTpCode(tp.code) || tp.id;
+    const current = byCode.get(key);
+    if (!current) {
+      byCode.set(key, tp);
+      continue;
+    }
+
+    const tpMatchesClass = Boolean(preferredClassId && tp.classId === preferredClassId);
+    const curMatchesClass = Boolean(preferredClassId && current.classId === preferredClassId);
+
+    if (tpMatchesClass && !curMatchesClass) {
+      byCode.set(key, tp);
+    } else if (tpMatchesClass === curMatchesClass) {
+      if ((tp.updatedAt || '').localeCompare(current.updatedAt || '') > 0) {
+        byCode.set(key, tp);
+      }
+    }
+  }
+
+  return Array.from(byCode.values()).sort((a, b) =>
+    (a.code || '')
+      .trim()
+      .localeCompare((b.code || '').trim(), 'id', { sensitivity: 'base', numeric: true }),
+  );
+}
+
 export function downloadJsonFile(filename: string, data: unknown) {
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);

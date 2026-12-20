@@ -9,7 +9,6 @@ import {
   Search,
   Users,
   X,
-  BookCopy,
   RefreshCw,
   Database,
 } from 'lucide-react';
@@ -75,8 +74,6 @@ export function ClassesStudentsView({
   const [editingClass, setEditingClass] = useState<SchoolClass | null>(null);
   const [studentModalOpen, setStudentModalOpen] = useState(false);
   const [editingStudent, setEditingStudent] = useState<Student | null>(null);
-  const [bankTpOpen, setBankTpOpen] = useState(false);
-  const [bankSourceClassId, setBankSourceClassId] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Class form state
@@ -301,9 +298,10 @@ export function ClassesStudentsView({
     e.target.value = '';
   };
 
-  const otherClassesWithTps = classes.filter(
-    (c) => c.id !== selectedClassId && allTps.some((tp) => tp.classId === c.id),
-  );
+  const sharedTpCount = useMemo(() => {
+    const unique = new Set(allTps.map((t) => (t.code || '').trim().toLowerCase() || t.id));
+    return unique.size;
+  }, [allTps]);
 
   return (
     <div className="space-y-6">
@@ -315,22 +313,10 @@ export function ClassesStudentsView({
               Daftar Kelas
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Kelola kelas aktif, salin struktur kelas, atau duplikasi Tujuan Pembelajaran.
+              Kelola kelas aktif dan daftar siswa. Bank TP ({sharedTpCount} TP) otomatis terbaca di seluruh kelas Anda.
             </p>
           </div>
           <div className="flex items-center gap-2">
-            {activeClass && otherClassesWithTps.length > 0 && (
-              <button
-                onClick={() => {
-                  setBankSourceClassId(otherClassesWithTps[0].id);
-                  setBankTpOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold cursor-pointer"
-              >
-                <BookCopy className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                Salin dari Bank TP
-              </button>
-            )}
             <button
               onClick={openAddClass}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition-colors cursor-pointer"
@@ -353,7 +339,7 @@ export function ClassesStudentsView({
             {classes.map((cls) => {
               const isSelected = cls.id === selectedClassId;
               const stuCount = students.filter((s) => s.classId === cls.id).length;
-              const tpCount = allTps.filter((t) => t.classId === cls.id).length;
+              const tpCount = sharedTpCount;
               return (
                 <div
                   key={cls.id}
@@ -382,7 +368,7 @@ export function ClassesStudentsView({
                     >
                       <button
                         onClick={() => onDuplicateClass(cls)}
-                        title="Duplikasi kelas & TP"
+                        title="Duplikasi kelas"
                         className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 cursor-pointer"
                       >
                         <Copy className="w-3.5 h-3.5" />
@@ -832,52 +818,6 @@ export function ClassesStudentsView({
               </button>
             </div>
           </form>
-        </div>
-      )}
-
-      {/* Bank TP Copy Modal */}
-      {bankTpOpen && activeClass && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-[2px]">
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4 shadow-xl">
-            <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
-              Salin Daftar TP dari Kelas Lain
-            </h3>
-            <p className="text-xs text-slate-600 dark:text-slate-400">
-              Seluruh Tujuan Pembelajaran dari kelas sumber akan disalin ke{' '}
-              <strong>Kelas {activeClass.name}</strong>.
-            </p>
-            <select
-              value={bankSourceClassId}
-              onChange={(e) => setBankSourceClassId(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-            >
-              {otherClassesWithTps.map((c) => {
-                const count = allTps.filter((t) => t.classId === c.id).length;
-                return (
-                  <option key={c.id} value={c.id}>
-                    {c.name} · {c.subject} ({count} TP)
-                  </option>
-                );
-              })}
-            </select>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                onClick={() => setBankTpOpen(false)}
-                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold cursor-pointer"
-              >
-                Batal
-              </button>
-              <button
-                onClick={async () => {
-                  await onCopyTpsFromClass(bankSourceClassId, activeClass.id);
-                  setBankTpOpen(false);
-                }}
-                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold cursor-pointer"
-              >
-                Salin TP
-              </button>
-            </div>
-          </div>
         </div>
       )}
     </div>

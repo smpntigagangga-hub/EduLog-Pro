@@ -43,7 +43,7 @@ interface GradebookViewProps {
   tps: LearningObjective[];
   grades: StudentGrade[];
   onSaveClass: (cls: SchoolClass) => Promise<void>;
-  onSaveTp: (tp: LearningObjective) => Promise<void>;
+  onSaveTp: (tp: LearningObjective, previousCode?: string) => Promise<void>;
   onDeleteTp: (tpId: string) => void;
   onSaveGrade: (grade: StudentGrade) => Promise<void>;
   onOpenPrint: () => void;
@@ -189,11 +189,21 @@ export function GradebookView({
         ? parsedSummative
         : ['Sumatif 1']
       : [];
+    const trimmedCode = tpCode.trim();
+    const normCode = trimmedCode.toLowerCase();
+    const hasDuplicateCode = tps.some(
+      (t) => t.id !== editingTp?.id && t.code.trim().toLowerCase() === normCode,
+    );
+    if (hasDuplicateCode) {
+      notify('warning', `Kode ${trimmedCode} sudah ada di Bank TP Anda. Gunakan kode lain atau edit TP tersebut.`);
+      return;
+    }
+
     const now = new Date().toISOString();
     const payload: LearningObjective = editingTp
       ? {
           ...editingTp,
-          code: tpCode.trim(),
+          code: trimmedCode,
           description: tpDesc.trim(),
           weight: Math.max(1, Math.min(100, Number(tpWeight) || 25)),
           formativeColumns: formativeColumns.length ? formativeColumns : ['Tugas 1'],
@@ -204,7 +214,7 @@ export function GradebookView({
           id: createSafeId('tp'),
           ownerId: user.uid,
           classId: activeClass.id,
-          code: tpCode.trim(),
+          code: trimmedCode,
           description: tpDesc.trim(),
           weight: Math.max(1, Math.min(100, Number(tpWeight) || 25)),
           formativeColumns: formativeColumns.length ? formativeColumns : ['Tugas 1'],
@@ -212,7 +222,7 @@ export function GradebookView({
           createdAt: now,
           updatedAt: now,
         };
-    await onSaveTp(payload);
+    await onSaveTp(payload, editingTp?.code);
     setActiveTpId(payload.id);
     setTpModalOpen(false);
   };
@@ -762,13 +772,18 @@ export function GradebookView({
       {/* Mode 3: Manage TP */}
       {viewMode === 'tp' && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-              Daftar Tujuan Pembelajaran — Kelas {activeClass.name}
-            </h3>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                Bank Tujuan Pembelajaran (Seluruh Kelas)
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Cukup kelola TP sekali di sini — setiap TP yang ditambah, diubah, atau dihapus otomatis terbaca di seluruh kelas yang Anda ampu.
+              </p>
+            </div>
             <button
               onClick={openAddTp}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer shrink-0 w-fit"
             >
               <Plus className="w-4 h-4" /> Tambah TP
             </button>
@@ -861,9 +876,14 @@ export function GradebookView({
             className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4 shadow-xl"
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-display text-lg font-bold">
-                {editingTp ? 'Edit Tujuan Pembelajaran' : 'Tambah Tujuan Pembelajaran'}
-              </h3>
+              <div>
+                <h3 className="font-display text-lg font-bold">
+                  {editingTp ? 'Edit Tujuan Pembelajaran' : 'Tambah Tujuan Pembelajaran'}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Perubahan otomatis berlaku untuk seluruh kelas yang Anda ampu.
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setTpModalOpen(false)}

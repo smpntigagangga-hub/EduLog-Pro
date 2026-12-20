@@ -53,7 +53,11 @@ import {
   type UserRole,
 } from './types/edulog';
 import { buildSeedTeacherData } from './data/seedData';
-import { sortStudentsAlphabetically } from './utils/calculations';
+import {
+  normalizeTpCode,
+  resolveUnifiedTeacherTps,
+  sortStudentsAlphabetically,
+} from './utils/calculations';
 
 function EduLogApp() {
   const [darkMode, setDarkMode] = useState<boolean>(() => {
@@ -227,7 +231,7 @@ function EduLogApp() {
     [snapshot.learningObjectives, currentUser],
   );
   const classTps = useMemo(
-    () => userTps.filter((t) => t.classId === selectedClassId),
+    () => resolveUnifiedTeacherTps(userTps, selectedClassId),
     [userTps, selectedClassId],
   );
   const classAttendance = useMemo(
@@ -573,25 +577,34 @@ function EduLogApp() {
     setConfirmState({
       open: true,
       title: `Hapus Kelas ${target?.name || ''}?`,
-      description: 'Seluruh siswa, TP, nilai, absensi, dan jurnal pada kelas ini akan ikut dihapus.',
+      description:
+        'Seluruh siswa, nilai, absensi, dan jurnal pada kelas ini akan ikut dihapus. Bank TP tetap tersimpan untuk kelas lain yang Anda ampu.',
       danger: true,
       onConfirm: async () => {
         setConfirmState((s) => ({ ...s, open: false }));
         if (mode === 'cloud') {
           await cloudDeleteDoc('classes', classId);
         }
-        const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
-          ...prev,
-          classes: prev.classes.filter((c) => c.id !== classId),
-          students: prev.students.filter((s) => s.classId !== classId),
-          learningObjectives: prev.learningObjectives.filter((t) => t.classId !== classId),
-          attendance: prev.attendance.filter((a) => a.classId !== classId),
-          grades: prev.grades.filter((g) => g.classId !== classId),
-          journals: prev.journals.filter((j) => j.classId !== classId),
-        });
+        const apply = (prev: AppDataSnapshot): AppDataSnapshot => {
+          const remainingOwnClasses = prev.classes.filter(
+            (c) => c.id !== classId && (!currentUser || c.ownerId === currentUser.uid),
+          );
+          return {
+            ...prev,
+            classes: prev.classes.filter((c) => c.id !== classId),
+            students: prev.students.filter((s) => s.classId !== classId),
+            learningObjectives:
+              remainingOwnClasses.length > 0
+                ? prev.learningObjectives
+                : prev.learningObjectives.filter((t) => t.classId !== classId),
+            attendance: prev.attendance.filter((a) => a.classId !== classId),
+            grades: prev.grades.filter((g) => g.classId !== classId),
+            journals: prev.journals.filter((j) => j.classId !== classId),
+          };
+        };
         if (mode === 'cloud') setSnapshot(apply);
         else updateLocal(apply);
-        notify('info', 'Kelas berhasil dihapus.');
+        notify('info', 'Kelas berhasil dihapus. Daftar TP Anda tetap terjaga.');
       },
     });
   };
@@ -607,32 +620,21 @@ function EduLogApp() {
       createdAt: now,
       updatedAt: now,
     };
-    const sourceTps = userTps.filter((t) => t.classId === source.id);
-    const copiedTps: LearningObjective[] = sourceTps.map((t) => ({
-      ...t,
-      id: createSafeId('tp'),
-      classId: newClassId,
-      createdAt: now,
-      updatedAt: now,
-    }));
 
     if (mode === 'cloud') {
       await cloudPutDoc('classes', copyClass);
-      await Promise.all(copiedTps.map((tp) => cloudPutDoc('learningObjectives', tp)));
       setSnapshot((prev) => ({
         ...prev,
         classes: [...prev.classes, copyClass],
-        learningObjectives: [...prev.learningObjectives, ...copiedTps],
       }));
     } else {
       updateLocal((prev) => ({
         ...prev,
         classes: [...prev.classes, copyClass],
-        learningObjectives: [...prev.learningObjectives, ...copiedTps],
       }));
     }
     setSelectedClassId(newClassId);
-    notify('success', `Kelas diduplikasi beserta ${copiedTps.length} Tujuan Pembelajaran.`);
+    notify('success', `Kelas ${copyClass.name} dibuat dan otomatis terhubung ke Bank TP Anda.`);
   };
 
   const handleCopyTpsFromClass = async (sourceClassId: string, targetClassId: string) => {
@@ -743,42 +745,69 @@ function EduLogApp() {
     notify('success', `Kehadiran tanggal ${sheet.date} berhasil disimpan.`);
   };
 
-  const handleSaveTp = async (tp: LearningObjective) => {
+  const handleSaveTp = async (tp: LearningObjective, previousCode?: string) => {
+    const matchKey = normalizeTpCode(previousCode || tp.code);
+    const syncedLegacyTps: LearningObjective[] = previousCode
+      ? userTps
+          .filter((t) => t.id !== tp.id && normalizeTpCode(t.code) === matchKey)
+          .map((t) => ({
+            ...t,
+            code: tp.code,
+            description: tp.description,
+            weight: tp.weight,
+            formativeColumns: tp.formativeColumns,
+            summativeColumns: tp.summativeColumns,
+            updatedAt: tp.updatedAt,
+          }))
+      : [];
+
+    const allToSave = [tp, ...syncedLegacyTps];
+    const savedById = new Map(allToSave.map((item) => [item.id, item]));
+
+    const apply = (prev: AppDataSnapshot): AppDataSnapshot => {
+      const updatedExisting = prev.learningObjectives.map((t) => savedById.get(t.id) ?? t);
+      const existsPrimary = prev.learningObjectives.some((t) => t.id === tp.id);
+      return {
+        ...prev,
+        learningObjectives: existsPrimary ? updatedExisting : [...updatedExisting, tp],
+      };
+    };
+
     if (mode === 'cloud') {
-      await cloudPutDoc('learningObjectives', tp);
-      setSnapshot((prev) => ({
-        ...prev,
-        learningObjectives: prev.learningObjectives.some((t) => t.id === tp.id)
-          ? prev.learningObjectives.map((t) => (t.id === tp.id ? tp : t))
-          : [...prev.learningObjectives, tp],
-      }));
+      await Promise.all(allToSave.map((item) => cloudPutDoc('learningObjectives', item)));
+      setSnapshot(apply);
     } else {
-      updateLocal((prev) => ({
-        ...prev,
-        learningObjectives: prev.learningObjectives.some((t) => t.id === tp.id)
-          ? prev.learningObjectives.map((t) => (t.id === tp.id ? tp : t))
-          : [...prev.learningObjectives, tp],
-      }));
+      updateLocal(apply);
     }
-    notify('success', `Tujuan Pembelajaran ${tp.code} disimpan.`);
+    notify('success', `TP ${tp.code} disimpan dan otomatis berlaku untuk seluruh kelas Anda.`);
   };
 
   const handleDeleteTp = (tpId: string) => {
+    const target = userTps.find((t) => t.id === tpId);
+    const matchKey = target ? normalizeTpCode(target.code) : '';
+    const idsToDelete = target
+      ? userTps.filter((t) => t.id === tpId || normalizeTpCode(t.code) === matchKey).map((t) => t.id)
+      : [tpId];
+    const idSet = new Set(idsToDelete);
+
     setConfirmState({
       open: true,
-      title: 'Hapus Tujuan Pembelajaran?',
-      description: 'Kolom penilaian pada TP ini akan dihapus dari rekap nilai akhir.',
+      title: `Hapus Tujuan Pembelajaran ${target?.code || ''}?`,
+      description:
+        'TP ini akan dihapus dari seluruh kelas yang Anda ampu beserta kolom penilaiannya di rekap nilai akhir.',
       danger: true,
       onConfirm: async () => {
         setConfirmState((s) => ({ ...s, open: false }));
-        if (mode === 'cloud') await cloudDeleteDoc('learningObjectives', tpId);
+        if (mode === 'cloud') {
+          await Promise.all(idsToDelete.map((id) => cloudDeleteDoc('learningObjectives', id)));
+        }
         const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
           ...prev,
-          learningObjectives: prev.learningObjectives.filter((t) => t.id !== tpId),
+          learningObjectives: prev.learningObjectives.filter((t) => !idSet.has(t.id)),
         });
         if (mode === 'cloud') setSnapshot(apply);
         else updateLocal(apply);
-        notify('info', 'TP berhasil dihapus.');
+        notify('info', 'TP berhasil dihapus dari seluruh kelas.');
       },
     });
   };
