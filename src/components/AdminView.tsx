@@ -24,6 +24,10 @@ import { downloadCsvFile, sortStudentsAlphabetically } from '../utils/calculatio
 import {
   createSafeId,
   formatDateIndo,
+  isImageDataUrl,
+  isSafeImageSrc,
+  isSafeUrl,
+  MAX_DEVELOPER_PHOTO_DATA_URL_LENGTH,
   type AccountStatus,
   type AppDataSnapshot,
   type EducationLevel,
@@ -101,6 +105,8 @@ export function AdminView({
       'Berdedikasi menghadirkan perangkat administrasi pendidikan digital yang praktis, rapi, dan ramah digunakan oleh guru di seluruh Indonesia.',
   );
   const [devPhotoUrl, setDevPhotoUrl] = useState(snapshot.settings.developerPhotoUrl ?? '');
+  const [devPhotoFailedUrl, setDevPhotoFailedUrl] = useState<string | null>(null);
+  const [uploadingDevPhoto, setUploadingDevPhoto] = useState(false);
 
   // Master Data state
   const masterClasses = snapshot.masterClasses || [];
@@ -211,8 +217,104 @@ export function AdminView({
     );
   }, [masterStudents, resolvedMasterClassId, masterSearch, masterGender]);
 
+  const handleDevPhotoUpload = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
+    if (!allowedTypes.includes(file.type)) {
+      notify('error', 'Format foto harus JPG, PNG, atau WebP.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      notify('error', 'Ukuran berkas foto maksimal 5 MB.');
+      return;
+    }
+
+    setUploadingDevPhoto(true);
+    const reader = new FileReader();
+    reader.onerror = () => {
+      setUploadingDevPhoto(false);
+      notify('error', 'Gagal membaca berkas foto. Silakan coba lagi.');
+    };
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => {
+        setUploadingDevPhoto(false);
+        notify('error', 'Berkas gambar tidak dapat dimuat atau rusak.');
+      };
+      img.onload = () => {
+        try {
+          const maxSize = 256;
+          const scale = Math.min(maxSize / img.width, maxSize / img.height, 1);
+          const targetW = Math.max(1, Math.round(img.width * scale));
+          const targetH = Math.max(1, Math.round(img.height * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            setUploadingDevPhoto(false);
+            notify('error', 'Peramban tidak mendukung kompresi gambar.');
+            return;
+          }
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, targetW, targetH);
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+
+          let dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+          if (dataUrl.length > MAX_DEVELOPER_PHOTO_DATA_URL_LENGTH) {
+            dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+          }
+          if (dataUrl.length > MAX_DEVELOPER_PHOTO_DATA_URL_LENGTH) {
+            dataUrl = canvas.toDataURL('image/jpeg', 0.45);
+          }
+          if (dataUrl.length > MAX_DEVELOPER_PHOTO_DATA_URL_LENGTH) {
+            setUploadingDevPhoto(false);
+            notify('error', 'Ukuran foto hasil kompresi terlalu besar. Gunakan foto lain.');
+            return;
+          }
+          setDevPhotoUrl(dataUrl);
+          setDevPhotoFailedUrl(null);
+          const approxKb = Math.max(1, Math.round((dataUrl.length * 0.75) / 1024));
+          notify(
+            'success',
+            `Foto pengembang dimuat (~${approxKb} KB). Klik Simpan untuk menerapkan.`,
+          );
+        } finally {
+          setUploadingDevPhoto(false);
+        }
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const devInitials = (devName.trim() || 'IK')
+    .replace(/,.*$/, '')
+    .split(' ')
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0])
+    .join('')
+    .toUpperCase();
+
   const submitSettings = async (e: FormEvent) => {
     e.preventDefault();
+    const cleanedPhoto = devPhotoUrl.trim();
+    if (cleanedPhoto) {
+      if (isImageDataUrl(cleanedPhoto)) {
+        if (!isSafeImageSrc(cleanedPhoto)) {
+          notify('warning', 'Foto unggahan tidak valid atau melebihi batas ukuran.');
+          return;
+        }
+      } else if (!isSafeUrl(cleanedPhoto) || cleanedPhoto.length > 500) {
+        notify('warning', 'URL foto harus diawali https:// atau http:// (maks. 500 karakter).');
+        return;
+      }
+    }
+
     await onSaveGlobalSettings({
       registrationMode: regMode,
       defaultFormativeWeight: Number(defF) || 40,
@@ -229,7 +331,7 @@ export function AdminView({
       developerPhone: devPhone.trim().slice(0, 40),
       developerWebsite: devWebsite.trim().slice(0, 300),
       developerBio: devBio.trim().slice(0, 600),
-      developerPhotoUrl: devPhotoUrl.trim().slice(0, 500),
+      developerPhotoUrl: cleanedPhoto,
       updatedAt: new Date().toISOString(),
     });
   };
@@ -1121,16 +1223,79 @@ export function AdminView({
                     className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
                   />
                 </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold mb-1">URL Foto Profil Pengembang (Opsional)</label>
-                  <input
-                    type="url"
-                    value={devPhotoUrl}
-                    maxLength={500}
-                    onChange={(e) => setDevPhotoUrl(e.target.value)}
-                    placeholder="https://... (kosongkan untuk menggunakan inisial nama)"
-                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-                  />
+                <div className="sm:col-span-2 space-y-3">
+                  <label className="block text-xs font-semibold">
+                    Foto Profil Pengembang (Opsional)
+                  </label>
+                  <div className="flex flex-wrap items-center gap-4 p-4 rounded-xl bg-gradient-to-br from-indigo-50/70 via-white to-sky-50/70 dark:from-indigo-950/30 dark:via-slate-800/60 dark:to-sky-950/20 border border-indigo-200/70 dark:border-slate-700/80">
+                    {devPhotoUrl.trim() &&
+                    isSafeImageSrc(devPhotoUrl.trim()) &&
+                    devPhotoFailedUrl !== devPhotoUrl.trim() ? (
+                      <img
+                        src={devPhotoUrl.trim()}
+                        alt="Pratinjau foto pengembang"
+                        referrerPolicy="no-referrer"
+                        onError={() => setDevPhotoFailedUrl(devPhotoUrl.trim())}
+                        className="w-16 h-16 rounded-2xl object-cover shrink-0 ring-2 ring-white dark:ring-slate-800 shadow-sm bg-indigo-100 dark:bg-indigo-900/40"
+                      />
+                    ) : (
+                      <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-indigo-600 via-violet-600 to-sky-500 text-white font-display font-extrabold text-lg flex items-center justify-center shrink-0 shadow-sm">
+                        {devInitials || <Code2 className="w-6 h-6" />}
+                      </div>
+                    )}
+                    <div className="flex-1 min-w-[200px] space-y-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 text-xs font-semibold cursor-pointer hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition-colors">
+                          <Upload className="w-3.5 h-3.5" />
+                          {uploadingDevPhoto ? 'Memproses...' : 'Unggah Foto'}
+                          <input
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp"
+                            disabled={uploadingDevPhoto}
+                            className="hidden"
+                            onChange={handleDevPhotoUpload}
+                          />
+                        </label>
+                        {devPhotoUrl.trim() && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDevPhotoUrl('');
+                              setDevPhotoFailedUrl(null);
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" /> Hapus Foto
+                          </button>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {isImageDataUrl(devPhotoUrl)
+                          ? `Foto lokal terunggah (~${Math.max(1, Math.round((devPhotoUrl.length * 0.75) / 1024))} KB). Klik Simpan untuk menerapkan ke halaman utama.`
+                          : 'Format JPG, PNG, atau WebP (maks. 5 MB), otomatis dikompres agar ringan.'}
+                      </p>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Atau gunakan URL foto eksternal (opsional)
+                    </label>
+                    <input
+                      type="url"
+                      value={isImageDataUrl(devPhotoUrl) ? '' : devPhotoUrl}
+                      maxLength={500}
+                      onChange={(e) => {
+                        setDevPhotoUrl(e.target.value);
+                        setDevPhotoFailedUrl(null);
+                      }}
+                      placeholder={
+                        isImageDataUrl(devPhotoUrl)
+                          ? 'Foto unggahan aktif — tempel URL baru untuk mengganti'
+                          : 'https://... (kosongkan untuk menggunakan inisial nama)'
+                      }
+                      className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                    />
+                  </div>
                 </div>
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-semibold mb-1">Deskripsi / Pesan Singkat</label>

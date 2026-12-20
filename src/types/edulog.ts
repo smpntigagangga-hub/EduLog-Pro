@@ -292,6 +292,8 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   updatedAt: new Date().toISOString(),
 };
 
+export const MAX_DEVELOPER_PHOTO_DATA_URL_LENGTH = 120000;
+
 export const isSafeUrl = (url?: string): boolean => {
   if (!url) return false;
   try {
@@ -300,6 +302,20 @@ export const isSafeUrl = (url?: string): boolean => {
   } catch {
     return false;
   }
+};
+
+export const isSafeImageSrc = (src?: string): boolean => {
+  if (!src) return false;
+  const trimmed = src.trim();
+  if (!trimmed) return false;
+  if (isSafeUrl(trimmed)) return true;
+  if (trimmed.length > MAX_DEVELOPER_PHOTO_DATA_URL_LENGTH) return false;
+  return /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed);
+};
+
+export const isImageDataUrl = (src?: string): boolean => {
+  if (!src) return false;
+  return /^data:image\/(jpeg|png|webp);base64,/.test(src.trim());
 };
 
 export const createSafeId = (prefix: string): string => {

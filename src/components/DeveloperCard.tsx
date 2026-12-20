@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Code2, ExternalLink, Mail, Pencil, Phone, School } from 'lucide-react';
-import { isSafeUrl, type GlobalSettings } from '../types/edulog';
+import { isSafeImageSrc, isSafeUrl, type GlobalSettings } from '../types/edulog';
 
 interface DeveloperCardProps {
   settings: GlobalSettings;
@@ -15,7 +15,7 @@ export function DeveloperCard({
   canEdit = false,
   onEdit,
 }: DeveloperCardProps) {
-  const [imgFailed, setImgFailed] = useState(false);
+  const [failedPhotoUrl, setFailedPhotoUrl] = useState<string | null>(null);
 
   const name = settings.developerName?.trim() || 'Indra Kusuma, M.Pd.';
   const role = settings.developerRole?.trim() || 'Guru & Pengembang Aplikasi';
@@ -27,7 +27,8 @@ export function DeveloperCard({
     settings.developerBio?.trim() ||
     'Berdedikasi menghadirkan perangkat administrasi pendidikan digital yang praktis, rapi, dan ramah digunakan oleh guru di seluruh Indonesia.';
   const photoUrl = settings.developerPhotoUrl?.trim() || '';
-  const hasValidPhoto = Boolean(photoUrl && isSafeUrl(photoUrl) && !imgFailed);
+  const imgFailed = failedPhotoUrl === photoUrl;
+  const hasValidPhoto = Boolean(photoUrl && isSafeImageSrc(photoUrl) && !imgFailed);
   const hasValidWebsite = Boolean(website && isSafeUrl(website));
 
   const initials = name
@@ -53,7 +54,7 @@ export function DeveloperCard({
               src={photoUrl}
               alt={`Foto pengembang ${name}`}
               referrerPolicy="no-referrer"
-              onError={() => setImgFailed(true)}
+              onError={() => setFailedPhotoUrl(photoUrl)}
               className={`${
                 compact ? 'w-14 h-14' : 'w-16 h-16 sm:w-20 sm:h-20'
               } rounded-2xl object-cover shrink-0 ring-2 ring-white dark:ring-slate-800 shadow-sm bg-indigo-100 dark:bg-indigo-900/40`}

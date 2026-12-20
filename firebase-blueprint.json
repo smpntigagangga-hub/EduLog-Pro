@@ -42,7 +42,7 @@
         "developerPhone": { "type": "string", "maxLength": 40 },
         "developerWebsite": { "type": "string", "maxLength": 300 },
         "developerBio": { "type": "string", "maxLength": 600 },
-        "developerPhotoUrl": { "type": "string", "maxLength": 500 },
+        "developerPhotoUrl": { "type": "string", "maxLength": 120000, "description": "Either an http(s) URL (max 500) or a compressed data:image/(jpeg|png|webp);base64 photo string (max 120000)." },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["registrationMode", "defaultFormativeWeight", "defaultSummativeWeight", "defaultKktp", "updatedAt"]

@@ -95,7 +95,13 @@ service cloud.firestore {
         && (!('developerPhone' in data) || (data.developerPhone is string && data.developerPhone.size() <= 40))
         && (!('developerWebsite' in data) || (data.developerWebsite is string && data.developerWebsite.size() <= 300))
         && (!('developerBio' in data) || (data.developerBio is string && data.developerBio.size() <= 600))
-        && (!('developerPhotoUrl' in data) || (data.developerPhotoUrl is string && data.developerPhotoUrl.size() <= 500))
+        && (!('developerPhotoUrl' in data) || (
+          data.developerPhotoUrl is string && (
+            data.developerPhotoUrl == '' ||
+            (data.developerPhotoUrl.size() <= 500 && data.developerPhotoUrl.matches('^https?://.*')) ||
+            (data.developerPhotoUrl.size() <= 120000 && data.developerPhotoUrl.split(',')[0] in ['data:image/jpeg;base64', 'data:image/png;base64', 'data:image/webp;base64'])
+          )
+        ))
         && isValidIsoDate(data.updatedAt);
     }
 
