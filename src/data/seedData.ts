@@ -4,7 +4,10 @@ import {
   DEFAULT_LETTERHEAD,
   type AppDataSnapshot,
   type AttendanceSheet,
+  type BkCase,
   type LearningObjective,
+  type MasterClass,
+  type MasterStudent,
   type SchoolClass,
   type Student,
   type StudentGrade,
@@ -21,6 +24,8 @@ import avatarBudiImg from '../assets/images/avatar_guru_budi_1797636427069.jpg';
 export const SEED_ADMIN_UID = 'admin_indra_kusuma';
 export const SEED_GURU_1_UID = 'guru_siti_rahma';
 export const SEED_GURU_2_UID = 'guru_budi_santoso';
+export const SEED_BK_1_UID = 'bk_dewi_anggraini';
+export const SEED_BK_2_UID = 'bk_rizal_pratama';
 
 export const HERO_CLASSROOM_IMG = heroClassroomImg;
 export const AVATAR_ADMIN_IMG = avatarAdminImg;
@@ -28,6 +33,216 @@ export const AVATAR_SITI_IMG = avatarSitiImg;
 export const AVATAR_BUDI_IMG = avatarBudiImg;
 
 const NOW = '2026-12-18T08:00:00.000Z';
+
+export const MASTER_CLASS_7A_ID = 'mcls_vii_a';
+export const MASTER_CLASS_8A_ID = 'mcls_viii_a';
+export const MASTER_CLASS_9A_ID = 'mcls_ix_a';
+
+export function createDefaultMasterData(): {
+  masterClasses: MasterClass[];
+  masterStudents: MasterStudent[];
+  bkCases: BkCase[];
+} {
+  const masterClasses: MasterClass[] = [
+    {
+      id: MASTER_CLASS_7A_ID,
+      name: 'VII-A',
+      academicYear: '2026/2027',
+      semester: 'Ganjil',
+      educationLevel: 'SMP',
+      homeroomTeacher: 'Dra. Ratna Sari',
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+    {
+      id: MASTER_CLASS_8A_ID,
+      name: 'VIII-A',
+      academicYear: '2026/2027',
+      semester: 'Ganjil',
+      educationLevel: 'SMP',
+      homeroomTeacher: 'Indra Kusuma, M.Pd.',
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+    {
+      id: MASTER_CLASS_9A_ID,
+      name: 'IX-A',
+      academicYear: '2026/2027',
+      semester: 'Ganjil',
+      educationLevel: 'SMP',
+      homeroomTeacher: 'Ahmad Fauzi, S.Pd.',
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+  ];
+
+  const students8A: Array<{ nis: string; name: string; gender: 'L' | 'P' }> = [
+    { nis: '262708001', name: 'Alya Putri Maharani', gender: 'P' },
+    { nis: '262708002', name: 'Bagas Pratama Wijaya', gender: 'L' },
+    { nis: '262708003', name: 'Citra Dewi Lestari', gender: 'P' },
+    { nis: '262708004', name: 'Dimas Arya Saputra', gender: 'L' },
+    { nis: '262708005', name: 'Eka Nabila Sari', gender: 'P' },
+    { nis: '262708006', name: 'Fajar Ramadhan Putra', gender: 'L' },
+    { nis: '262708007', name: 'Gita Cahya Ramadhani', gender: 'P' },
+    { nis: '262708008', name: 'Hafiz Maulana Akbar', gender: 'L' },
+    { nis: '262708009', name: 'Intan Permata Kusuma', gender: 'P' },
+    { nis: '262708010', name: 'Joko Susilo Wibowo', gender: 'L' },
+  ];
+
+  const students7A: Array<{ nis: string; name: string; gender: 'L' | 'P' }> = [
+    { nis: '262707001', name: 'Adinda Kirana Putri', gender: 'P' },
+    { nis: '262707002', name: 'Bima Sakti Nugroho', gender: 'L' },
+    { nis: '262707003', name: 'Cahya Ramadhani', gender: 'P' },
+    { nis: '262707004', name: 'Daffa Rizky Pratama', gender: 'L' },
+    { nis: '262707005', name: 'Elsa Novita Sari', gender: 'P' },
+    { nis: '262707006', name: 'Farhan Hidayatullah', gender: 'L' },
+    { nis: '262707007', name: 'Hana Safira Azzahra', gender: 'P' },
+    { nis: '262707008', name: 'Irfan Hakim Wijaya', gender: 'L' },
+  ];
+
+  const students9A: Array<{ nis: string; name: string; gender: 'L' | 'P' }> = [
+    { nis: '262709001', name: 'Aulia Rahmawati', gender: 'P' },
+    { nis: '262709002', name: 'Bayu Kurniawan', gender: 'L' },
+    { nis: '262709003', name: 'Dina Marlina', gender: 'P' },
+    { nis: '262709004', name: 'Galih Prasetyo', gender: 'L' },
+    { nis: '262709005', name: 'Kezia Natalia', gender: 'P' },
+    { nis: '262709006', name: 'Luthfi Ramadhan', gender: 'L' },
+    { nis: '262709007', name: 'Nabila Syakira', gender: 'P' },
+    { nis: '262709008', name: 'Raka Mahendra', gender: 'L' },
+  ];
+
+  const masterStudents: MasterStudent[] = [
+    ...students7A.map((s, idx) => ({
+      id: `${MASTER_CLASS_7A_ID}_mstu_${idx + 1}`,
+      masterClassId: MASTER_CLASS_7A_ID,
+      nis: s.nis,
+      name: s.name,
+      gender: s.gender,
+      active: true,
+      createdAt: NOW,
+      updatedAt: NOW,
+    })),
+    ...students8A.map((s, idx) => ({
+      id: `${MASTER_CLASS_8A_ID}_mstu_${idx + 1}`,
+      masterClassId: MASTER_CLASS_8A_ID,
+      nis: s.nis,
+      name: s.name,
+      gender: s.gender,
+      active: true,
+      createdAt: NOW,
+      updatedAt: NOW,
+    })),
+    ...students9A.map((s, idx) => ({
+      id: `${MASTER_CLASS_9A_ID}_mstu_${idx + 1}`,
+      masterClassId: MASTER_CLASS_9A_ID,
+      nis: s.nis,
+      name: s.name,
+      gender: s.gender,
+      active: true,
+      createdAt: NOW,
+      updatedAt: NOW,
+    })),
+  ];
+
+  const bkCases: BkCase[] = [
+    {
+      id: 'bkcase_seed_1',
+      studentId: `${MASTER_CLASS_8A_ID}_mstu_4`,
+      studentName: 'Dimas Arya Saputra',
+      studentNis: '262708004',
+      classId: MASTER_CLASS_8A_ID,
+      className: 'VIII-A',
+      counselorUid: SEED_BK_1_UID,
+      counselorName: 'Dewi Anggraini, S.Pd.',
+      date: '2026-12-17',
+      category: 'Kehadiran',
+      notes: 'Tidak hadir tanpa keterangan (Alpa) sebanyak 2 kali pada pekan ke-3 Desember 2026.',
+      followUpAction: 'Menghubungi orang tua melalui telepon dan menjadwalkan konseling individu hari Senin.',
+      status: 'Dalam Pembinaan',
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+    {
+      id: 'bkcase_seed_2',
+      studentId: `${MASTER_CLASS_8A_ID}_mstu_8`,
+      studentName: 'Hafiz Maulana Akbar',
+      studentNis: '262708008',
+      classId: MASTER_CLASS_8A_ID,
+      className: 'VIII-A',
+      counselorUid: SEED_BK_1_UID,
+      counselorName: 'Dewi Anggraini, S.Pd.',
+      date: '2026-12-18',
+      category: 'Akademik',
+      notes: 'Sering izin/sakit dan nilai beberapa mata pelajaran perlu pendampingan belajar.',
+      followUpAction: 'Koordinasi dengan wali kelas dan orang tua untuk jadwal belajar tambahan di rumah.',
+      status: 'Baru',
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+    {
+      id: 'bkcase_seed_3',
+      studentId: `${MASTER_CLASS_8A_ID}_mstu_6`,
+      studentName: 'Fajar Ramadhan Putra',
+      studentNis: '262708006',
+      classId: MASTER_CLASS_8A_ID,
+      className: 'VIII-A',
+      counselorUid: SEED_BK_1_UID,
+      counselorName: 'Dewi Anggraini, S.Pd.',
+      date: '2026-12-14',
+      category: 'Kehadiran',
+      notes: 'Izin sakit flu ringan pada Senin, telah menyerahkan surat keterangan orang tua.',
+      followUpAction: 'Sudah terverifikasi dan siswa kembali mengikuti pembelajaran normal.',
+      status: 'Selesai',
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+  ];
+
+  return { masterClasses, masterStudents, bkCases };
+}
+
+export function createSeedBkUsers(): UserProfile[] {
+  return [
+    {
+      uid: SEED_BK_1_UID,
+      email: 'dewi.bk@guru.smp.belajar.id',
+      fullName: 'Dewi Anggraini, S.Pd.',
+      nip: '19930614 201803 2 005',
+      schoolName: 'SMP Negeri 1 Nusantara',
+      educationLevel: 'SMP',
+      subject: 'Bimbingan & Konseling',
+      role: 'bk',
+      status: 'active',
+      avatarUrl: AVATAR_SITI_IMG,
+      letterhead: {
+        ...DEFAULT_LETTERHEAD,
+        teacherName: 'Dewi Anggraini, S.Pd.',
+        teacherNip: '19930614 201803 2 005',
+      },
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+    {
+      uid: SEED_BK_2_UID,
+      email: 'rizal.bk@guru.smp.belajar.id',
+      fullName: 'Rizal Pratama, S.Psi.',
+      nip: '19950221 202101 1 009',
+      schoolName: 'SMP Negeri 1 Nusantara',
+      educationLevel: 'SMP',
+      subject: 'Bimbingan & Konseling',
+      role: 'bk',
+      status: 'pending',
+      avatarUrl: AVATAR_BUDI_IMG,
+      letterhead: {
+        ...DEFAULT_LETTERHEAD,
+        teacherName: 'Rizal Pratama, S.Psi.',
+        teacherNip: '19950221 202101 1 009',
+      },
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+  ];
+}
 
 export function buildSeedTeacherData(ownerId: string, teacherName: string, teacherNip?: string) {
   const classId1 = `${ownerId}_cls_8a`;
@@ -37,6 +252,7 @@ export function buildSeedTeacherData(ownerId: string, teacherName: string, teach
     {
       id: classId1,
       ownerId,
+      masterClassId: MASTER_CLASS_8A_ID,
       name: 'VIII-A',
       academicYear: '2026/2027',
       semester: 'Ganjil',
@@ -93,6 +309,7 @@ export function buildSeedTeacherData(ownerId: string, teacherName: string, teach
     id: `${classId1}_stu_${idx + 1}`,
     ownerId,
     classId: classId1,
+    masterStudentId: `${MASTER_CLASS_8A_ID}_mstu_${idx + 1}`,
     nis: s.nis,
     name: s.name,
     gender: s.gender,
@@ -360,16 +577,21 @@ export function createInitialSeedSnapshot(): AppDataSnapshot {
 
   const adminData = buildSeedTeacherData(SEED_ADMIN_UID, adminUser.fullName, adminUser.nip);
   const sitiData = buildSeedTeacherData(SEED_GURU_1_UID, guru1.fullName, guru1.nip);
+  const bkUsers = createSeedBkUsers();
+  const masterData = createDefaultMasterData();
 
   return {
-    users: [adminUser, guru1, guru2],
+    users: [adminUser, guru1, guru2, ...bkUsers],
     settings: { ...DEFAULT_GLOBAL_SETTINGS },
+    masterClasses: masterData.masterClasses,
+    masterStudents: masterData.masterStudents,
     classes: [...adminData.classes, ...sitiData.classes],
     students: [...adminData.students, ...sitiData.students],
     learningObjectives: [...adminData.learningObjectives, ...sitiData.learningObjectives],
     attendance: [...adminData.attendance, ...sitiData.attendance],
     grades: [...adminData.grades, ...sitiData.grades],
     journals: [...adminData.journals, ...sitiData.journals],
+    bkCases: masterData.bkCases,
     auditLogs: [
       {
         id: 'log_seed_1',

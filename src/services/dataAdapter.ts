@@ -11,7 +11,12 @@ import {
   where,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { buildSeedTeacherData, createInitialSeedSnapshot } from '../data/seedData';
+import {
+  buildSeedTeacherData,
+  createDefaultMasterData,
+  createInitialSeedSnapshot,
+  createSeedBkUsers,
+} from '../data/seedData';
 import {
   ADMIN_EMAIL,
   createSafeId,
@@ -19,8 +24,11 @@ import {
   DEFAULT_LETTERHEAD,
   type AppDataSnapshot,
   type AttendanceSheet,
+  type BkCase,
   type GlobalSettings,
   type LearningObjective,
+  type MasterClass,
+  type MasterStudent,
   type SchoolClass,
   type Student,
   type StudentGrade,
@@ -38,6 +46,30 @@ export function loadLocalSnapshot(): AppDataSnapshot {
     if (raw) {
       const parsed = JSON.parse(raw) as AppDataSnapshot;
       if (parsed && Array.isArray(parsed.users) && parsed.classes) {
+        let needsSave = false;
+        const defaults = createDefaultMasterData();
+        if (!Array.isArray(parsed.masterClasses)) {
+          parsed.masterClasses = defaults.masterClasses;
+          needsSave = true;
+        }
+        if (!Array.isArray(parsed.masterStudents)) {
+          parsed.masterStudents = defaults.masterStudents;
+          needsSave = true;
+        }
+        if (!Array.isArray(parsed.bkCases)) {
+          parsed.bkCases = defaults.bkCases;
+          needsSave = true;
+        }
+        if (!parsed.users.some((u) => u.role === 'bk')) {
+          const bkUsers = createSeedBkUsers().filter(
+            (bu) => !parsed.users.some((existing) => existing.uid === bu.uid),
+          );
+          if (bkUsers.length > 0) {
+            parsed.users = [...parsed.users, ...bkUsers];
+            needsSave = true;
+          }
+        }
+        if (needsSave) saveLocalSnapshot(parsed);
         return parsed;
       }
     }
@@ -150,14 +182,29 @@ export async function saveCloudGlobalSettings(settings: GlobalSettings): Promise
 
 export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppDataSnapshot> {
   const isAdmin = user.role === 'admin' || user.email === ADMIN_EMAIL;
+  const isBk = user.role === 'bk' && user.status === 'active';
   const uid = user.uid;
 
-  const loadScoped = async <T,>(colName: string, cap = 200): Promise<T[]> => {
+  const loadScoped = async <T,>(
+    colName: string,
+    cap = 200,
+    allowSchoolWideForBk = false,
+  ): Promise<T[]> => {
     try {
-      const q = isAdmin
-        ? query(collection(db, colName), limit(cap))
-        : query(collection(db, colName), where('ownerId', '==', uid), limit(cap));
+      const q =
+        isAdmin || (isBk && allowSchoolWideForBk)
+          ? query(collection(db, colName), limit(cap))
+          : query(collection(db, colName), where('ownerId', '==', uid), limit(cap));
       const snap = await getDocs(q);
+      return snap.docs.map((d) => d.data() as T);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, colName);
+    }
+  };
+
+  const loadCollectionAll = async <T,>(colName: string, cap = 300): Promise<T[]> => {
+    try {
+      const snap = await getDocs(query(collection(db, colName), limit(cap)));
       return snap.docs.map((d) => d.data() as T);
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, colName);
@@ -186,26 +233,42 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
     }
   }
 
-  const [settings, classes, students, learningObjectives, attendance, grades, journals] =
-    await Promise.all([
-      fetchCloudGlobalSettings(),
-      loadScoped<SchoolClass>('classes', 50),
-      loadScoped<Student>('students', 250),
-      loadScoped<LearningObjective>('learningObjectives', 150),
-      loadScoped<AttendanceSheet>('attendance', 200),
-      loadScoped<StudentGrade>('grades', 250),
-      loadScoped<TeachingJournal>('journals', 150),
-    ]);
-
-  return {
-    users,
+  const [
     settings,
+    masterClasses,
+    masterStudents,
     classes,
     students,
     learningObjectives,
     attendance,
     grades,
     journals,
+    bkCases,
+  ] = await Promise.all([
+    fetchCloudGlobalSettings(),
+    loadCollectionAll<MasterClass>('masterClasses', 100),
+    loadCollectionAll<MasterStudent>('masterStudents', 500),
+    loadScoped<SchoolClass>('classes', 100, true),
+    loadScoped<Student>('students', 500, true),
+    isBk ? Promise.resolve<LearningObjective[]>([]) : loadScoped<LearningObjective>('learningObjectives', 150),
+    loadScoped<AttendanceSheet>('attendance', 500, true),
+    isBk ? Promise.resolve<StudentGrade[]>([]) : loadScoped<StudentGrade>('grades', 250),
+    isBk ? Promise.resolve<TeachingJournal[]>([]) : loadScoped<TeachingJournal>('journals', 150),
+    isAdmin || isBk ? loadCollectionAll<BkCase>('bkCases', 200) : Promise.resolve<BkCase[]>([]),
+  ]);
+
+  return {
+    users,
+    settings,
+    masterClasses,
+    masterStudents,
+    classes,
+    students,
+    learningObjectives,
+    attendance,
+    grades,
+    journals,
+    bkCases,
     auditLogs,
   };
 }
@@ -224,6 +287,19 @@ export async function seedCloudWorkspaceForTeacher(user: UserProfile): Promise<v
     ...seeded.grades.map((g) => setDoc(doc(db, 'grades', g.id), g)),
     ...seeded.journals.map((j) => setDoc(doc(db, 'journals', j.id), j)),
   ]);
+}
+
+export async function seedCloudMasterData(): Promise<{
+  masterClasses: MasterClass[];
+  masterStudents: MasterStudent[];
+}> {
+  const { masterClasses, masterStudents } = createDefaultMasterData();
+  // Create masterClasses first so masterStudents rule exists() check passes
+  for (const mc of masterClasses) {
+    await setDoc(doc(db, 'masterClasses', mc.id), mc);
+  }
+  await Promise.all(masterStudents.map((ms) => setDoc(doc(db, 'masterStudents', ms.id), ms)));
+  return { masterClasses, masterStudents };
 }
 
 export async function cloudPutDoc<T extends { id: string }>(
@@ -278,6 +354,16 @@ export function buildDefaultUserProfile(
   registrationMode: 'auto' | 'approval',
 ): UserProfile {
   const isAdminEmail = email.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+  const requestedRole = overrides.role === 'bk' ? 'bk' : 'guru';
+  const role = isAdminEmail ? 'admin' : requestedRole;
+  // Guru BK accounts always start as pending so Admin strictly controls who can log in as BK
+  const status = isAdminEmail
+    ? 'active'
+    : role === 'bk'
+      ? 'pending'
+      : registrationMode === 'auto'
+        ? 'active'
+        : 'pending';
   const now = new Date().toISOString();
   return {
     uid,
@@ -286,9 +372,10 @@ export function buildDefaultUserProfile(
     nip: overrides.nip?.trim() || '',
     schoolName: overrides.schoolName.trim(),
     educationLevel: overrides.educationLevel || 'SMP',
-    subject: overrides.subject?.trim() || 'Matematika',
-    role: isAdminEmail ? 'admin' : 'guru',
-    status: isAdminEmail || registrationMode === 'auto' ? 'active' : 'pending',
+    subject:
+      overrides.subject?.trim() || (role === 'bk' ? 'Bimbingan & Konseling' : 'Matematika'),
+    role,
+    status,
     avatarUrl: overrides.avatarUrl || '',
     letterhead: overrides.letterhead || {
       ...DEFAULT_LETTERHEAD,

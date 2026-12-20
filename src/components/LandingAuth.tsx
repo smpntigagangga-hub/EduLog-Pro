@@ -19,6 +19,7 @@ import {
   AVATAR_SITI_IMG,
   HERO_CLASSROOM_IMG,
   SEED_ADMIN_UID,
+  SEED_BK_1_UID,
   SEED_GURU_1_UID,
   SEED_GURU_2_UID,
 } from '../data/seedData';
@@ -38,6 +39,7 @@ interface LandingAuthProps {
     schoolName: string;
     educationLevel: EducationLevel;
     subject: string;
+    role: 'guru' | 'bk';
   }) => Promise<void>;
   onCancelOnboarding: () => void;
   onEnterDemo: (uid: string) => void;
@@ -48,6 +50,7 @@ interface LandingAuthProps {
     schoolName: string;
     educationLevel: EducationLevel;
     subject: string;
+    role: 'guru' | 'bk';
   }) => void;
   pendingUser?: UserProfile | null;
   onSignOut: () => void;
@@ -77,6 +80,7 @@ export function LandingAuth({
   const [schoolName, setSchoolName] = useState('SMP Negeri 1 Nusantara');
   const [educationLevel, setEducationLevel] = useState<EducationLevel>('SMP');
   const [subject, setSubject] = useState('Matematika');
+  const [selectedRole, setSelectedRole] = useState<'guru' | 'bk'>('guru');
   const [formError, setFormError] = useState('');
 
   const handleOnboardingSubmit = async (e: FormEvent) => {
@@ -91,7 +95,9 @@ export function LandingAuth({
       nip: nip.trim(),
       schoolName: schoolName.trim(),
       educationLevel,
-      subject: subject.trim() || 'Umum',
+      subject:
+        selectedRole === 'bk' ? 'Bimbingan & Konseling' : subject.trim() || 'Umum',
+      role: selectedRole,
     });
   };
 
@@ -112,7 +118,9 @@ export function LandingAuth({
       email: email.trim().toLowerCase(),
       schoolName: schoolName.trim(),
       educationLevel,
-      subject: subject.trim() || 'Umum',
+      subject:
+        selectedRole === 'bk' ? 'Bimbingan & Konseling' : subject.trim() || 'Umum',
+      role: selectedRole,
     });
   };
 
@@ -121,7 +129,7 @@ export function LandingAuth({
       uid: SEED_ADMIN_UID,
       label: 'Admin Sekolah',
       name: 'Indra Kusuma, M.Pd.',
-      meta: 'Admin · Akses Penuh',
+      meta: 'Admin · Kelola Guru, BK & Master',
       avatar: AVATAR_ADMIN_IMG,
       accent: 'border-indigo-200 dark:border-indigo-800/80 hover:border-indigo-500',
     },
@@ -132,6 +140,14 @@ export function LandingAuth({
       meta: 'Matematika · Kelas VIII-A',
       avatar: AVATAR_SITI_IMG,
       accent: 'border-emerald-200 dark:border-emerald-800/80 hover:border-emerald-500',
+    },
+    {
+      uid: SEED_BK_1_UID,
+      label: 'Guru BK Aktif',
+      name: 'Dewi Anggraini, S.Pd.',
+      meta: 'BK · Rekap Absensi Sekolah',
+      avatar: AVATAR_SITI_IMG,
+      accent: 'border-sky-200 dark:border-sky-800/80 hover:border-sky-500',
     },
     {
       uid: SEED_GURU_2_UID,
@@ -305,16 +321,31 @@ export function LandingAuth({
               </div>
               <div className="sm:col-span-2">
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Mata Pelajaran Utama
+                  Peran Akun
                 </label>
-                <input
-                  value={subject}
-                  onChange={(e) => setSubject(e.target.value)}
-                  placeholder="Contoh: Bahasa Indonesia"
+                <select
+                  value={selectedRole}
+                  onChange={(e) => setSelectedRole(e.target.value as 'guru' | 'bk')}
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  required
-                />
+                >
+                  <option value="guru">Guru Mata Pelajaran</option>
+                  <option value="bk">Guru Bimbingan & Konseling (BK) — Wajib Approval Admin</option>
+                </select>
               </div>
+              {selectedRole !== 'bk' && (
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Mata Pelajaran Utama
+                  </label>
+                  <input
+                    value={subject}
+                    onChange={(e) => setSubject(e.target.value)}
+                    placeholder="Contoh: Bahasa Indonesia"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    required
+                  />
+                </div>
+              )}
             </div>
             <button
               type="submit"
@@ -485,6 +516,14 @@ export function LandingAuth({
                       <option value="SMA">SMA</option>
                       <option value="SMK">SMK</option>
                     </select>
+                    <select
+                      value={selectedRole}
+                      onChange={(e) => setSelectedRole(e.target.value as 'guru' | 'bk')}
+                      className="sm:col-span-2 px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    >
+                      <option value="guru">Daftar sebagai Guru Mata Pelajaran</option>
+                      <option value="bk">Daftar sebagai Guru BK (Wajib Approval Admin)</option>
+                    </select>
                     <input
                       value={schoolName}
                       onChange={(e) => setSchoolName(e.target.value)}
@@ -492,13 +531,21 @@ export function LandingAuth({
                       className="px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                       required
                     />
-                    <input
-                      value={subject}
-                      onChange={(e) => setSubject(e.target.value)}
-                      placeholder="Mata Pelajaran"
-                      className="px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                      required
-                    />
+                    {selectedRole === 'bk' ? (
+                      <input
+                        value="Bimbingan & Konseling"
+                        readOnly
+                        className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/60 text-sm text-slate-500"
+                      />
+                    ) : (
+                      <input
+                        value={subject}
+                        onChange={(e) => setSubject(e.target.value)}
+                        placeholder="Mata Pelajaran"
+                        className="px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        required
+                      />
+                    )}
                   </div>
                   <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
                     <button
@@ -619,7 +666,7 @@ export function LandingAuth({
               {demoUsers.length} akun demo tersedia
             </span>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {demoCards.map((card) => (
               <button
                 key={card.uid}

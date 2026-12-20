@@ -1,40 +1,74 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Users,
   UserCheck,
   Clock3,
-  Layers,
+  HeartHandshake,
   Check,
   Ban,
   Save,
   ShieldCheck,
+  Plus,
+  Pencil,
+  Trash2,
+  Upload,
+  Download,
+  Search,
+  Database,
+  X,
 } from 'lucide-react';
+import { downloadCsvFile } from '../utils/calculations';
 import {
+  createSafeId,
   formatDateIndo,
+  type AccountStatus,
   type AppDataSnapshot,
+  type EducationLevel,
+  type Gender,
   type GlobalSettings,
+  type MasterClass,
+  type MasterStudent,
   type RegistrationMode,
+  type Semester,
   type UserProfile,
   type UserRole,
-  type AccountStatus,
 } from '../types/edulog';
 
 interface AdminViewProps {
   snapshot: AppDataSnapshot;
   currentUser: UserProfile;
+  mode: 'cloud' | 'demo';
   onUpdateTeacherStatus: (uid: string, status: AccountStatus) => Promise<void>;
   onUpdateTeacherRole: (uid: string, role: UserRole) => Promise<void>;
   onSaveGlobalSettings: (settings: GlobalSettings) => Promise<void>;
+  onSaveMasterClass: (mc: MasterClass) => Promise<void>;
+  onDeleteMasterClass: (id: string) => Promise<void>;
+  onSaveMasterStudent: (ms: MasterStudent) => Promise<void>;
+  onBulkImportMasterStudents: (list: MasterStudent[]) => Promise<void>;
+  onDeleteMasterStudent: (id: string) => Promise<void>;
+  onSeedMasterData?: () => Promise<void>;
+  notify: (type: 'success' | 'error' | 'info' | 'warning', msg: string) => void;
 }
 
 export function AdminView({
   snapshot,
   currentUser,
+  mode,
   onUpdateTeacherStatus,
   onUpdateTeacherRole,
   onSaveGlobalSettings,
+  onSaveMasterClass,
+  onDeleteMasterClass,
+  onSaveMasterStudent,
+  onBulkImportMasterStudents,
+  onDeleteMasterStudent,
+  onSeedMasterData,
+  notify,
 }: AdminViewProps) {
-  const [section, setSection] = useState<'teachers' | 'settings' | 'logs'>('teachers');
+  const [section, setSection] = useState<'teachers' | 'master' | 'settings' | 'logs'>('teachers');
+  const [roleFilter, setRoleFilter] = useState<'ALL' | UserRole>('ALL');
+
+  // Global Settings state
   const [regMode, setRegMode] = useState<RegistrationMode>(snapshot.settings.registrationMode);
   const [defF, setDefF] = useState(snapshot.settings.defaultFormativeWeight);
   const [defS, setDefS] = useState(snapshot.settings.defaultSummativeWeight);
@@ -44,8 +78,60 @@ export function AdminView({
   const [defSchool, setDefSchool] = useState(snapshot.settings.defaultSchoolName);
   const [defAddr, setDefAddr] = useState(snapshot.settings.defaultAddress);
 
+  // Master Data state
+  const masterClasses = snapshot.masterClasses || [];
+  const masterStudents = snapshot.masterStudents || [];
+  const [selectedMasterClassId, setSelectedMasterClassId] = useState<string>(
+    masterClasses[0]?.id || '',
+  );
+  const [masterSearch, setMasterSearch] = useState('');
+  const [masterGender, setMasterGender] = useState<'ALL' | Gender>('ALL');
+  const [mcModalOpen, setMcModalOpen] = useState(false);
+  const [editingMc, setEditingMc] = useState<MasterClass | null>(null);
+  const [msModalOpen, setMsModalOpen] = useState(false);
+  const [editingMs, setEditingMs] = useState<MasterStudent | null>(null);
+  const [seedingMaster, setSeedingMaster] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Master Class form
+  const [mcName, setMcName] = useState('');
+  const [mcYear, setMcYear] = useState('2026/2027');
+  const [mcSemester, setMcSemester] = useState<Semester>('Ganjil');
+  const [mcLevel, setMcLevel] = useState<EducationLevel>(currentUser.educationLevel || 'SMP');
+  const [mcHomeroom, setMcHomeroom] = useState('');
+
+  // Master Student form
+  const [msNis, setMsNis] = useState('');
+  const [msName, setMsName] = useState('');
+  const [msGender, setMsGender] = useState<Gender>('L');
+  const [msActive, setMsActive] = useState(true);
+
   const activeCount = snapshot.users.filter((u) => u.status === 'active').length;
   const pendingCount = snapshot.users.filter((u) => u.status === 'pending').length;
+  const bkUsers = snapshot.users.filter((u) => u.role === 'bk');
+  const bkActiveCount = bkUsers.filter((u) => u.status === 'active').length;
+  const bkPendingCount = bkUsers.filter((u) => u.status === 'pending').length;
+
+  const filteredUsers = useMemo(
+    () =>
+      snapshot.users.filter((u) => roleFilter === 'ALL' || u.role === roleFilter),
+    [snapshot.users, roleFilter],
+  );
+
+  const resolvedMasterClassId =
+    masterClasses.some((mc) => mc.id === selectedMasterClassId)
+      ? selectedMasterClassId
+      : masterClasses[0]?.id || '';
+  const activeMasterClass = masterClasses.find((mc) => mc.id === resolvedMasterClassId) || null;
+
+  const filteredMasterStudents = useMemo(() => {
+    const q = masterSearch.trim().toLowerCase();
+    return masterStudents
+      .filter((s) => s.masterClassId === resolvedMasterClassId)
+      .filter((s) => masterGender === 'ALL' || s.gender === masterGender)
+      .filter((s) => !q || s.name.toLowerCase().includes(q) || s.nis.toLowerCase().includes(q))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [masterStudents, resolvedMasterClassId, masterSearch, masterGender]);
 
   const submitSettings = async (e: FormEvent) => {
     e.preventDefault();
@@ -62,21 +148,184 @@ export function AdminView({
     });
   };
 
+  const openAddMc = () => {
+    setEditingMc(null);
+    setMcName('');
+    setMcYear('2026/2027');
+    setMcSemester('Ganjil');
+    setMcLevel(currentUser.educationLevel || 'SMP');
+    setMcHomeroom('');
+    setMcModalOpen(true);
+  };
+
+  const openEditMc = (mc: MasterClass) => {
+    setEditingMc(mc);
+    setMcName(mc.name);
+    setMcYear(mc.academicYear);
+    setMcSemester(mc.semester);
+    setMcLevel(mc.educationLevel);
+    setMcHomeroom(mc.homeroomTeacher || '');
+    setMcModalOpen(true);
+  };
+
+  const submitMc = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!mcName.trim()) {
+      notify('warning', 'Nama kelas master wajib diisi.');
+      return;
+    }
+    const now = new Date().toISOString();
+    const payload: MasterClass = editingMc
+      ? {
+          ...editingMc,
+          name: mcName.trim(),
+          academicYear: mcYear.trim() || '2026/2027',
+          semester: mcSemester,
+          educationLevel: mcLevel,
+          homeroomTeacher: mcHomeroom.trim(),
+          updatedAt: now,
+        }
+      : {
+          id: createSafeId('mcls'),
+          name: mcName.trim(),
+          academicYear: mcYear.trim() || '2026/2027',
+          semester: mcSemester,
+          educationLevel: mcLevel,
+          homeroomTeacher: mcHomeroom.trim(),
+          createdAt: now,
+          updatedAt: now,
+        };
+    await onSaveMasterClass(payload);
+    setSelectedMasterClassId(payload.id);
+    setMcModalOpen(false);
+  };
+
+  const openAddMs = () => {
+    if (!activeMasterClass) {
+      notify('warning', 'Buat atau pilih kelas master terlebih dahulu.');
+      return;
+    }
+    setEditingMs(null);
+    setMsNis('');
+    setMsName('');
+    setMsGender('L');
+    setMsActive(true);
+    setMsModalOpen(true);
+  };
+
+  const openEditMs = (ms: MasterStudent) => {
+    setEditingMs(ms);
+    setMsNis(ms.nis);
+    setMsName(ms.name);
+    setMsGender(ms.gender);
+    setMsActive(ms.active);
+    setMsModalOpen(true);
+  };
+
+  const submitMs = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!activeMasterClass || !msNis.trim() || !msName.trim()) {
+      notify('warning', 'NIS/NISN dan nama siswa wajib diisi.');
+      return;
+    }
+    const now = new Date().toISOString();
+    const payload: MasterStudent = editingMs
+      ? {
+          ...editingMs,
+          nis: msNis.trim(),
+          name: msName.trim(),
+          gender: msGender,
+          active: msActive,
+          updatedAt: now,
+        }
+      : {
+          id: createSafeId('mstu'),
+          masterClassId: activeMasterClass.id,
+          nis: msNis.trim(),
+          name: msName.trim(),
+          gender: msGender,
+          active: msActive,
+          createdAt: now,
+          updatedAt: now,
+        };
+    await onSaveMasterStudent(payload);
+    setMsModalOpen(false);
+  };
+
+  const handleExportMasterCsv = () => {
+    if (!activeMasterClass) return;
+    downloadCsvFile(
+      `master_siswa_${activeMasterClass.name.replace(/\s+/g, '_')}.csv`,
+      ['NIS', 'Nama Lengkap', 'L/P', 'Status'],
+      filteredMasterStudents.map((s) => [s.nis, s.name, s.gender, s.active ? 'Aktif' : 'Nonaktif']),
+    );
+    notify('success', `Data master kelas ${activeMasterClass.name} diekspor ke CSV.`);
+  };
+
+  const handleImportMasterCsv = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !activeMasterClass) return;
+    const text = await file.text();
+    const lines = text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length === 0) return;
+
+    const now = new Date().toISOString();
+    const imported: MasterStudent[] = [];
+    lines.forEach((line, idx) => {
+      const cols = line.split(/[,;]/).map((c) => c.replace(/^"|"$/g, '').trim());
+      if (idx === 0 && cols[0]?.toLowerCase().includes('nis')) return;
+      const nis = cols[0];
+      const name = cols[1];
+      const genderRaw = (cols[2] || 'L').toUpperCase();
+      if (!nis || !name) return;
+      imported.push({
+        id: createSafeId(`mstu_${idx}`),
+        masterClassId: activeMasterClass.id,
+        nis: nis.slice(0, 40),
+        name: name.slice(0, 120),
+        gender: genderRaw === 'P' ? 'P' : 'L',
+        active: true,
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+
+    if (imported.length === 0) {
+      notify('error', 'Format CSV tidak valid. Gunakan kolom: NIS,Nama Lengkap,L/P');
+    } else {
+      await onBulkImportMasterStudents(imported);
+    }
+    e.target.value = '';
+  };
+
+  const handleSeedMaster = async () => {
+    if (!onSeedMasterData) return;
+    setSeedingMaster(true);
+    try {
+      await onSeedMasterData();
+    } finally {
+      setSeedingMaster(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Admin KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {[
-          { label: 'Total Guru', val: snapshot.users.length, icon: Users, color: 'text-indigo-600' },
-          { label: 'Akun Aktif', val: activeCount, icon: UserCheck, color: 'text-emerald-600' },
-          { label: 'Menunggu Approval', val: pendingCount, icon: Clock3, color: 'text-amber-600' },
-          { label: 'Total Kelas Sistem', val: snapshot.classes.length, icon: Layers, color: 'text-sky-600' },
+          { label: 'Total Akun', val: snapshot.users.length, sub: `${activeCount} aktif`, icon: Users, color: 'text-indigo-600' },
+          { label: 'Akun Guru BK', val: bkUsers.length, sub: `${bkActiveCount} aktif · ${bkPendingCount} pending`, icon: HeartHandshake, color: 'text-emerald-600' },
+          { label: 'Menunggu Approval', val: pendingCount, sub: 'Guru & BK pending', icon: Clock3, color: 'text-amber-600' },
+          { label: 'Data Master Siswa', val: masterStudents.length, sub: `${masterClasses.length} kelas master`, icon: Database, color: 'text-sky-600' },
         ].map((k) => {
           const Icon = k.icon;
           return (
             <div
               key={k.label}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-2"
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-1.5"
             >
               <div className="flex items-center justify-between text-xs text-slate-500 font-medium">
                 <span>{k.label}</span>
@@ -85,16 +334,20 @@ export function AdminView({
               <div className="font-display text-2xl sm:text-3xl font-extrabold tabular-nums">
                 {k.val}
               </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                {k.sub}
+              </div>
             </div>
           );
         })}
       </div>
 
       {/* Sub-navigation */}
-      <div className="flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-800 rounded-xl w-fit">
+      <div className="flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-800 rounded-xl w-fit max-w-full overflow-x-auto">
         {(
           [
-            { id: 'teachers', label: 'Manajemen Guru' },
+            { id: 'teachers', label: 'Manajemen Guru & BK' },
+            { id: 'master', label: `Data Master Siswa (${masterClasses.length})` },
             { id: 'settings', label: 'Pengaturan Global' },
             { id: 'logs', label: `Audit Log (${snapshot.auditLogs.length})` },
           ] as const
@@ -115,23 +368,55 @@ export function AdminView({
 
       {section === 'teachers' && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+          <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-xs text-slate-600 dark:text-slate-400">
+              Admin mengontrol akses masuk seluruh akun <strong className="text-slate-900 dark:text-white">Guru Mapel</strong> dan{' '}
+              <strong className="text-slate-900 dark:text-white">Guru BK</strong>. Akun Guru BK baru selalu berstatus <em>Pending</em> hingga disetujui.
+            </div>
+            <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl w-fit shrink-0">
+              {(
+                [
+                  { id: 'ALL', label: 'Semua' },
+                  { id: 'guru', label: 'Guru' },
+                  { id: 'bk', label: 'Guru BK' },
+                  { id: 'admin', label: 'Admin' },
+                ] as const
+              ).map((r) => (
+                <button
+                  key={r.id}
+                  onClick={() => setRoleFilter(r.id)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                    roleFilter === r.id
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  {r.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs text-slate-500 font-semibold text-left">
                 <tr>
-                  <th className="py-3 px-5">Guru</th>
-                  <th className="py-3 px-4">Sekolah & Mapel</th>
-                  <th className="py-3 px-4">Kelengkapan</th>
+                  <th className="py-3 px-5">Nama & Email</th>
+                  <th className="py-3 px-4">Sekolah & Bidang</th>
+                  <th className="py-3 px-4">Aktivitas / Kelengkapan</th>
                   <th className="py-3 px-4">Role</th>
                   <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-5 text-right">Aksi</th>
+                  <th className="py-3 px-5 text-right">Kontrol Login</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {snapshot.users.map((u) => {
+                {filteredUsers.map((u) => {
                   const ownCls = snapshot.classes.filter((c) => c.ownerId === u.uid).length;
                   const ownStu = snapshot.students.filter((s) => s.ownerId === u.uid).length;
                   const ownJrn = snapshot.journals.filter((j) => j.ownerId === u.uid).length;
+                  const ownBkCases = (snapshot.bkCases || []).filter(
+                    (c) => c.counselorUid === u.uid,
+                  ).length;
                   const completeness = Math.min(
                     100,
                     (ownCls > 0 ? 35 : 0) + (ownStu > 0 ? 35 : 0) + (ownJrn > 0 ? 30 : 0),
@@ -147,19 +432,28 @@ export function AdminView({
                           {u.schoolName}
                         </div>
                         <div className="text-slate-500">
-                          {u.educationLevel} · {u.subject || '-'}
+                          {u.educationLevel} · {u.role === 'bk' ? 'Bimbingan & Konseling' : u.subject || '-'}
                         </div>
                       </td>
                       <td className="py-3.5 px-4 text-xs tabular-nums">
-                        <div className="w-28 bg-slate-200 dark:bg-slate-700 h-1.5 rounded-full overflow-hidden mb-1">
-                          <div
-                            className="bg-emerald-600 h-full rounded-full"
-                            style={{ width: `${completeness}%` }}
-                          />
-                        </div>
-                        <span className="text-slate-500">
-                          {ownCls} kelas · {ownStu} siswa · {ownJrn} jurnal
-                        </span>
+                        {u.role === 'bk' ? (
+                          <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
+                            <UserCheck className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>{ownBkCases} catatan konseling</span>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="w-28 bg-slate-200 dark:bg-slate-700 h-1.5 rounded-full overflow-hidden mb-1">
+                              <div
+                                className="bg-emerald-600 h-full rounded-full"
+                                style={{ width: `${completeness}%` }}
+                              />
+                            </div>
+                            <span className="text-slate-500">
+                              {ownCls} kelas · {ownStu} siswa · {ownJrn} jurnal
+                            </span>
+                          </>
+                        )}
                       </td>
                       <td className="py-3.5 px-4">
                         <select
@@ -168,7 +462,8 @@ export function AdminView({
                           onChange={(e) => onUpdateTeacherRole(u.uid, e.target.value as UserRole)}
                           className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold disabled:opacity-60"
                         >
-                          <option value="guru">Guru</option>
+                          <option value="guru">Guru Mapel</option>
+                          <option value="bk">Guru BK</option>
                           <option value="admin">Admin</option>
                         </select>
                       </td>
@@ -212,9 +507,292 @@ export function AdminView({
                     </tr>
                   );
                 })}
+                {filteredUsers.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center text-sm text-slate-500">
+                      Tidak ada akun pada filter role ini.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {section === 'master' && (
+        <div className="space-y-5">
+          {/* Master Classes Header */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                Master Data Kelas & Siswa Sekolah
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Data siswa yang dikelola Admin di sini otomatis tersedia saat guru memilih kelas di halaman <strong>Kelas & Siswa</strong>.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {mode === 'cloud' && masterClasses.length === 0 && onSeedMasterData && (
+                <button
+                  onClick={handleSeedMaster}
+                  disabled={seedingMaster}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  <Database className="w-3.5 h-3.5" />
+                  {seedingMaster ? 'Memuat...' : 'Muat Data Master Contoh'}
+                </button>
+              )}
+              <button
+                onClick={openAddMc}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                Tambah Kelas Master
+              </button>
+            </div>
+          </div>
+
+          {/* Master Classes Grid */}
+          {masterClasses.length === 0 ? (
+            <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-8 text-center">
+              <Database className="w-8 h-8 text-slate-400 mx-auto mb-2" />
+              <p className="text-sm font-medium text-slate-600 dark:text-slate-400">
+                Belum ada kelas master. Tambahkan kelas master agar guru dapat langsung memilih kelas beserta daftar siswanya.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {masterClasses.map((mc) => {
+                const isSelected = mc.id === resolvedMasterClassId;
+                const stuCount = masterStudents.filter((s) => s.masterClassId === mc.id).length;
+                return (
+                  <div
+                    key={mc.id}
+                    onClick={() => setSelectedMasterClassId(mc.id)}
+                    className={`rounded-2xl p-4 border transition-all cursor-pointer bg-white dark:bg-slate-900 ${
+                      isSelected
+                        ? 'border-indigo-500 ring-2 ring-indigo-500/20'
+                        : 'border-slate-200 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-700'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                          {mc.educationLevel} · {mc.semester} {mc.academicYear}
+                        </div>
+                        <h4 className="font-display text-lg font-bold text-slate-900 dark:text-white truncate mt-0.5">
+                          Kelas {mc.name}
+                        </h4>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                          Wali: {mc.homeroomTeacher || '-'}
+                        </p>
+                      </div>
+                      <div
+                        className="flex items-center gap-1 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          onClick={() => openEditMc(mc)}
+                          title="Edit kelas master"
+                          className="p-1.5 rounded-lg text-slate-500 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40 cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => onDeleteMasterClass(mc.id)}
+                          title="Hapus kelas master"
+                          className="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                      {stuCount} siswa terdaftar
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Master Students Table for selected class */}
+          {activeMasterClass && (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+              <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div>
+                  <h4 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                    Daftar Siswa Master — Kelas {activeMasterClass.name}
+                  </h4>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Format CSV impor: <span className="font-mono">NIS,Nama Lengkap,L/P</span>
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".csv,.txt"
+                    className="hidden"
+                    onChange={handleImportMasterCsv}
+                  />
+                  <button
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    Impor CSV
+                  </button>
+                  <button
+                    onClick={handleExportMasterCsv}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Ekspor CSV
+                  </button>
+                  <button
+                    onClick={openAddMs}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Tambah Siswa Master
+                  </button>
+                </div>
+              </div>
+
+              <div className="px-4 sm:px-5 py-3 bg-slate-50/70 dark:bg-slate-800/30 border-b border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row gap-3 sm:items-center justify-between">
+                <div className="relative max-w-sm w-full">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    value={masterSearch}
+                    onChange={(e) => setMasterSearch(e.target.value)}
+                    placeholder="Cari nama atau NIS siswa master..."
+                    className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div className="flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-800 rounded-xl w-fit">
+                  {(['ALL', 'L', 'P'] as const).map((g) => (
+                    <button
+                      key={g}
+                      onClick={() => setMasterGender(g)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                        masterGender === g
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {g === 'ALL' ? 'Semua' : g === 'L' ? 'Laki-laki' : 'Perempuan'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Desktop Table */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs text-slate-500 font-semibold text-left">
+                    <tr>
+                      <th className="py-3 px-5 w-12">No</th>
+                      <th className="py-3 px-4">NIS / NISN</th>
+                      <th className="py-3 px-4">Nama Lengkap</th>
+                      <th className="py-3 px-4 text-center">L/P</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-5 text-right">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {filteredMasterStudents.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-10 text-center text-sm text-slate-500">
+                          Belum ada siswa master di kelas ini.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredMasterStudents.map((s, idx) => (
+                        <tr key={s.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
+                          <td className="py-3 px-5 font-mono text-xs text-slate-500 tabular-nums">
+                            {idx + 1}
+                          </td>
+                          <td className="py-3 px-4 font-mono text-xs text-slate-700 dark:text-slate-300 tabular-nums">
+                            {s.nis}
+                          </td>
+                          <td className="py-3 px-4 font-semibold text-slate-900 dark:text-white">
+                            {s.name}
+                          </td>
+                          <td className="py-3 px-4 text-center text-xs font-semibold">
+                            {s.gender}
+                          </td>
+                          <td className="py-3 px-4 text-xs font-semibold">
+                            <span className={s.active ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'}>
+                              {s.active ? 'Aktif' : 'Nonaktif'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-5 text-right">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                onClick={() => openEditMs(s)}
+                                className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 cursor-pointer"
+                                aria-label="Edit siswa master"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                onClick={() => onDeleteMasterStudent(s.id)}
+                                className="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                                aria-label="Hapus siswa master"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Mobile Cards */}
+              <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+                {filteredMasterStudents.length === 0 ? (
+                  <p className="py-8 text-center text-sm text-slate-500">
+                    Belum ada siswa master di kelas ini.
+                  </p>
+                ) : (
+                  filteredMasterStudents.map((s, idx) => (
+                    <div key={s.id} className="p-4 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                          {idx + 1}. {s.name}
+                        </div>
+                        <div className="text-xs text-slate-500 font-mono mt-0.5 tabular-nums">
+                          {s.nis} · {s.gender === 'L' ? 'Laki-laki' : 'Perempuan'} ·{' '}
+                          <span className={s.active ? 'text-emerald-600' : 'text-slate-400'}>
+                            {s.active ? 'Aktif' : 'Nonaktif'}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          onClick={() => openEditMs(s)}
+                          className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={() => onDeleteMasterStudent(s.id)}
+                          className="p-2 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -241,6 +819,9 @@ export function AdminView({
                 <option value="approval">Perlu Persetujuan Admin (status pending)</option>
                 <option value="auto">Otomatis Aktif setelah mendaftar</option>
               </select>
+              <p className="mt-1 text-[11px] text-slate-500">
+                Catatan: Pendaftaran akun <strong>Guru BK</strong> tetap selalu berstatus <em>pending</em> hingga disetujui Admin.
+              </p>
             </div>
             <div>
               <label className="block text-xs font-semibold mb-1">Bobot Formatif Default (%)</label>
@@ -345,6 +926,183 @@ export function AdminView({
               ))
             )}
           </div>
+        </div>
+      )}
+
+      {/* Master Class Modal */}
+      {mcModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-[2px]">
+          <form
+            onSubmit={submitMc}
+            className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                {editingMc ? 'Edit Kelas Master' : 'Tambah Kelas Master'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setMcModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="col-span-2">
+                <label className="block text-xs font-semibold mb-1">Nama Kelas</label>
+                <input
+                  value={mcName}
+                  onChange={(e) => setMcName(e.target.value)}
+                  placeholder="Contoh: VII-A atau VIII-B"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">Tahun Ajaran</label>
+                <input
+                  value={mcYear}
+                  onChange={(e) => setMcYear(e.target.value)}
+                  placeholder="2026/2027"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">Semester</label>
+                <select
+                  value={mcSemester}
+                  onChange={(e) => setMcSemester(e.target.value as Semester)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                >
+                  <option value="Ganjil">Ganjil</option>
+                  <option value="Genap">Genap</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">Jenjang</label>
+                <select
+                  value={mcLevel}
+                  onChange={(e) => setMcLevel(e.target.value as EducationLevel)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                >
+                  <option value="SD">SD</option>
+                  <option value="SMP">SMP</option>
+                  <option value="SMA">SMA</option>
+                  <option value="SMK">SMK</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">Wali Kelas (Opsional)</label>
+                <input
+                  value={mcHomeroom}
+                  onChange={(e) => setMcHomeroom(e.target.value)}
+                  placeholder="Nama wali kelas"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setMcModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold cursor-pointer"
+              >
+                Simpan Kelas Master
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Master Student Modal */}
+      {msModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-[2px]">
+          <form
+            onSubmit={submitMs}
+            className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                {editingMs ? 'Edit Siswa Master' : 'Tambah Siswa Master'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setMsModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold mb-1">NIS / NISN</label>
+                <input
+                  value={msNis}
+                  onChange={(e) => setMsNis(e.target.value)}
+                  placeholder="262708011"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">Nama Lengkap</label>
+                <input
+                  value={msName}
+                  onChange={(e) => setMsName(e.target.value)}
+                  placeholder="Nama lengkap siswa"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  required
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Jenis Kelamin</label>
+                  <select
+                    value={msGender}
+                    onChange={(e) => setMsGender(e.target.value as Gender)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  >
+                    <option value="L">Laki-laki (L)</option>
+                    <option value="P">Perempuan (P)</option>
+                  </select>
+                </div>
+                <div className="flex items-end pb-2">
+                  <label className="flex items-center gap-2 text-sm cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={msActive}
+                      onChange={(e) => setMsActive(e.target.checked)}
+                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                    />
+                    Siswa Aktif
+                  </label>
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setMsModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold cursor-pointer"
+              >
+                Simpan Siswa Master
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

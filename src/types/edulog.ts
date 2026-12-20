@@ -1,12 +1,20 @@
 export type EducationLevel = 'SD' | 'SMP' | 'SMA' | 'SMK';
-export type UserRole = 'admin' | 'guru';
+export type UserRole = 'admin' | 'guru' | 'bk';
 export type AccountStatus = 'active' | 'pending' | 'suspended';
 export type Semester = 'Ganjil' | 'Genap';
 export type Gender = 'L' | 'P';
 export type AttendanceCode = 'H' | 'S' | 'I' | 'A';
 export type JournalStatus = 'Terlaksana' | 'Sebagian' | 'Tertunda';
 export type RegistrationMode = 'auto' | 'approval';
-export type PrintDocType = 'attendance' | 'grades' | 'journals' | 'combined';
+export type PrintDocType =
+  | 'attendance'
+  | 'grades'
+  | 'journals'
+  | 'combined'
+  | 'bk_attendance'
+  | 'bk_cases';
+export type BkCaseCategory = 'Kehadiran' | 'Kedisiplinan' | 'Akademik' | 'Sosial/Pribadi';
+export type BkCaseStatus = 'Baru' | 'Dalam Pembinaan' | 'Selesai';
 
 export interface LetterheadConfig {
   agencyName: string;
@@ -58,9 +66,50 @@ export interface GradeWeights {
   sasWeight: number; // percentage when useStsSas is true
 }
 
+export interface MasterClass {
+  id: string;
+  name: string;
+  academicYear: string;
+  semester: Semester;
+  educationLevel: EducationLevel;
+  homeroomTeacher?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MasterStudent {
+  id: string;
+  masterClassId: string;
+  nis: string;
+  name: string;
+  gender: Gender;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BkCase {
+  id: string;
+  studentId: string;
+  studentName: string;
+  studentNis: string;
+  classId: string;
+  className: string;
+  counselorUid: string;
+  counselorName: string;
+  date: string; // YYYY-MM-DD
+  category: BkCaseCategory;
+  notes: string;
+  followUpAction: string;
+  status: BkCaseStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface SchoolClass {
   id: string;
   ownerId: string;
+  masterClassId?: string;
   name: string;
   academicYear: string;
   semester: Semester;
@@ -77,6 +126,7 @@ export interface Student {
   id: string;
   ownerId: string;
   classId: string;
+  masterStudentId?: string;
   nis: string;
   name: string;
   gender: Gender;
@@ -159,12 +209,15 @@ export interface AuditLog {
 export interface AppDataSnapshot {
   users: UserProfile[];
   settings: GlobalSettings;
+  masterClasses: MasterClass[];
+  masterStudents: MasterStudent[];
   classes: SchoolClass[];
   students: Student[];
   learningObjectives: LearningObjective[];
   attendance: AttendanceSheet[];
   grades: StudentGrade[];
   journals: TeachingJournal[];
+  bkCases: BkCase[];
   auditLogs: AuditLog[];
 }
 
@@ -174,6 +227,7 @@ export type NavTab =
   | 'attendance'
   | 'grades'
   | 'journals'
+  | 'bk'
   | 'settings'
   | 'admin';
 

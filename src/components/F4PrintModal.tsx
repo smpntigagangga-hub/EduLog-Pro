@@ -10,6 +10,7 @@ import {
   formatDateIndo,
   getTodayYmd,
   type AttendanceSheet,
+  type BkCase,
   type LearningObjective,
   type LetterheadConfig,
   type PrintDocType,
@@ -20,6 +21,7 @@ import {
   type TeachingJournal,
   type UserProfile,
 } from '../types/edulog';
+import type { BkAttendanceRow } from './BkView';
 
 interface F4PrintModalProps {
   open: boolean;
@@ -32,6 +34,10 @@ interface F4PrintModalProps {
   grades: StudentGrade[];
   journals: TeachingJournal[];
   initialDocType?: PrintDocType;
+  bkRows?: BkAttendanceRow[];
+  bkCases?: BkCase[];
+  bkClassFilterLabel?: string;
+  bkRangeLabel?: string;
   onPrinted: (docType: PrintDocType) => void;
 }
 
@@ -48,6 +54,10 @@ export function F4PrintModal({
   grades,
   journals,
   initialDocType = 'grades',
+  bkRows = [],
+  bkCases = [],
+  bkClassFilterLabel = 'Seluruh Kelas',
+  bkRangeLabel = '-',
   onPrinted,
 }: F4PrintModalProps) {
   const [opts, setOpts] = useState<PrintOptions>({
@@ -70,7 +80,12 @@ export function F4PrintModal({
       setOpts((prev) => ({
         ...prev,
         docType: initialDocType,
-        orientation: initialDocType === 'grades' || initialDocType === 'combined' ? 'landscape' : prev.orientation,
+        orientation:
+          initialDocType === 'grades' || initialDocType === 'combined'
+            ? 'landscape'
+            : initialDocType === 'bk_attendance'
+              ? 'portrait'
+              : prev.orientation,
       }));
     }
   }, [open, initialDocType]);
@@ -118,7 +133,8 @@ export function F4PrintModal({
   );
   const tpMap = useMemo(() => new Map(tps.map((t) => [t.id, t])), [tps]);
 
-  if (!open || !activeClass) return null;
+  const isBkDoc = opts.docType === 'bk_attendance' || opts.docType === 'bk_cases';
+  if (!open || (!activeClass && !isBkDoc)) return null;
 
   const paperWidthMm = opts.orientation === 'landscape' ? 330 : 215;
   const paperHeightMm = opts.orientation === 'landscape' ? 215 : 330;
@@ -170,7 +186,7 @@ export function F4PrintModal({
           <div>
             {letterhead.city}, {formatDateIndo(getTodayYmd())}
           </div>
-          <div>Guru Mata Pelajaran</div>
+          <div>{isBkDoc ? 'Guru Bimbingan Konseling' : 'Guru Mata Pelajaran'}</div>
           <div className="h-12" />
           <div className="font-bold underline">{letterhead.teacherName}</div>
           <div className="font-mono text-[9px]">NIP. {letterhead.teacherNip || '-'}</div>
@@ -178,25 +194,46 @@ export function F4PrintModal({
       </div>
     );
 
-  const renderDocMeta = (title: string) => (
-    <div className="mb-3 text-slate-900">
-      <div className="text-center font-bold text-xs uppercase tracking-wide mb-2">{title}</div>
-      <div className="grid grid-cols-2 gap-x-8 gap-y-0.5 text-[9.5px]">
-        <div>
-          <span className="inline-block w-28">Kelas / Jenjang</span>: <strong>{activeClass.name}</strong> ({activeClass.educationLevel})
-        </div>
-        <div>
-          <span className="inline-block w-28">Tahun Ajaran</span>: {activeClass.academicYear}
-        </div>
-        <div>
-          <span className="inline-block w-28">Mata Pelajaran</span>: {activeClass.subject}
-        </div>
-        <div>
-          <span className="inline-block w-28">Semester / KKTP</span>: {activeClass.semester} / {activeClass.kktp}
+  const renderDocMeta = (title: string) =>
+    isBkDoc ? (
+      <div className="mb-3 text-slate-900">
+        <div className="text-center font-bold text-xs uppercase tracking-wide mb-2">{title}</div>
+        <div className="grid grid-cols-2 gap-x-8 gap-y-0.5 text-[9.5px]">
+          <div>
+            <span className="inline-block w-28">Cakupan Kelas</span>: <strong>{bkClassFilterLabel}</strong>
+          </div>
+          <div>
+            <span className="inline-block w-28">Periode Rekap</span>: {bkRangeLabel}
+          </div>
+          <div>
+            <span className="inline-block w-28">Unit Layanan</span>: Bimbingan &amp; Konseling (BK)
+          </div>
+          <div>
+            <span className="inline-block w-28">Tanggal Cetak</span>: {formatDateIndo(getTodayYmd())}
+          </div>
         </div>
       </div>
-    </div>
-  );
+    ) : (
+      activeClass && (
+        <div className="mb-3 text-slate-900">
+          <div className="text-center font-bold text-xs uppercase tracking-wide mb-2">{title}</div>
+          <div className="grid grid-cols-2 gap-x-8 gap-y-0.5 text-[9.5px]">
+            <div>
+              <span className="inline-block w-28">Kelas / Jenjang</span>: <strong>{activeClass.name}</strong> ({activeClass.educationLevel})
+            </div>
+            <div>
+              <span className="inline-block w-28">Tahun Ajaran</span>: {activeClass.academicYear}
+            </div>
+            <div>
+              <span className="inline-block w-28">Mata Pelajaran</span>: {activeClass.subject}
+            </div>
+            <div>
+              <span className="inline-block w-28">Semester / KKTP</span>: {activeClass.semester} / {activeClass.kktp}
+            </div>
+          </div>
+        </div>
+      )
+    );
 
   const renderAttendanceSection = () => (
     <div>
@@ -249,8 +286,10 @@ export function F4PrintModal({
     </div>
   );
 
-  const renderGradesSection = () => (
-    <div>
+  const renderGradesSection = () => {
+    if (!activeClass) return null;
+    return (
+      <div>
       {renderDocMeta('Daftar Nilai Formatif, Sumatif & Capaian Kompetensi')}
       <table className="w-full border-collapse text-[8.5px] text-slate-900">
         <thead>
@@ -306,8 +345,9 @@ export function F4PrintModal({
           })}
         </tbody>
       </table>
-    </div>
-  );
+      </div>
+    );
+  };
 
   const renderJournalsSection = () => (
     <div>
@@ -355,7 +395,108 @@ export function F4PrintModal({
     </div>
   );
 
+  const renderBkAttendanceSection = () => (
+    <div>
+      {renderDocMeta('Rekapitulasi Kehadiran Siswa (Bimbingan & Konseling)')}
+      <table className="w-full border-collapse text-[8.8px] text-slate-900">
+        <thead>
+          <tr style={{ backgroundColor: opts.headerColor, color: '#ffffff' }}>
+            <th className="border border-slate-400 px-1 py-1.5 w-6">No</th>
+            <th className="border border-slate-400 px-1.5 py-1.5 w-14 text-center">Kelas</th>
+            <th className="border border-slate-400 px-1.5 py-1.5 w-20 text-left">NIS</th>
+            <th className="border border-slate-400 px-1.5 py-1.5 text-left">Nama Siswa</th>
+            <th className="border border-slate-400 px-1 py-1.5 w-7">L/P</th>
+            <th className="border border-slate-400 px-1 py-1 w-7">H</th>
+            <th className="border border-slate-400 px-1 py-1 w-7">S</th>
+            <th className="border border-slate-400 px-1 py-1 w-7">I</th>
+            <th className="border border-slate-400 px-1 py-1 w-7">A</th>
+            <th className="border border-slate-400 px-1.5 py-1 w-11">%</th>
+            <th className="border border-slate-400 px-1.5 py-1.5 text-left w-36">Catatan Ketidakhadiran</th>
+          </tr>
+        </thead>
+        <tbody>
+          {bkRows.map((r, idx) => (
+            <tr key={r.key}>
+              <td className="border border-slate-300 px-1 py-1 text-center font-mono">{idx + 1}</td>
+              <td className="border border-slate-300 px-1.5 py-1 text-center font-semibold">{r.className}</td>
+              <td className="border border-slate-300 px-1.5 py-1 font-mono">{r.nis}</td>
+              <td className="border border-slate-300 px-1.5 py-1 font-medium">{r.name}</td>
+              <td className="border border-slate-300 px-1 py-1 text-center">{r.gender}</td>
+              <td className="border border-slate-300 px-1 py-1 text-center font-mono">{r.H}</td>
+              <td className="border border-slate-300 px-1 py-1 text-center font-mono">{r.S}</td>
+              <td className="border border-slate-300 px-1 py-1 text-center font-mono">{r.I}</td>
+              <td className="border border-slate-300 px-1 py-1 text-center font-mono font-bold">{r.A}</td>
+              <td className="border border-slate-300 px-1.5 py-1 text-right font-mono font-bold">
+                {r.totalDays === 0 ? '-' : `${r.percentage}%`}
+              </td>
+              <td className="border border-slate-300 px-1.5 py-1 text-[8px] leading-snug">
+                {r.lastNote || '-'}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+
+  const renderBkCasesSection = () => (
+    <div>
+      {renderDocMeta('Laporan Catatan Konseling & Tindak Lanjut BK')}
+      <table className="w-full border-collapse text-[8.5px] text-slate-900">
+        <thead>
+          <tr style={{ backgroundColor: opts.headerColor, color: '#ffffff' }}>
+            <th className="border border-slate-400 px-1 py-1.5 w-6">No</th>
+            <th className="border border-slate-400 px-1.5 py-1.5 w-20 text-left">Tanggal</th>
+            <th className="border border-slate-400 px-1.5 py-1.5 w-32 text-left">Siswa / Kelas</th>
+            <th className="border border-slate-400 px-1.5 py-1.5 w-20 text-left">Kategori</th>
+            <th className="border border-slate-400 px-1.5 py-1.5 text-left">Uraian Permasalahan</th>
+            <th className="border border-slate-400 px-1.5 py-1.5 text-left">Tindak Lanjut</th>
+            <th className="border border-slate-400 px-1.5 py-1.5 w-20 text-center">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {bkCases.map((item, idx) => (
+            <tr key={item.id}>
+              <td className="border border-slate-300 px-1 py-1.5 text-center font-mono align-top">{idx + 1}</td>
+              <td className="border border-slate-300 px-1.5 py-1.5 font-mono align-top">{item.date}</td>
+              <td className="border border-slate-300 px-1.5 py-1.5 align-top">
+                <div className="font-bold">{item.studentName}</div>
+                <div className="text-[8px] text-slate-600">
+                  {item.className} · {item.studentNis}
+                </div>
+              </td>
+              <td className="border border-slate-300 px-1.5 py-1.5 align-top">{item.category}</td>
+              <td className="border border-slate-300 px-1.5 py-1.5 align-top leading-snug">{item.notes}</td>
+              <td className="border border-slate-300 px-1.5 py-1.5 align-top leading-snug">{item.followUpAction}</td>
+              <td className="border border-slate-300 px-1.5 py-1.5 text-center font-semibold align-top">
+                {item.status}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+
   const renderDocumentBody = () => {
+    if (opts.docType === 'bk_attendance') {
+      return (
+        <>
+          {renderLetterhead()}
+          {renderBkAttendanceSection()}
+          {renderSignatures()}
+        </>
+      );
+    }
+    if (opts.docType === 'bk_cases') {
+      return (
+        <>
+          {renderLetterhead()}
+          {renderBkCasesSection()}
+          {renderSignatures()}
+        </>
+      );
+    }
     if (opts.docType === 'attendance') {
       return (
         <>
@@ -443,10 +584,19 @@ export function F4PrintModal({
                 onChange={(e) => setOpts({ ...opts, docType: e.target.value as PrintDocType })}
                 className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-medium"
               >
-                <option value="attendance">Rekap Kehadiran Siswa</option>
-                <option value="grades">Daftar Nilai & Capaian TP</option>
-                <option value="journals">Jurnal Mengajar & Refleksi</option>
-                <option value="combined">Rekap Gabungan (3 Bagian)</option>
+                {isBkDoc ? (
+                  <>
+                    <option value="bk_attendance">Rekap Kehadiran Siswa (BK)</option>
+                    <option value="bk_cases">Laporan Catatan Konseling BK</option>
+                  </>
+                ) : (
+                  <>
+                    <option value="attendance">Rekap Kehadiran Siswa</option>
+                    <option value="grades">Daftar Nilai & Capaian TP</option>
+                    <option value="journals">Jurnal Mengajar & Refleksi</option>
+                    <option value="combined">Rekap Gabungan (3 Bagian)</option>
+                  </>
+                )}
               </select>
             </div>
 

@@ -12,7 +12,7 @@
         "schoolName": { "type": "string", "minLength": 1, "maxLength": 160 },
         "educationLevel": { "type": "string", "enum": ["SD", "SMP", "SMA", "SMK"] },
         "subject": { "type": "string", "maxLength": 120 },
-        "role": { "type": "string", "enum": ["admin", "guru"] },
+        "role": { "type": "string", "enum": ["admin", "guru", "bk"] },
         "status": { "type": "string", "enum": ["active", "pending", "suspended"] },
         "avatarUrl": { "type": "string", "maxLength": 500 },
         "letterhead": { "type": "object" },
@@ -40,11 +40,12 @@
     },
     "SchoolClass": {
       "title": "SchoolClass",
-      "description": "Class entity owned by a single teacher.",
+      "description": "Class entity owned by a single teacher, optionally linked to a master class.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "masterClassId": { "type": "string", "maxLength": 160 },
         "name": { "type": "string", "minLength": 1, "maxLength": 100 },
         "academicYear": { "type": "string", "minLength": 4, "maxLength": 20 },
         "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
@@ -60,12 +61,13 @@
     },
     "Student": {
       "title": "Student",
-      "description": "Student record scoped to owner and class.",
+      "description": "Student record scoped to owner and class, optionally linked to a master student.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "classId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "masterStudentId": { "type": "string", "maxLength": 160 },
         "nis": { "type": "string", "minLength": 1, "maxLength": 40 },
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
         "gender": { "type": "string", "enum": ["L", "P"] },
@@ -74,6 +76,61 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "ownerId", "classId", "nis", "name", "gender", "active", "createdAt", "updatedAt"]
+    },
+    "MasterClass": {
+      "title": "MasterClass",
+      "description": "Admin-managed school-wide master class template.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "academicYear": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "educationLevel": { "type": "string", "enum": ["SD", "SMP", "SMA", "SMK"] },
+        "homeroomTeacher": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "academicYear", "semester", "educationLevel", "createdAt", "updatedAt"]
+    },
+    "MasterStudent": {
+      "title": "MasterStudent",
+      "description": "Admin-managed school-wide master student record linked to a master class.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "masterClassId": { "type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nis": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "gender": { "type": "string", "enum": ["L", "P"] },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "masterClassId", "nis", "name", "gender", "active", "createdAt", "updatedAt"]
+    },
+    "BkCase": {
+      "title": "BkCase",
+      "description": "Guidance counseling (BK) follow-up note and intervention record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "studentNis": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "className": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "counselorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "counselorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "category": { "type": "string", "enum": ["Kehadiran", "Kedisiplinan", "Akademik", "Sosial/Pribadi"] },
+        "notes": { "type": "string", "maxLength": 1500 },
+        "followUpAction": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["Baru", "Dalam Pembinaan", "Selesai"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "studentName", "studentNis", "classId", "className", "counselorUid", "counselorName", "date", "category", "notes", "followUpAction", "status", "createdAt", "updatedAt"]
     },
     "LearningObjective": {
       "title": "LearningObjective",
@@ -199,6 +256,18 @@
     "/journals/{journalId}": {
       "schema": { "$ref": "#/entities/TeachingJournal" },
       "description": "Daily teaching journals and teacher reflections."
+    },
+    "/masterClasses/{classId}": {
+      "schema": { "$ref": "#/entities/MasterClass" },
+      "description": "School-wide master classes managed by Admin and selectable by teachers."
+    },
+    "/masterStudents/{studentId}": {
+      "schema": { "$ref": "#/entities/MasterStudent" },
+      "description": "School-wide master students managed by Admin and auto-populated into teacher classes."
+    },
+    "/bkCases/{caseId}": {
+      "schema": { "$ref": "#/entities/BkCase" },
+      "description": "Counseling (BK) notes and follow-up records managed by active Guru BK and Admin."
     },
     "/auditLogs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },

@@ -8,6 +8,7 @@ import {
   BookOpenText,
   Settings2,
   ShieldAlert,
+  HeartHandshake,
   Menu,
   X,
   ChevronLeft,
@@ -41,14 +42,21 @@ interface LayoutShellProps {
   children: ReactNode;
 }
 
-const NAV_ITEMS: Array<{ id: NavTab; label: string; short: string; icon: typeof LayoutDashboard; adminOnly?: boolean }> = [
-  { id: 'dashboard', label: 'Ringkasan', short: 'Beranda', icon: LayoutDashboard },
-  { id: 'classes', label: 'Kelas & Siswa', short: 'Kelas', icon: Users },
-  { id: 'attendance', label: 'Kehadiran', short: 'Absensi', icon: ClipboardCheck },
-  { id: 'grades', label: 'Nilai & TP', short: 'Nilai', icon: GraduationCap },
-  { id: 'journals', label: 'Jurnal & Refleksi', short: 'Jurnal', icon: BookOpenText },
-  { id: 'settings', label: 'Kop Surat & Backup', short: 'Kop', icon: Settings2 },
-  { id: 'admin', label: 'Panel Admin', short: 'Admin', icon: ShieldAlert, adminOnly: true },
+const NAV_ITEMS: Array<{
+  id: NavTab;
+  label: string;
+  short: string;
+  icon: typeof LayoutDashboard;
+  roles?: Array<'admin' | 'guru' | 'bk'>;
+}> = [
+  { id: 'dashboard', label: 'Ringkasan', short: 'Beranda', icon: LayoutDashboard, roles: ['admin', 'guru'] },
+  { id: 'classes', label: 'Kelas & Siswa', short: 'Kelas', icon: Users, roles: ['admin', 'guru'] },
+  { id: 'attendance', label: 'Kehadiran', short: 'Absensi', icon: ClipboardCheck, roles: ['admin', 'guru'] },
+  { id: 'grades', label: 'Nilai & TP', short: 'Nilai', icon: GraduationCap, roles: ['admin', 'guru'] },
+  { id: 'journals', label: 'Jurnal & Refleksi', short: 'Jurnal', icon: BookOpenText, roles: ['admin', 'guru'] },
+  { id: 'bk', label: 'Bimbingan Konseling', short: 'BK', icon: HeartHandshake, roles: ['admin', 'bk'] },
+  { id: 'settings', label: 'Kop Surat & Backup', short: 'Kop', icon: Settings2, roles: ['admin', 'guru', 'bk'] },
+  { id: 'admin', label: 'Panel Admin', short: 'Admin', icon: ShieldAlert, roles: ['admin'] },
 ];
 
 export function LayoutShell({
@@ -71,7 +79,9 @@ export function LayoutShell({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [fabOpen, setFabOpen] = useState(false);
 
-  const visibleItems = NAV_ITEMS.filter((item) => !item.adminOnly || user.role === 'admin');
+  const visibleItems = NAV_ITEMS.filter(
+    (item) => !item.roles || item.roles.includes(user.role),
+  );
   const mobileBottomItems = visibleItems.slice(0, 5);
   const activeItem = visibleItems.find((i) => i.id === activeTab) || visibleItems[0];
 
@@ -159,7 +169,11 @@ export function LayoutShell({
                   {user.fullName}
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                  {user.role === 'admin' ? 'Administrator' : user.subject || 'Guru Mapel'}
+                  {user.role === 'admin'
+                    ? 'Administrator'
+                    : user.role === 'bk'
+                      ? 'Guru Bimbingan Konseling'
+                      : user.subject || 'Guru Mapel'}
                 </div>
               </div>
             </div>
@@ -288,28 +302,34 @@ export function LayoutShell({
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-            {classes.length > 0 && activeTab !== 'admin' && activeTab !== 'settings' && (
-              <select
-                value={selectedClassId}
-                onChange={(e) => onSelectClassId(e.target.value)}
-                aria-label="Pilih kelas aktif"
-                className="max-w-[140px] sm:max-w-[200px] px-2.5 sm:px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 truncate"
-              >
-                {classes.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} · {c.subject}
-                  </option>
-                ))}
-              </select>
-            )}
+            {classes.length > 0 &&
+              user.role !== 'bk' &&
+              activeTab !== 'admin' &&
+              activeTab !== 'settings' &&
+              activeTab !== 'bk' && (
+                <select
+                  value={selectedClassId}
+                  onChange={(e) => onSelectClassId(e.target.value)}
+                  aria-label="Pilih kelas aktif"
+                  className="max-w-[140px] sm:max-w-[200px] px-2.5 sm:px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 truncate"
+                >
+                  {classes.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} · {c.subject}
+                    </option>
+                  ))}
+                </select>
+              )}
 
-            <button
-              onClick={onOpenPrint}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              Cetak F4
-            </button>
+            {activeTab !== 'bk' && user.role !== 'bk' && (
+              <button
+                onClick={onOpenPrint}
+                className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Cetak F4
+              </button>
+            )}
 
             <button
               onClick={onToggleDark}
@@ -334,51 +354,57 @@ export function LayoutShell({
         </main>
       </div>
 
-      {/* Mobile Floating Quick Action Button */}
-      <div className="no-print md:hidden fixed right-4 bottom-[76px] z-30 flex flex-col items-end gap-2">
-        <AnimatePresence>
-          {fabOpen && (
-            <>
-              <motion.button
-                initial={{ opacity: 0, y: 10, scale: 0.9 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: 10, scale: 0.9 }}
-                onClick={() => {
-                  setFabOpen(false);
-                  onQuickAction('attendance');
-                }}
-                className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold shadow-lg cursor-pointer"
-              >
-                <ClipboardCheck className="w-3.5 h-3.5" />
-                Input Kehadiran
-              </motion.button>
-              <motion.button
-                initial={{ opacity: 0, y: 10, scale: 0.9 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: 10, scale: 0.9 }}
-                onClick={() => {
-                  setFabOpen(false);
-                  onQuickAction('journal');
-                }}
-                className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-amber-500 text-slate-950 text-xs font-semibold shadow-lg cursor-pointer"
-              >
-                <BookOpenText className="w-3.5 h-3.5" />
-                Tambah Jurnal
-              </motion.button>
-            </>
-          )}
-        </AnimatePresence>
-        <button
-          onClick={() => setFabOpen((o) => !o)}
-          className="w-12 h-12 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-lg flex items-center justify-center transition-transform cursor-pointer"
-          aria-label="Aksi cepat"
-        >
-          <Plus className={`w-5 h-5 transition-transform ${fabOpen ? 'rotate-45' : ''}`} />
-        </button>
-      </div>
+      {/* Mobile Floating Quick Action Button (teachers/admin only) */}
+      {user.role !== 'bk' && (
+        <div className="no-print md:hidden fixed right-4 bottom-[76px] z-30 flex flex-col items-end gap-2">
+          <AnimatePresence>
+            {fabOpen && (
+              <>
+                <motion.button
+                  initial={{ opacity: 0, y: 10, scale: 0.9 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 10, scale: 0.9 }}
+                  onClick={() => {
+                    setFabOpen(false);
+                    onQuickAction('attendance');
+                  }}
+                  className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold shadow-lg cursor-pointer"
+                >
+                  <ClipboardCheck className="w-3.5 h-3.5" />
+                  Input Kehadiran
+                </motion.button>
+                <motion.button
+                  initial={{ opacity: 0, y: 10, scale: 0.9 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 10, scale: 0.9 }}
+                  onClick={() => {
+                    setFabOpen(false);
+                    onQuickAction('journal');
+                  }}
+                  className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-amber-500 text-slate-950 text-xs font-semibold shadow-lg cursor-pointer"
+                >
+                  <BookOpenText className="w-3.5 h-3.5" />
+                  Tambah Jurnal
+                </motion.button>
+              </>
+            )}
+          </AnimatePresence>
+          <button
+            onClick={() => setFabOpen((o) => !o)}
+            className="w-12 h-12 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-lg flex items-center justify-center transition-transform cursor-pointer"
+            aria-label="Aksi cepat"
+          >
+            <Plus className={`w-5 h-5 transition-transform ${fabOpen ? 'rotate-45' : ''}`} />
+          </button>
+        </div>
+      )}
 
       {/* Mobile Bottom Navigation Bar */}
-      <nav className="no-print md:hidden fixed bottom-0 inset-x-0 z-20 h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-t border-slate-200 dark:border-slate-800 grid grid-cols-5">
+      <nav
+        className={`no-print md:hidden fixed bottom-0 inset-x-0 z-20 h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-t border-slate-200 dark:border-slate-800 grid ${
+          mobileBottomItems.length === 2 ? 'grid-cols-2' : 'grid-cols-5'
+        }`}
+      >
         {mobileBottomItems.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;

@@ -10,6 +10,8 @@ import {
   Users,
   X,
   BookCopy,
+  RefreshCw,
+  Database,
 } from 'lucide-react';
 import { downloadCsvFile } from '../utils/calculations';
 import {
@@ -17,6 +19,8 @@ import {
   type EducationLevel,
   type GlobalSettings,
   type LearningObjective,
+  type MasterClass,
+  type MasterStudent,
   type SchoolClass,
   type Semester,
   type Student,
@@ -28,11 +32,14 @@ interface ClassesStudentsViewProps {
   user: UserProfile;
   settings: GlobalSettings;
   classes: SchoolClass[];
+  masterClasses: MasterClass[];
+  masterStudents: MasterStudent[];
   selectedClassId: string;
   onSelectClassId: (id: string) => void;
   students: Student[];
   allTps: LearningObjective[];
-  onSaveClass: (cls: SchoolClass) => Promise<void>;
+  onSaveClass: (cls: SchoolClass, masterClassIdToPopulate?: string) => Promise<void>;
+  onSyncMasterStudents: (cls: SchoolClass, masterClassId: string) => Promise<void>;
   onDeleteClass: (classId: string) => void;
   onDuplicateClass: (sourceClass: SchoolClass) => Promise<void>;
   onSaveStudent: (student: Student) => Promise<void>;
@@ -46,11 +53,14 @@ export function ClassesStudentsView({
   user,
   settings,
   classes,
+  masterClasses,
+  masterStudents,
   selectedClassId,
   onSelectClassId,
   students,
   allTps,
   onSaveClass,
+  onSyncMasterStudents,
   onDeleteClass,
   onDuplicateClass,
   onSaveStudent,
@@ -70,6 +80,7 @@ export function ClassesStudentsView({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Class form state
+  const [cMasterId, setCMasterId] = useState('');
   const [cName, setCName] = useState('');
   const [cYear, setCYear] = useState('2026/2027');
   const [cSemester, setCSemester] = useState<Semester>('Ganjil');
@@ -95,6 +106,7 @@ export function ClassesStudentsView({
 
   const openAddClass = () => {
     setEditingClass(null);
+    setCMasterId('');
     setCName('');
     setCYear('2026/2027');
     setCSemester('Ganjil');
@@ -104,8 +116,20 @@ export function ClassesStudentsView({
     setClassModalOpen(true);
   };
 
+  const handleSelectMasterClass = (masterId: string) => {
+    setCMasterId(masterId);
+    const mc = masterClasses.find((m) => m.id === masterId);
+    if (mc) {
+      setCName(mc.name);
+      setCYear(mc.academicYear);
+      setCSemester(mc.semester);
+      setCLevel(mc.educationLevel);
+    }
+  };
+
   const openEditClass = (cls: SchoolClass) => {
     setEditingClass(cls);
+    setCMasterId(cls.masterClassId || '');
     setCName(cls.name);
     setCYear(cls.academicYear);
     setCSemester(cls.semester);
@@ -125,6 +149,7 @@ export function ClassesStudentsView({
     const payload: SchoolClass = editingClass
       ? {
           ...editingClass,
+          masterClassId: cMasterId || editingClass.masterClassId,
           name: cName.trim(),
           academicYear: cYear.trim() || '2026/2027',
           semester: cSemester,
@@ -137,6 +162,7 @@ export function ClassesStudentsView({
       : {
           id: createSafeId('cls'),
           ownerId: user.uid,
+          ...(cMasterId ? { masterClassId: cMasterId } : {}),
           name: cName.trim(),
           academicYear: cYear.trim() || '2026/2027',
           semester: cSemester,
@@ -154,10 +180,22 @@ export function ClassesStudentsView({
           createdAt: now,
           updatedAt: now,
         };
-    await onSaveClass(payload);
+    await onSaveClass(payload, !editingClass && cMasterId ? cMasterId : undefined);
     setClassModalOpen(false);
     if (!editingClass) onSelectClassId(payload.id);
   };
+
+  const matchedMasterForActiveClass = useMemo(() => {
+    if (!activeClass) return null;
+    if (activeClass.masterClassId) {
+      return masterClasses.find((m) => m.id === activeClass.masterClassId) || null;
+    }
+    return (
+      masterClasses.find(
+        (m) => m.name.trim().toLowerCase() === activeClass.name.trim().toLowerCase(),
+      ) || null
+    );
+  }, [activeClass, masterClasses]);
 
   const openAddStudent = () => {
     if (!activeClass) {
@@ -391,6 +429,15 @@ export function ClassesStudentsView({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {matchedMasterForActiveClass && (
+                <button
+                  onClick={() => onSyncMasterStudents(activeClass, matchedMasterForActiveClass.id)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/30 hover:bg-indigo-100 dark:hover:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 text-xs font-semibold cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Sinkronkan dari Master
+                </button>
+              )}
               <input
                 ref={fileInputRef}
                 type="file"
@@ -588,6 +635,36 @@ export function ClassesStudentsView({
               </button>
             </div>
             <div className="grid grid-cols-2 gap-3">
+              {!editingClass && masterClasses.length > 0 && (
+                <div className="col-span-2 p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/70 space-y-1.5">
+                  <label className="flex items-center gap-1.5 text-xs font-bold text-indigo-800 dark:text-indigo-300">
+                    <Database className="w-3.5 h-3.5" />
+                    Pilih dari Master Kelas Sekolah (Otomatis Isi Siswa)
+                  </label>
+                  <select
+                    value={cMasterId}
+                    onChange={(e) => handleSelectMasterClass(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 text-xs sm:text-sm font-medium"
+                  >
+                    <option value="">-- Buat manual tanpa master --</option>
+                    {masterClasses.map((mc) => {
+                      const cnt = masterStudents.filter(
+                        (s) => s.masterClassId === mc.id && s.active,
+                      ).length;
+                      return (
+                        <option key={mc.id} value={mc.id}>
+                          Kelas {mc.name} · {mc.educationLevel} ({cnt} siswa siap pakai)
+                        </option>
+                      );
+                    })}
+                  </select>
+                  {cMasterId && (
+                    <p className="text-[11px] text-indigo-700 dark:text-indigo-300">
+                      Seluruh siswa aktif dari kelas master ini akan langsung disalin ke kelas Anda.
+                    </p>
+                  )}
+                </div>
+              )}
               <div className="col-span-2">
                 <label className="block text-xs font-semibold mb-1">Nama Kelas</label>
                 <input

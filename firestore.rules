@@ -34,6 +34,13 @@ service cloud.firestore {
       );
     }
 
+    function isBk() {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'bk'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active';
+    }
+
     function isOwner(ownerId) {
       return isSignedIn() && request.auth.uid == ownerId;
     }
@@ -61,7 +68,7 @@ service cloud.firestore {
         && data.schoolName is string && data.schoolName.size() >= 1 && data.schoolName.size() <= 160
         && data.educationLevel in ['SD', 'SMP', 'SMA', 'SMK']
         && (!('subject' in data) || (data.subject is string && data.subject.size() <= 120))
-        && data.role in ['admin', 'guru']
+        && data.role in ['admin', 'guru', 'bk']
         && data.status in ['active', 'pending', 'suspended']
         && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 500))
         && (!('letterhead' in data) || data.letterhead is map)
@@ -85,9 +92,10 @@ service cloud.firestore {
 
     function isValidSchoolClass(data) {
       return data.keys().hasAll(['id', 'ownerId', 'name', 'academicYear', 'semester', 'educationLevel', 'subject', 'kktp', 'weights', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'name', 'academicYear', 'semester', 'educationLevel', 'subject', 'teacherName', 'kktp', 'weights', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'masterClassId', 'name', 'academicYear', 'semester', 'educationLevel', 'subject', 'teacherName', 'kktp', 'weights', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.ownerId)
+        && (!('masterClassId' in data) || (data.masterClassId is string && data.masterClassId.size() <= 160))
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && data.academicYear is string && data.academicYear.size() >= 4 && data.academicYear.size() <= 20
         && data.semester in ['Ganjil', 'Genap']
@@ -102,14 +110,61 @@ service cloud.firestore {
 
     function isValidStudent(data) {
       return data.keys().hasAll(['id', 'ownerId', 'classId', 'nis', 'name', 'gender', 'active', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'classId', 'nis', 'name', 'gender', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'classId', 'masterStudentId', 'nis', 'name', 'gender', 'active', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.ownerId)
         && isValidId(data.classId)
+        && (!('masterStudentId' in data) || (data.masterStudentId is string && data.masterStudentId.size() <= 160))
         && data.nis is string && data.nis.size() >= 1 && data.nis.size() <= 40
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.gender in ['L', 'P']
         && data.active is bool
+        && isValidIsoDate(data.createdAt)
+        && isValidIsoDate(data.updatedAt);
+    }
+
+    function isValidMasterClass(data) {
+      return data.keys().hasAll(['id', 'name', 'academicYear', 'semester', 'educationLevel', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'academicYear', 'semester', 'educationLevel', 'homeroomTeacher', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.academicYear is string && data.academicYear.size() >= 4 && data.academicYear.size() <= 20
+        && data.semester in ['Ganjil', 'Genap']
+        && data.educationLevel in ['SD', 'SMP', 'SMA', 'SMK']
+        && (!('homeroomTeacher' in data) || (data.homeroomTeacher is string && data.homeroomTeacher.size() <= 120))
+        && isValidIsoDate(data.createdAt)
+        && isValidIsoDate(data.updatedAt);
+    }
+
+    function isValidMasterStudent(data) {
+      return data.keys().hasAll(['id', 'masterClassId', 'nis', 'name', 'gender', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'masterClassId', 'nis', 'name', 'gender', 'active', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.masterClassId)
+        && data.nis is string && data.nis.size() >= 1 && data.nis.size() <= 40
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.gender in ['L', 'P']
+        && data.active is bool
+        && isValidIsoDate(data.createdAt)
+        && isValidIsoDate(data.updatedAt);
+    }
+
+    function isValidBkCase(data) {
+      return data.keys().hasAll(['id', 'studentId', 'studentName', 'studentNis', 'classId', 'className', 'counselorUid', 'counselorName', 'date', 'category', 'notes', 'followUpAction', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'studentId', 'studentName', 'studentNis', 'classId', 'className', 'counselorUid', 'counselorName', 'date', 'category', 'notes', 'followUpAction', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 160
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
+        && data.studentNis is string && data.studentNis.size() >= 1 && data.studentNis.size() <= 40
+        && data.classId is string && data.classId.size() >= 1 && data.classId.size() <= 160
+        && data.className is string && data.className.size() >= 1 && data.className.size() <= 100
+        && isValidId(data.counselorUid)
+        && data.counselorName is string && data.counselorName.size() >= 1 && data.counselorName.size() <= 120
+        && isValidYmd(data.date)
+        && data.category in ['Kehadiran', 'Kedisiplinan', 'Akademik', 'Sosial/Pribadi']
+        && data.notes is string && data.notes.size() <= 1500
+        && data.followUpAction is string && data.followUpAction.size() <= 1000
+        && data.status in ['Baru', 'Dalam Pembinaan', 'Selesai']
         && isValidIsoDate(data.createdAt)
         && isValidIsoDate(data.updatedAt);
     }
@@ -218,11 +273,19 @@ service cloud.firestore {
           isAdmin() ||
           (
             uid == request.auth.uid &&
-            incoming().role == 'guru' &&
-            incoming().status in ['pending', 'active'] &&
             (
-              incoming().status == 'pending' ||
-              (exists(/databases/$(database)/documents/settings/global) && get(/databases/$(database)/documents/settings/global).data.registrationMode == 'auto')
+              (
+                incoming().role == 'guru' &&
+                incoming().status in ['pending', 'active'] &&
+                (
+                  incoming().status == 'pending' ||
+                  (exists(/databases/$(database)/documents/settings/global) && get(/databases/$(database)/documents/settings/global).data.registrationMode == 'auto')
+                )
+              ) ||
+              (
+                incoming().role == 'bk' &&
+                incoming().status == 'pending'
+              )
             )
           )
         );
@@ -251,21 +314,48 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Master Classes (Admin-managed school-wide templates)
+    match /masterClasses/{classId} {
+      allow get: if isValidId(classId) && isVerifiedUser();
+      allow list: if isVerifiedUser();
+      allow create: if isValidId(classId) && isAdmin() && isValidMasterClass(incoming()) && incoming().id == classId;
+      allow update: if isValidId(classId) && isAdmin() && isValidMasterClass(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'academicYear', 'semester', 'educationLevel', 'homeroomTeacher', 'updatedAt']);
+      allow delete: if isValidId(classId) && isAdmin();
+    }
+
+    // Master Students (Admin-managed school-wide student list per class)
+    match /masterStudents/{studentId} {
+      allow get: if isValidId(studentId) && isVerifiedUser();
+      allow list: if isVerifiedUser();
+      allow create: if isValidId(studentId) && isAdmin() && isValidMasterStudent(incoming()) && incoming().id == studentId && exists(/databases/$(database)/documents/masterClasses/$(incoming().masterClassId));
+      allow update: if isValidId(studentId) && isAdmin() && isValidMasterStudent(incoming()) && incoming().id == existing().id && incoming().masterClassId == existing().masterClassId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['nis', 'name', 'gender', 'active', 'updatedAt']);
+      allow delete: if isValidId(studentId) && isAdmin();
+    }
+
+    // BK Counseling & Follow-up Cases
+    match /bkCases/{caseId} {
+      allow get: if isValidId(caseId) && (isBk() || isAdmin());
+      allow list: if isBk() || isAdmin();
+      allow create: if isValidId(caseId) && (isBk() || isAdmin()) && isValidBkCase(incoming()) && incoming().id == caseId && incoming().counselorUid == request.auth.uid;
+      allow update: if isValidId(caseId) && (isBk() || isAdmin()) && isValidBkCase(incoming()) && incoming().id == existing().id && incoming().counselorUid == existing().counselorUid && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['studentId', 'studentName', 'studentNis', 'classId', 'className', 'date', 'category', 'notes', 'followUpAction', 'status', 'updatedAt']);
+      allow delete: if isValidId(caseId) && (isAdmin() || (isBk() && existing().counselorUid == request.auth.uid));
+    }
+
     // Classes
     match /classes/{classId} {
-      allow get: if isValidId(classId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isValidId(classId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin() || isBk());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin() || isBk());
       allow create: if isVerifiedUser() && isValidId(classId) && isValidSchoolClass(incoming()) && incoming().ownerId == request.auth.uid && incoming().id == classId;
-      allow update: if isVerifiedUser() && isValidId(classId) && isValidSchoolClass(incoming()) && incoming().ownerId == existing().ownerId && incoming().id == existing().id && incoming().createdAt == existing().createdAt && (isOwner(existing().ownerId) || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'academicYear', 'semester', 'educationLevel', 'subject', 'teacherName', 'kktp', 'weights', 'updatedAt']);
+      allow update: if isVerifiedUser() && isValidId(classId) && isValidSchoolClass(incoming()) && incoming().ownerId == existing().ownerId && incoming().id == existing().id && incoming().createdAt == existing().createdAt && (isOwner(existing().ownerId) || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['masterClassId', 'name', 'academicYear', 'semester', 'educationLevel', 'subject', 'teacherName', 'kktp', 'weights', 'updatedAt']);
       allow delete: if isVerifiedUser() && isValidId(classId) && (isOwner(existing().ownerId) || isAdmin());
     }
 
     // Students
     match /students/{studentId} {
-      allow get: if isValidId(studentId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isValidId(studentId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin() || isBk());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin() || isBk());
       allow create: if isVerifiedUser() && isValidId(studentId) && isValidStudent(incoming()) && incoming().ownerId == request.auth.uid && incoming().id == studentId && exists(/databases/$(database)/documents/classes/$(incoming().classId)) && get(/databases/$(database)/documents/classes/$(incoming().classId)).data.ownerId == request.auth.uid;
-      allow update: if isVerifiedUser() && isValidId(studentId) && isValidStudent(incoming()) && incoming().ownerId == existing().ownerId && incoming().classId == existing().classId && incoming().id == existing().id && incoming().createdAt == existing().createdAt && (isOwner(existing().ownerId) || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['nis', 'name', 'gender', 'active', 'updatedAt']);
+      allow update: if isVerifiedUser() && isValidId(studentId) && isValidStudent(incoming()) && incoming().ownerId == existing().ownerId && incoming().classId == existing().classId && incoming().id == existing().id && incoming().createdAt == existing().createdAt && (isOwner(existing().ownerId) || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['masterStudentId', 'nis', 'name', 'gender', 'active', 'updatedAt']);
       allow delete: if isVerifiedUser() && isValidId(studentId) && (isOwner(existing().ownerId) || isAdmin());
     }
 
@@ -280,8 +370,8 @@ service cloud.firestore {
 
     // Attendance sheets
     match /attendance/{attendanceId} {
-      allow get: if isValidId(attendanceId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isValidId(attendanceId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin() || isBk());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin() || isBk());
       allow create: if isVerifiedUser() && isValidId(attendanceId) && isValidAttendanceSheet(incoming()) && incoming().ownerId == request.auth.uid && incoming().id == attendanceId && exists(/databases/$(database)/documents/classes/$(incoming().classId)) && get(/databases/$(database)/documents/classes/$(incoming().classId)).data.ownerId == request.auth.uid;
       allow update: if isVerifiedUser() && isValidId(attendanceId) && isValidAttendanceSheet(incoming()) && incoming().ownerId == existing().ownerId && incoming().classId == existing().classId && incoming().date == existing().date && incoming().id == existing().id && incoming().createdAt == existing().createdAt && (isOwner(existing().ownerId) || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['records', 'notes', 'updatedAt']);
       allow delete: if isVerifiedUser() && isValidId(attendanceId) && (isOwner(existing().ownerId) || isAdmin());
