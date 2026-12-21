@@ -416,7 +416,7 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
     loadScoped<Student>('students', 500, true),
     isBk ? Promise.resolve<LearningObjective[]>([]) : loadScoped<LearningObjective>('learningObjectives', 150),
     loadScoped<AttendanceSheet>('attendance', 500, true),
-    isBk ? Promise.resolve<StudentGrade[]>([]) : loadScoped<StudentGrade>('grades', 250),
+    isBk ? Promise.resolve<StudentGrade[]>([]) : loadScoped<StudentGrade>('grades', 1000),
     isBk ? Promise.resolve<TeachingJournal[]>([]) : loadScoped<TeachingJournal>('journals', 150),
     isAdmin || isBk ? loadCollectionAll<BkCase>('bkCases', 200) : Promise.resolve<BkCase[]>([]),
   ]);

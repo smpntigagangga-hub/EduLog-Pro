@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { auth, logOutFirebase, signInWithGoogle, testConnection } from './lib/firebase';
 import {
@@ -109,6 +109,7 @@ function EduLogApp() {
     rangeLabel: string;
   }>({ rows: [], cases: [], classFilterLabel: 'Seluruh Kelas', rangeLabel: '-' });
   const [seedingCloud, setSeedingCloud] = useState(false);
+  const gradeWriteQueuesRef = useRef<Map<string, Promise<void>>>(new Map());
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [confirmState, setConfirmState] = useState<{
     open: boolean;
@@ -872,21 +873,31 @@ function EduLogApp() {
   };
 
   const handleSaveGrade = async (grade: StudentGrade) => {
+    const mergeGrade = (prev: AppDataSnapshot): AppDataSnapshot => ({
+      ...prev,
+      grades: prev.grades.some((g) => g.id === grade.id)
+        ? prev.grades.map((g) => (g.id === grade.id ? grade : g))
+        : [...prev.grades, grade],
+    });
+
     if (mode === 'cloud') {
-      await cloudPutDoc('grades', grade);
-      setSnapshot((prev) => ({
-        ...prev,
-        grades: prev.grades.some((g) => g.id === grade.id)
-          ? prev.grades.map((g) => (g.id === grade.id ? grade : g))
-          : [...prev.grades, grade],
-      }));
+      // Optimistic state update so switching tabs/pages immediately reflects the saved score
+      setSnapshot(mergeGrade);
+      const prevTask = gradeWriteQueuesRef.current.get(grade.id) ?? Promise.resolve();
+      const nextTask = prevTask
+        .catch(() => {})
+        .then(() => cloudPutDoc('grades', grade))
+        .catch((err) => {
+          console.error('Failed to save grade:', err);
+          notify(
+            'error',
+            'Gagal menyimpan nilai ke cloud. Periksa koneksi internet Anda lalu coba lagi.',
+          );
+        });
+      gradeWriteQueuesRef.current.set(grade.id, nextTask);
+      await nextTask;
     } else {
-      updateLocal((prev) => ({
-        ...prev,
-        grades: prev.grades.some((g) => g.id === grade.id)
-          ? prev.grades.map((g) => (g.id === grade.id ? grade : g))
-          : [...prev.grades, grade],
-      }));
+      updateLocal(mergeGrade);
     }
   };
 

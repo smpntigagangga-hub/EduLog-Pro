@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Plus,
   Pencil,
@@ -98,6 +98,30 @@ export function GradebookView({
   const sortedStudents = useMemo(() => sortStudentsAlphabetically(students), [students]);
 
   const gradeMap = useMemo(() => new Map(grades.map((g) => [g.studentId, g])), [grades]);
+
+  // Synchronous latest-grade cache prevents rapid Tab/switch edits from overwriting earlier scores
+  const latestGradesRef = useRef<Map<string, StudentGrade>>(new Map());
+  useEffect(() => {
+    const next = new Map<string, StudentGrade>();
+    grades.forEach((g) => {
+      const local = latestGradesRef.current.get(g.studentId);
+      if (
+        local &&
+        local.classId === g.classId &&
+        (local.updatedAt || '').localeCompare(g.updatedAt || '') > 0
+      ) {
+        next.set(g.studentId, local);
+      } else {
+        next.set(g.studentId, g);
+      }
+    });
+    latestGradesRef.current.forEach((local, studentId) => {
+      if (!next.has(studentId) && activeClass && local.classId === activeClass.id) {
+        next.set(studentId, local);
+      }
+    });
+    latestGradesRef.current = next;
+  }, [grades, activeClass]);
 
   const currentTp = useMemo(
     () => tps.find((t) => t.id === activeTpId) || tps[0] || null,
@@ -307,16 +331,18 @@ export function GradebookView({
     const parsed = rawVal.trim() === '' ? null : Math.max(0, Math.min(100, Number(rawVal)));
     if (rawVal.trim() !== '' && Number.isNaN(parsed)) return;
 
-    const existing: StudentGrade = gradeMap.get(student.id) || {
-      id: `${activeClass.id}_${student.id}`,
-      ownerId: user.uid,
-      classId: activeClass.id,
-      studentId: student.id,
-      tpScores: {},
-      sts: null,
-      sas: null,
-      updatedAt: new Date().toISOString(),
-    };
+    const existing: StudentGrade =
+      latestGradesRef.current.get(student.id) ||
+      gradeMap.get(student.id) || {
+        id: `${activeClass.id}_${student.id}`,
+        ownerId: user.uid,
+        classId: activeClass.id,
+        studentId: student.id,
+        tpScores: {},
+        sts: null,
+        sas: null,
+        updatedAt: new Date().toISOString(),
+      };
 
     const prevTp = existing.tpScores[tpId] || { formative: {}, summative: {} };
     const nextGrade: StudentGrade = {
@@ -333,27 +359,32 @@ export function GradebookView({
       },
       updatedAt: new Date().toISOString(),
     };
+    latestGradesRef.current.set(student.id, nextGrade);
     await onSaveGrade(nextGrade);
   };
 
   const updateExamScore = async (student: Student, field: 'sts' | 'sas', rawVal: string) => {
     const parsed = rawVal.trim() === '' ? null : Math.max(0, Math.min(100, Number(rawVal)));
     if (rawVal.trim() !== '' && Number.isNaN(parsed)) return;
-    const existing: StudentGrade = gradeMap.get(student.id) || {
-      id: `${activeClass.id}_${student.id}`,
-      ownerId: user.uid,
-      classId: activeClass.id,
-      studentId: student.id,
-      tpScores: {},
-      sts: null,
-      sas: null,
-      updatedAt: new Date().toISOString(),
-    };
-    await onSaveGrade({
+    const existing: StudentGrade =
+      latestGradesRef.current.get(student.id) ||
+      gradeMap.get(student.id) || {
+        id: `${activeClass.id}_${student.id}`,
+        ownerId: user.uid,
+        classId: activeClass.id,
+        studentId: student.id,
+        tpScores: {},
+        sts: null,
+        sas: null,
+        updatedAt: new Date().toISOString(),
+      };
+    const nextGrade: StudentGrade = {
       ...existing,
       [field]: parsed,
       updatedAt: new Date().toISOString(),
-    });
+    };
+    latestGradesRef.current.set(student.id, nextGrade);
+    await onSaveGrade(nextGrade);
   };
 
   const handleExportCsv = () => {
@@ -584,19 +615,16 @@ export function GradebookView({
                               </td>
                               {currentTp.formativeColumns.map((col) => (
                                 <td key={`f-${col}`} className="py-2 px-1.5 text-center">
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    max={100}
-                                    defaultValue={tpEntry?.formative?.[col] ?? ''}
-                                    key={`${student.id}-${currentTp.id}-f-${col}-${tpEntry?.formative?.[col] ?? ''}`}
-                                    onBlur={(e) =>
+                                  <ScoreInputCell
+                                    key={`${student.id}-${currentTp.id}-f-${col}`}
+                                    value={tpEntry?.formative?.[col] ?? null}
+                                    onCommit={(val) =>
                                       updateScore(
                                         student,
                                         currentTp.id,
                                         'formative',
                                         col,
-                                        e.target.value,
+                                        val,
                                       )
                                     }
                                     className="w-20 px-2 py-1.5 text-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -660,19 +688,16 @@ export function GradebookView({
                             {currentTp.formativeColumns.map((col) => (
                               <label key={`mf-${col}`} className="text-[11px] text-slate-500">
                                 {col}
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={100}
-                                  defaultValue={tpEntry?.formative?.[col] ?? ''}
-                                  key={`m-${student.id}-${currentTp.id}-f-${col}-${tpEntry?.formative?.[col] ?? ''}`}
-                                  onBlur={(e) =>
+                                <ScoreInputCell
+                                  key={`m-${student.id}-${currentTp.id}-f-${col}`}
+                                  value={tpEntry?.formative?.[col] ?? null}
+                                  onCommit={(val) =>
                                     updateScore(
                                       student,
                                       currentTp.id,
                                       'formative',
                                       col,
-                                      e.target.value,
+                                      val,
                                     )
                                   }
                                   className="mt-1 w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-xs"
@@ -865,19 +890,16 @@ export function GradebookView({
                             key={`uh-c-${col}`}
                             className="py-2 px-1.5 text-center border-l border-slate-100 dark:border-slate-800/70"
                           >
-                            <input
-                              type="number"
-                              min={0}
-                              max={100}
-                              defaultValue={uhMap?.[col] ?? ''}
-                              key={`uh-${student.id}-${col}-${uhMap?.[col] ?? ''}`}
-                              onBlur={(e) =>
+                            <ScoreInputCell
+                              key={`uh-${activeClass.id}-${student.id}-${col}`}
+                              value={uhMap?.[col] ?? null}
+                              onCommit={(val) =>
                                 updateScore(
                                   student,
                                   SUMMATIVE_UH_KEY,
                                   'summative',
                                   col,
-                                  e.target.value,
+                                  val,
                                 )
                               }
                               className="w-16 px-2 py-1.5 text-center rounded-lg border border-emerald-200/80 dark:border-emerald-800/60 bg-white dark:bg-slate-800 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
@@ -888,24 +910,18 @@ export function GradebookView({
                           {summary.uhAvg ?? '-'}
                         </td>
                         <td className="py-2 px-1.5 text-center bg-sky-50/20 dark:bg-sky-950/10">
-                          <input
-                            type="number"
-                            min={0}
-                            max={100}
-                            defaultValue={g?.sts ?? ''}
-                            key={`sum-sts-${student.id}-${g?.sts ?? ''}`}
-                            onBlur={(e) => updateExamScore(student, 'sts', e.target.value)}
+                          <ScoreInputCell
+                            key={`sum-sts-${activeClass.id}-${student.id}`}
+                            value={g?.sts ?? null}
+                            onCommit={(val) => updateExamScore(student, 'sts', val)}
                             className="w-16 px-2 py-1.5 text-center rounded-lg border border-sky-200 dark:border-sky-800/70 bg-white dark:bg-slate-800 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-sky-500"
                           />
                         </td>
                         <td className="py-2 px-1.5 text-center bg-violet-50/20 dark:bg-violet-950/10 border-r border-slate-100 dark:border-slate-800">
-                          <input
-                            type="number"
-                            min={0}
-                            max={100}
-                            defaultValue={g?.sas ?? ''}
-                            key={`sum-sas-${student.id}-${g?.sas ?? ''}`}
-                            onBlur={(e) => updateExamScore(student, 'sas', e.target.value)}
+                          <ScoreInputCell
+                            key={`sum-sas-${activeClass.id}-${student.id}`}
+                            value={g?.sas ?? null}
+                            onCommit={(val) => updateExamScore(student, 'sas', val)}
                             className="w-16 px-2 py-1.5 text-center rounded-lg border border-violet-200 dark:border-violet-800/70 bg-white dark:bg-slate-800 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-violet-500"
                           />
                         </td>
@@ -990,19 +1006,16 @@ export function GradebookView({
                                 </button>
                               )}
                             </span>
-                            <input
-                              type="number"
-                              min={0}
-                              max={100}
-                              defaultValue={uhMap?.[col] ?? ''}
-                              key={`muh-${student.id}-${col}-${uhMap?.[col] ?? ''}`}
-                              onBlur={(e) =>
+                            <ScoreInputCell
+                              key={`muh-${activeClass.id}-${student.id}-${col}`}
+                              value={uhMap?.[col] ?? null}
+                              onCommit={(val) =>
                                 updateScore(
                                   student,
                                   SUMMATIVE_UH_KEY,
                                   'summative',
                                   col,
-                                  e.target.value,
+                                  val,
                                 )
                               }
                               className="mt-1 w-full px-2.5 py-2 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-white dark:bg-slate-800 font-mono text-xs"
@@ -1020,25 +1033,19 @@ export function GradebookView({
                       <div className="grid grid-cols-2 gap-2">
                         <label className="text-[11px] text-sky-700 dark:text-sky-300">
                           STS (Tengah Semester)
-                          <input
-                            type="number"
-                            min={0}
-                            max={100}
-                            defaultValue={g?.sts ?? ''}
-                            key={`msts-${student.id}-${g?.sts ?? ''}`}
-                            onBlur={(e) => updateExamScore(student, 'sts', e.target.value)}
+                          <ScoreInputCell
+                            key={`msts-${activeClass.id}-${student.id}`}
+                            value={g?.sts ?? null}
+                            onCommit={(val) => updateExamScore(student, 'sts', val)}
                             className="mt-1 w-full px-2.5 py-2 rounded-lg border border-sky-200 dark:border-sky-800/70 bg-white dark:bg-slate-800 font-mono text-xs text-slate-900 dark:text-white"
                           />
                         </label>
                         <label className="text-[11px] text-violet-700 dark:text-violet-300">
                           SAS (Akhir Semester)
-                          <input
-                            type="number"
-                            min={0}
-                            max={100}
-                            defaultValue={g?.sas ?? ''}
-                            key={`msas-${student.id}-${g?.sas ?? ''}`}
-                            onBlur={(e) => updateExamScore(student, 'sas', e.target.value)}
+                          <ScoreInputCell
+                            key={`msas-${activeClass.id}-${student.id}`}
+                            value={g?.sas ?? null}
+                            onCommit={(val) => updateExamScore(student, 'sas', val)}
                             className="mt-1 w-full px-2.5 py-2 rounded-lg border border-violet-200 dark:border-violet-800/70 bg-white dark:bg-slate-800 font-mono text-xs text-slate-900 dark:text-white"
                           />
                         </label>
@@ -1534,5 +1541,86 @@ export function GradebookView({
         </div>
       )}
     </div>
+  );
+}
+
+interface ScoreInputCellProps {
+  value: number | null;
+  onCommit: (rawVal: string) => void | Promise<void>;
+  className?: string;
+}
+
+function ScoreInputCell({ value, onCommit, className }: ScoreInputCellProps) {
+  const initialStr = value === null || value === undefined ? '' : String(value);
+  const [draft, setDraft] = useState<string>(initialStr);
+  const focusedRef = useRef(false);
+  const draftRef = useRef<string>(initialStr);
+  const dirtyRef = useRef(false);
+  const lastCommittedRef = useRef<string>(initialStr);
+  const timerRef = useRef<number | null>(null);
+  const onCommitRef = useRef(onCommit);
+
+  useEffect(() => {
+    onCommitRef.current = onCommit;
+  });
+
+  useEffect(() => {
+    const nextStr = value === null || value === undefined ? '' : String(value);
+    if (!focusedRef.current && !dirtyRef.current) {
+      setDraft(nextStr);
+      draftRef.current = nextStr;
+      lastCommittedRef.current = nextStr;
+    }
+  }, [value]);
+
+  const flushCommit = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (!dirtyRef.current) return;
+    const raw = draftRef.current.trim();
+    dirtyRef.current = false;
+    if (raw === lastCommittedRef.current) return;
+    lastCommittedRef.current = raw;
+    void onCommitRef.current(raw);
+  };
+
+  useEffect(() => {
+    return () => {
+      flushCommit();
+    };
+  }, []);
+
+  return (
+    <input
+      type="number"
+      min={0}
+      max={100}
+      value={draft}
+      onFocus={() => {
+        focusedRef.current = true;
+      }}
+      onChange={(e) => {
+        const next = e.target.value;
+        setDraft(next);
+        draftRef.current = next;
+        dirtyRef.current = true;
+        if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+        timerRef.current = window.setTimeout(() => {
+          flushCommit();
+        }, 350);
+      }}
+      onBlur={() => {
+        focusedRef.current = false;
+        flushCommit();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.currentTarget.blur();
+        }
+      }}
+      className={className}
+    />
   );
 }
