@@ -9,13 +9,18 @@ import {
   fetchCloudGlobalSettings,
   fetchCloudSnapshotForUser,
   fetchCloudUserProfile,
+  fetchPublicDeveloperProfile,
   fetchPublicHeroSlides,
+  loadCachedDeveloperProfile,
   loadCachedHeroSlides,
   loadLocalSnapshot,
+  mergeSettingsWithPublicDeveloper,
   resetLocalSnapshot,
+  saveCachedDeveloperProfile,
   saveCachedHeroSlides,
   saveCloudGlobalSettings,
   saveLocalSnapshot,
+  savePublicDeveloperProfile,
   savePublicHeroSlides,
   seedCloudMasterData,
   seedCloudWorkspaceForTeacher,
@@ -36,8 +41,10 @@ import { BkView, type BkAttendanceRow } from './components/BkView';
 import { F4PrintModal } from './components/F4PrintModal';
 import { ConfirmModal, ToastContainer, type ToastItem, type ToastType } from './components/Toast';
 import {
+  ADMIN_EMAIL,
   createSafeId,
   DEFAULT_GLOBAL_SETTINGS,
+  extractPublicDeveloperProfile,
   type AccountStatus,
   type AppDataSnapshot,
   type AttendanceSheet,
@@ -79,7 +86,13 @@ function EduLogApp() {
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [needsOnboarding, setNeedsOnboarding] = useState(false);
 
-  const [snapshot, setSnapshot] = useState<AppDataSnapshot>(() => loadLocalSnapshot());
+  const [snapshot, setSnapshot] = useState<AppDataSnapshot>(() => {
+    const local = loadLocalSnapshot();
+    const cachedDev = loadCachedDeveloperProfile();
+    return cachedDev
+      ? { ...local, settings: mergeSettingsWithPublicDeveloper(local.settings, cachedDev) }
+      : local;
+  });
   const [heroSlides, setHeroSlides] = useState<HeroSlide[]>(() => loadCachedHeroSlides());
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
@@ -140,11 +153,19 @@ function EduLogApp() {
     };
   }, [notify]);
 
-  // Initial Firebase connection probe, public hero slides fetch & auth subscription
+  // Initial Firebase connection probe, public landing branding fetch & auth subscription
   useEffect(() => {
     testConnection();
     fetchPublicHeroSlides().then((slides) => {
       setHeroSlides(slides);
+    });
+    fetchPublicDeveloperProfile().then(({ profile: pubDev }) => {
+      if (pubDev) {
+        setSnapshot((prev) => ({
+          ...prev,
+          settings: mergeSettingsWithPublicDeveloper(prev.settings, pubDev),
+        }));
+      }
     });
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       setFirebaseUser(fbUser);
@@ -159,10 +180,23 @@ function EduLogApp() {
             if (profile.status === 'active') {
               const cloudSnap = await fetchCloudSnapshotForUser(profile);
               setSnapshot(cloudSnap);
+              if (profile.role === 'admin' || profile.email === ADMIN_EMAIL) {
+                const { profile: pubDev, existsInCloud } = await fetchPublicDeveloperProfile();
+                const settingsDev = extractPublicDeveloperProfile(cloudSnap.settings);
+                if (!existsInCloud || !pubDev || settingsDev.updatedAt > pubDev.updatedAt) {
+                  savePublicDeveloperProfile(settingsDev).catch(() => {
+                    // non-fatal backfill; admin can also click Save manually
+                  });
+                }
+              }
             }
           } else {
             const gs = await fetchCloudGlobalSettings();
-            setSnapshot((prev) => ({ ...prev, settings: gs }));
+            const { profile: pubDev } = await fetchPublicDeveloperProfile();
+            setSnapshot((prev) => ({
+              ...prev,
+              settings: mergeSettingsWithPublicDeveloper(gs, pubDev),
+            }));
             setNeedsOnboarding(true);
           }
         } catch (err) {
@@ -321,12 +355,23 @@ function EduLogApp() {
         if (profile.status === 'active') {
           const cloudSnap = await fetchCloudSnapshotForUser(profile);
           setSnapshot(cloudSnap);
+          if (profile.role === 'admin' || profile.email === ADMIN_EMAIL) {
+            const { profile: pubDev, existsInCloud } = await fetchPublicDeveloperProfile();
+            const settingsDev = extractPublicDeveloperProfile(cloudSnap.settings);
+            if (!existsInCloud || !pubDev || settingsDev.updatedAt > pubDev.updatedAt) {
+              savePublicDeveloperProfile(settingsDev).catch(() => {});
+            }
+          }
           await appendCloudAuditLog(profile, 'LOGIN', 'Google Auth', 'Berhasil masuk ke EduLog Pro.');
         }
         notify('success', `Selamat datang, ${profile.fullName}!`);
       } else {
         const gs = await fetchCloudGlobalSettings();
-        setSnapshot((prev) => ({ ...prev, settings: gs }));
+        const { profile: pubDev } = await fetchPublicDeveloperProfile();
+        setSnapshot((prev) => ({
+          ...prev,
+          settings: mergeSettingsWithPublicDeveloper(gs, pubDev),
+        }));
         setNeedsOnboarding(true);
       }
     } catch (err) {
@@ -386,8 +431,12 @@ function EduLogApp() {
 
   const handleEnterDemo = (uid: string) => {
     const localSnap = loadLocalSnapshot();
-    const found = localSnap.users.find((u) => u.uid === uid) || localSnap.users[0];
-    setSnapshot(localSnap);
+    const cachedDev = loadCachedDeveloperProfile();
+    const mergedSnap = cachedDev
+      ? { ...localSnap, settings: mergeSettingsWithPublicDeveloper(localSnap.settings, cachedDev) }
+      : localSnap;
+    const found = mergedSnap.users.find((u) => u.uid === uid) || mergedSnap.users[0];
+    setSnapshot(mergedSnap);
     setCurrentUser(found);
     setMode('demo');
     setNeedsOnboarding(false);
@@ -997,21 +1046,52 @@ function EduLogApp() {
   };
 
   const handleSaveGlobalSettings = async (settings: GlobalSettings) => {
+    const updatedSettings: GlobalSettings = {
+      ...settings,
+      updatedAt: new Date().toISOString(),
+    };
+    const publicDev = extractPublicDeveloperProfile(updatedSettings);
     if (mode === 'cloud') {
-      await saveCloudGlobalSettings(settings);
-      if (currentUser) await appendCloudAuditLog(currentUser, 'UPDATE_SETTINGS', 'Global', `Mode registrasi: ${settings.registrationMode}`);
-      setSnapshot((prev) => ({ ...prev, settings }));
+      try {
+        await saveCloudGlobalSettings(updatedSettings);
+      } catch (err) {
+        console.error('Failed to save global settings:', err);
+        notify('error', 'Gagal menyimpan pengaturan ke cloud. Pastikan Anda login sebagai Admin & aturan database terbaru aktif.');
+        return;
+      }
+      if (currentUser) {
+        await appendCloudAuditLog(
+          currentUser,
+          'UPDATE_SETTINGS',
+          'Global',
+          `Mode registrasi: ${updatedSettings.registrationMode}`,
+        );
+      }
+      setSnapshot((prev) => ({ ...prev, settings: updatedSettings }));
     } else {
-      updateLocal((prev) => ({ ...prev, settings }));
-      if (currentUser) addLocalAudit(currentUser, 'UPDATE_SETTINGS', 'Global', `Mode registrasi: ${settings.registrationMode}.`);
+      updateLocal((prev) => ({ ...prev, settings: updatedSettings }));
+      saveCachedDeveloperProfile(publicDev);
+      if (currentUser) {
+        addLocalAudit(
+          currentUser,
+          'UPDATE_SETTINGS',
+          'Global',
+          `Mode registrasi: ${updatedSettings.registrationMode}.`,
+        );
+      }
     }
     try {
       const localSnap = loadLocalSnapshot();
-      saveLocalSnapshot({ ...localSnap, settings });
+      saveLocalSnapshot({ ...localSnap, settings: updatedSettings });
     } catch {
       // ignore local cache fallback error
     }
-    notify('success', 'Pengaturan global & profil pengembang berhasil diperbarui.');
+    notify(
+      'success',
+      mode === 'cloud'
+        ? 'Pengaturan global & profil pengembang berhasil disimpan ke cloud.'
+        : 'Profil pengembang disimpan di perangkat ini (Mode Demo). Untuk sinkron antar perangkat, login Google sebagai Admin.',
+    );
   };
 
   const handleSaveHeroSlides = async (slides: HeroSlide[]) => {
@@ -1230,7 +1310,12 @@ function EduLogApp() {
       onConfirm: () => {
         setConfirmState((s) => ({ ...s, open: false }));
         const fresh = resetLocalSnapshot();
-        setSnapshot(fresh);
+        const cachedDev = loadCachedDeveloperProfile();
+        setSnapshot(
+          cachedDev
+            ? { ...fresh, settings: mergeSettingsWithPublicDeveloper(fresh.settings, cachedDev) }
+            : fresh,
+        );
         if (currentUser) {
           const updated = fresh.users.find((u) => u.uid === currentUser.uid) || fresh.users[0];
           setCurrentUser(updated);

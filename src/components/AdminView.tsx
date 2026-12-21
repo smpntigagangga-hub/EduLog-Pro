@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Users,
   UserCheck,
@@ -123,6 +123,37 @@ export function AdminView({
   const [slidesDirty, setSlidesDirty] = useState(false);
   const [uploadingSlides, setUploadingSlides] = useState(false);
   const [savingSlides, setSavingSlides] = useState(false);
+
+  // Sync form fields if cloud settings finish loading after AdminView mounts
+  useEffect(() => {
+    setRegMode(snapshot.settings.registrationMode);
+    setDefF(snapshot.settings.defaultFormativeWeight);
+    setDefS(snapshot.settings.defaultSummativeWeight);
+    setDefKktp(snapshot.settings.defaultKktp);
+    setAnnouncement(snapshot.settings.announcement);
+    setDefAgency(snapshot.settings.defaultAgencyName);
+    setDefSchool(snapshot.settings.defaultSchoolName);
+    setDefAddr(snapshot.settings.defaultAddress);
+    setDevName(snapshot.settings.developerName ?? 'Indra Kusuma, M.Pd.');
+    setDevRole(snapshot.settings.developerRole ?? 'Guru & Pengembang Aplikasi');
+    setDevSchool(snapshot.settings.developerSchool ?? snapshot.settings.defaultSchoolName);
+    setDevEmail(snapshot.settings.developerEmail ?? '');
+    setDevPhone(snapshot.settings.developerPhone ?? '');
+    setDevWebsite(snapshot.settings.developerWebsite ?? '');
+    setDevBio(
+      snapshot.settings.developerBio ??
+        'Berdedikasi menghadirkan perangkat administrasi pendidikan digital yang praktis, rapi, dan ramah digunakan oleh guru di seluruh Indonesia.',
+    );
+    setDevPhotoUrl(snapshot.settings.developerPhotoUrl ?? '');
+    setDevPhotoFailedUrl(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [snapshot.settings.updatedAt]);
+
+  useEffect(() => {
+    if (!slidesDirty) {
+      setDraftSlides(heroSlides);
+    }
+  }, [heroSlides, slidesDirty]);
 
   // Master Data state
   const masterClasses = snapshot.masterClasses || [];

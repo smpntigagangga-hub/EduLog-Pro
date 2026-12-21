@@ -307,6 +307,34 @@ export interface PublicHeroConfig {
   updatedAt: string;
 }
 
+export interface PublicDeveloperProfile {
+  defaultSchoolName?: string;
+  developerName?: string;
+  developerRole?: string;
+  developerSchool?: string;
+  developerEmail?: string;
+  developerPhone?: string;
+  developerWebsite?: string;
+  developerBio?: string;
+  developerPhotoUrl?: string;
+  updatedAt: string;
+}
+
+export const extractPublicDeveloperProfile = (
+  settings: GlobalSettings,
+): PublicDeveloperProfile => ({
+  defaultSchoolName: (settings.defaultSchoolName ?? '').trim().slice(0, 200),
+  developerName: (settings.developerName ?? '').trim().slice(0, 120),
+  developerRole: (settings.developerRole ?? '').trim().slice(0, 120),
+  developerSchool: (settings.developerSchool ?? '').trim().slice(0, 160),
+  developerEmail: (settings.developerEmail ?? '').trim().slice(0, 254),
+  developerPhone: (settings.developerPhone ?? '').trim().slice(0, 40),
+  developerWebsite: (settings.developerWebsite ?? '').trim().slice(0, 300),
+  developerBio: (settings.developerBio ?? '').trim().slice(0, 600),
+  developerPhotoUrl: (settings.developerPhotoUrl ?? '').trim(),
+  updatedAt: settings.updatedAt || new Date().toISOString(),
+});
+
 export const MAX_DEVELOPER_PHOTO_DATA_URL_LENGTH = 120000;
 export const MAX_HERO_SLIDES = 6;
 export const MAX_HERO_SLIDE_DATA_URL_LENGTH = 110000;

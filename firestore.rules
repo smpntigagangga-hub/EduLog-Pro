@@ -131,6 +131,27 @@ service cloud.firestore {
         && isValidIsoDate(data.updatedAt);
     }
 
+    function isValidPublicDeveloper(data) {
+      return data.keys().hasAll(['updatedAt'])
+        && data.keys().hasOnly(['defaultSchoolName', 'developerName', 'developerRole', 'developerSchool', 'developerEmail', 'developerPhone', 'developerWebsite', 'developerBio', 'developerPhotoUrl', 'updatedAt'])
+        && (!('defaultSchoolName' in data) || (data.defaultSchoolName is string && data.defaultSchoolName.size() <= 200))
+        && (!('developerName' in data) || (data.developerName is string && data.developerName.size() <= 120))
+        && (!('developerRole' in data) || (data.developerRole is string && data.developerRole.size() <= 120))
+        && (!('developerSchool' in data) || (data.developerSchool is string && data.developerSchool.size() <= 160))
+        && (!('developerEmail' in data) || (data.developerEmail is string && data.developerEmail.size() <= 254))
+        && (!('developerPhone' in data) || (data.developerPhone is string && data.developerPhone.size() <= 40))
+        && (!('developerWebsite' in data) || (data.developerWebsite is string && data.developerWebsite.size() <= 300))
+        && (!('developerBio' in data) || (data.developerBio is string && data.developerBio.size() <= 600))
+        && (!('developerPhotoUrl' in data) || (
+          data.developerPhotoUrl is string && (
+            data.developerPhotoUrl == '' ||
+            (data.developerPhotoUrl.size() <= 500 && data.developerPhotoUrl.matches('^https?://.*')) ||
+            (data.developerPhotoUrl.size() <= 120000 && data.developerPhotoUrl.split(',')[0] in ['data:image/jpeg;base64', 'data:image/png;base64', 'data:image/webp;base64'])
+          )
+        ))
+        && isValidIsoDate(data.updatedAt);
+    }
+
     function isValidSchoolClass(data) {
       return data.keys().hasAll(['id', 'ownerId', 'name', 'academicYear', 'semester', 'educationLevel', 'subject', 'kktp', 'weights', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['id', 'ownerId', 'masterClassId', 'name', 'academicYear', 'semester', 'educationLevel', 'subject', 'teacherName', 'kktp', 'weights', 'createdAt', 'updatedAt'])
@@ -355,11 +376,14 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Public non-PII landing page branding (school hero slideshow)
+    // Public landing page branding (school hero slideshow & developer profile card)
     match /publicConfig/{docId} {
-      allow get: if docId == 'hero';
+      allow get: if docId == 'hero' || docId == 'developer';
       allow list: if false;
-      allow create, update: if docId == 'hero' && isAdmin() && isValidPublicHero(incoming());
+      allow create, update: if isAdmin() && (
+        (docId == 'hero' && isValidPublicHero(incoming())) ||
+        (docId == 'developer' && isValidPublicDeveloper(incoming()))
+      );
       allow delete: if false;
     }
 

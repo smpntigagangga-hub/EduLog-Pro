@@ -22,6 +22,7 @@ import {
   createSafeId,
   DEFAULT_GLOBAL_SETTINGS,
   DEFAULT_LETTERHEAD,
+  extractPublicDeveloperProfile,
   type AppDataSnapshot,
   type AttendanceSheet,
   type BkCase,
@@ -30,6 +31,7 @@ import {
   type LearningObjective,
   type MasterClass,
   type MasterStudent,
+  type PublicDeveloperProfile,
   type PublicHeroConfig,
   type SchoolClass,
   type Student,
@@ -43,6 +45,51 @@ import {
 const LOCAL_STORAGE_KEY = 'edulog_pro_local_db_v1';
 const DRAFT_PREFIX = 'edulog_pro_draft_';
 const HERO_SLIDES_CACHE_KEY = 'edulog_hero_slides_v1';
+const DEVELOPER_PROFILE_CACHE_KEY = 'edulog_developer_profile_v1';
+
+export function loadCachedDeveloperProfile(): PublicDeveloperProfile | null {
+  try {
+    const raw = localStorage.getItem(DEVELOPER_PROFILE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PublicDeveloperProfile>;
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.updatedAt !== 'string') return null;
+    return parsed as PublicDeveloperProfile;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCachedDeveloperProfile(profile: PublicDeveloperProfile): void {
+  try {
+    localStorage.setItem(DEVELOPER_PROFILE_CACHE_KEY, JSON.stringify(profile));
+  } catch {
+    // storage full fallback
+  }
+}
+
+export function mergeSettingsWithPublicDeveloper(
+  base: GlobalSettings,
+  dev: PublicDeveloperProfile | null,
+): GlobalSettings {
+  if (!dev) return base;
+  return {
+    ...base,
+    ...(dev.defaultSchoolName !== undefined && dev.defaultSchoolName !== ''
+      ? { defaultSchoolName: dev.defaultSchoolName }
+      : {}),
+    ...(dev.developerName !== undefined ? { developerName: dev.developerName } : {}),
+    ...(dev.developerRole !== undefined ? { developerRole: dev.developerRole } : {}),
+    ...(dev.developerSchool !== undefined ? { developerSchool: dev.developerSchool } : {}),
+    ...(dev.developerEmail !== undefined ? { developerEmail: dev.developerEmail } : {}),
+    ...(dev.developerPhone !== undefined ? { developerPhone: dev.developerPhone } : {}),
+    ...(dev.developerWebsite !== undefined ? { developerWebsite: dev.developerWebsite } : {}),
+    ...(dev.developerBio !== undefined ? { developerBio: dev.developerBio } : {}),
+    ...(dev.developerPhotoUrl !== undefined ? { developerPhotoUrl: dev.developerPhotoUrl } : {}),
+    ...(dev.updatedAt && (!base.updatedAt || dev.updatedAt > base.updatedAt)
+      ? { updatedAt: dev.updatedAt }
+      : {}),
+  };
+}
 
 export function loadCachedHeroSlides(): HeroSlide[] {
   try {
@@ -168,14 +215,53 @@ export async function fetchCloudUserProfile(uid: string): Promise<UserProfile | 
   }
 }
 
+export async function fetchPublicDeveloperProfile(): Promise<{
+  profile: PublicDeveloperProfile | null;
+  existsInCloud: boolean;
+}> {
+  try {
+    const snap = await getDoc(doc(db, 'publicConfig', 'developer'));
+    if (!snap.exists()) {
+      return { profile: loadCachedDeveloperProfile(), existsInCloud: false };
+    }
+    const data = snap.data() as PublicDeveloperProfile;
+    saveCachedDeveloperProfile(data);
+    return { profile: data, existsInCloud: true };
+  } catch {
+    return { profile: loadCachedDeveloperProfile(), existsInCloud: false };
+  }
+}
+
+export async function savePublicDeveloperProfile(
+  profile: PublicDeveloperProfile,
+): Promise<void> {
+  const path = 'publicConfig/developer';
+  try {
+    await setDoc(doc(db, 'publicConfig', 'developer'), profile);
+    saveCachedDeveloperProfile(profile);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 export async function fetchCloudGlobalSettings(): Promise<GlobalSettings> {
-  const path = 'settings/global';
   try {
     const snap = await getDoc(doc(db, 'settings', 'global'));
-    if (snap.exists()) return snap.data() as GlobalSettings;
-    return { ...DEFAULT_GLOBAL_SETTINGS };
+    if (snap.exists()) {
+      const data = snap.data() as GlobalSettings;
+      const dev = extractPublicDeveloperProfile(data);
+      saveCachedDeveloperProfile(dev);
+      return data;
+    }
+    return mergeSettingsWithPublicDeveloper(
+      { ...DEFAULT_GLOBAL_SETTINGS },
+      loadCachedDeveloperProfile(),
+    );
   } catch {
-    return { ...DEFAULT_GLOBAL_SETTINGS };
+    return mergeSettingsWithPublicDeveloper(
+      { ...DEFAULT_GLOBAL_SETTINGS },
+      loadCachedDeveloperProfile(),
+    );
   }
 }
 
@@ -202,13 +288,22 @@ export async function updateCloudUserProfile(
 
 export async function saveCloudGlobalSettings(settings: GlobalSettings): Promise<void> {
   const path = 'settings/global';
+  const updatedAt = new Date().toISOString();
+  const payload: GlobalSettings = {
+    ...settings,
+    updatedAt,
+  };
   try {
-    await setDoc(doc(db, 'settings', 'global'), {
-      ...settings,
-      updatedAt: new Date().toISOString(),
-    });
+    await setDoc(doc(db, 'settings', 'global'), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+  const publicDev = extractPublicDeveloperProfile(payload);
+  saveCachedDeveloperProfile(publicDev);
+  try {
+    await setDoc(doc(db, 'publicConfig', 'developer'), publicDev);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'publicConfig/developer');
   }
 }
 
