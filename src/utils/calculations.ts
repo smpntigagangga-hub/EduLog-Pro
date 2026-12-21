@@ -210,6 +210,107 @@ export function calculateStudentGradeSummary(
   };
 }
 
+export interface RapotRowSummary {
+  student: Student;
+  tpAvg: number | null;
+  stsScore: number | null;
+  sasScore: number | null;
+  rapotScore: number | null; // Math.round((TP + STS + SAS) / 3)
+  rapotScoreExact: number | null;
+  componentCount: number; // 0..3 (TP, STS, SAS)
+  lowestTps: TpCalculation[];
+  highestTps: TpCalculation[];
+  lowestDescription: string;
+  highestDescription: string;
+  isComplete: boolean;
+}
+
+function cleanTpPhrase(text: string): string {
+  return (text || '').trim().replace(/\.+$/, '').trim();
+}
+
+function joinIndonesianList(items: string[]): string {
+  const cleaned = items.map(cleanTpPhrase).filter(Boolean);
+  if (cleaned.length === 0) return '';
+  if (cleaned.length === 1) return cleaned[0];
+  if (cleaned.length === 2) return `${cleaned[0]} dan ${cleaned[1]}`;
+  return `${cleaned.slice(0, -1).join(', ')}, dan ${cleaned[cleaned.length - 1]}`;
+}
+
+export function calculateRapotRowSummary(
+  schoolClass: SchoolClass,
+  student: Student,
+  tps: LearningObjective[],
+  grade?: StudentGrade,
+): RapotRowSummary {
+  const base = calculateStudentGradeSummary(schoolClass, student, tps, grade);
+  const scoredTps = base.perTp.filter(
+    (p): p is TpCalculation & { tpFinal: number } => p.tpFinal !== null && Number.isFinite(p.tpFinal),
+  );
+
+  // Exact unrounded TP average so (TP + STS + SAS) / 3 matches manual Excel calculations closely
+  const tpAvgExact =
+    scoredTps.length > 0
+      ? scoredTps.reduce((sum, p) => sum + p.tpFinal, 0) / scoredTps.length
+      : null;
+  const tpAvg = tpAvgExact !== null ? Math.round(tpAvgExact * 10) / 10 : null;
+  const stsScore = base.stsScore;
+  const sasScore = base.sasScore;
+
+  const components: number[] = [];
+  if (tpAvgExact !== null) components.push(tpAvgExact);
+  if (stsScore !== null) components.push(stsScore);
+  if (sasScore !== null) components.push(sasScore);
+
+  const componentCount = components.length;
+  const rapotScoreExact =
+    componentCount > 0 ? components.reduce((sum, v) => sum + v, 0) / componentCount : null;
+  const rapotScore = rapotScoreExact !== null ? Math.round(rapotScoreExact) : null;
+
+  let lowestTps: TpCalculation[] = [];
+  let highestTps: TpCalculation[] = [];
+  let lowestDescription = 'Belum ada nilai TP yang dimasukkan.';
+  let highestDescription = 'Belum ada nilai TP yang dimasukkan.';
+
+  if (scoredTps.length > 0) {
+    const minVal = Math.min(...scoredTps.map((p) => p.tpFinal));
+    const maxVal = Math.max(...scoredTps.map((p) => p.tpFinal));
+    lowestTps = scoredTps.filter((p) => p.tpFinal === minVal);
+    highestTps = scoredTps.filter((p) => p.tpFinal === maxVal);
+
+    const lowPhrase = joinIndonesianList(lowestTps.map((t) => t.description));
+    const highPhrase = joinIndonesianList(highestTps.map((t) => t.description));
+
+    if (minVal === maxVal) {
+      if (minVal >= schoolClass.kktp) {
+        highestDescription = `Menunjukkan pemahaman dalam ${highPhrase}.`;
+        lowestDescription = `Sudah cukup baik dalam ${lowPhrase}.`;
+      } else {
+        lowestDescription = `Perlu bimbingan dalam ${lowPhrase}.`;
+        highestDescription = `Perlu peningkatan dalam ${highPhrase}.`;
+      }
+    } else {
+      lowestDescription = `Perlu bimbingan dalam ${lowPhrase}.`;
+      highestDescription = `Menunjukkan pemahaman dalam ${highPhrase}.`;
+    }
+  }
+
+  return {
+    student,
+    tpAvg,
+    stsScore,
+    sasScore,
+    rapotScore,
+    rapotScoreExact,
+    componentCount,
+    lowestTps,
+    highestTps,
+    lowestDescription,
+    highestDescription,
+    isComplete: rapotScore !== null && rapotScore >= schoolClass.kktp,
+  };
+}
+
 export function calculateAttendanceSummary(
   studentId: string,
   sheets: AttendanceSheet[],

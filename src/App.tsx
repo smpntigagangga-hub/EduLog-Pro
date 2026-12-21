@@ -36,6 +36,7 @@ import { AttendanceView } from './components/AttendanceView';
 import { GradebookView } from './components/GradebookView';
 import { JournalsView } from './components/JournalsView';
 import { LetterheadSettingsView } from './components/LetterheadSettingsView';
+import { RapotView } from './components/RapotView';
 import { AdminView } from './components/AdminView';
 import { BkView, type BkAttendanceRow } from './components/BkView';
 import { F4PrintModal } from './components/F4PrintModal';
@@ -1504,6 +1505,17 @@ function EduLogApp() {
             snapshot={snapshot}
             onSaveProfile={handleSaveProfile}
             onResetDemo={mode === 'demo' ? handleResetDemo : undefined}
+            notify={notify}
+          />
+        )}
+
+        {activeTab === 'rapot' && currentUser.role !== 'bk' && (
+          <RapotView
+            user={currentUser}
+            activeClass={activeClass}
+            students={classStudents}
+            tps={classTps}
+            grades={classGrades}
             notify={notify}
           />
         )}

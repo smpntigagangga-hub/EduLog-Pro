@@ -242,6 +242,7 @@ export type NavTab =
   | 'journals'
   | 'bk'
   | 'settings'
+  | 'rapot'
   | 'admin';
 
 export interface PrintOptions {
