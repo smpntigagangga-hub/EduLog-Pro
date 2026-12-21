@@ -29,10 +29,12 @@ import {
   calculateStudentGradeSummary,
   downloadCsvFile,
   getClassUhColumns,
+  getStudentUhScores,
   sortStudentsAlphabetically,
 } from '../utils/calculations';
 import {
   createSafeId,
+  LEGACY_SUMMATIVE_UH_KEY,
   SUMMATIVE_UH_KEY,
   type LearningObjective,
   type SchoolClass,
@@ -344,11 +346,18 @@ export function GradebookView({
         updatedAt: new Date().toISOString(),
       };
 
-    const prevTp = existing.tpScores[tpId] || { formative: {}, summative: {} };
+    const prevTp =
+      tpId === SUMMATIVE_UH_KEY
+        ? { formative: {}, summative: { ...getStudentUhScores(existing) } }
+        : existing.tpScores[tpId] || { formative: {}, summative: {} };
+    const cleanTpScores = { ...existing.tpScores };
+    if (LEGACY_SUMMATIVE_UH_KEY in cleanTpScores) {
+      delete cleanTpScores[LEGACY_SUMMATIVE_UH_KEY];
+    }
     const nextGrade: StudentGrade = {
       ...existing,
       tpScores: {
-        ...existing.tpScores,
+        ...cleanTpScores,
         [tpId]: {
           ...prevTp,
           [kind]: {
@@ -404,7 +413,7 @@ export function GradebookView({
     ];
     const rows = summaries.map(({ student, summary }) => {
       const g = gradeMap.get(student.id);
-      const uhMap = g?.tpScores?.[SUMMATIVE_UH_KEY]?.summative;
+      const uhMap = getStudentUhScores(g);
       return [
         student.nis,
         student.name,
@@ -872,7 +881,7 @@ export function GradebookView({
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800 tabular-nums">
                   {summaries.map(({ student, summary }, idx) => {
                     const g = gradeMap.get(student.id);
-                    const uhMap = g?.tpScores?.[SUMMATIVE_UH_KEY]?.summative;
+                    const uhMap = getStudentUhScores(g);
                     return (
                       <tr
                         key={student.id}
@@ -950,7 +959,7 @@ export function GradebookView({
             <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
               {summaries.map(({ student, summary }) => {
                 const g = gradeMap.get(student.id);
-                const uhMap = g?.tpScores?.[SUMMATIVE_UH_KEY]?.summative;
+                const uhMap = getStudentUhScores(g);
                 return (
                   <div key={student.id} className="p-4 space-y-3">
                     <div className="flex items-center justify-between gap-2">

@@ -76,7 +76,9 @@ export interface GradeWeights {
   dailyTestColumns?: string[]; // dynamic Ulangan Harian columns per class
 }
 
-export const SUMMATIVE_UH_KEY = '__sumatif_uh__';
+// Note: Firestore reserves map field names matching /^__.*__$/, so never wrap keys in double underscores.
+export const SUMMATIVE_UH_KEY = 'sumatif_uh';
+export const LEGACY_SUMMATIVE_UH_KEY = '__sumatif_uh__';
 export const DEFAULT_UH_COLUMNS = ['UH 1', 'UH 2'];
 
 export interface MasterClass {

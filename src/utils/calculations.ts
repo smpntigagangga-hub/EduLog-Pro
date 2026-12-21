@@ -1,5 +1,6 @@
 import {
   DEFAULT_UH_COLUMNS,
+  LEGACY_SUMMATIVE_UH_KEY,
   SUMMATIVE_UH_KEY,
   type AttendanceSheet,
   type LearningObjective,
@@ -14,6 +15,13 @@ export function getClassUhColumns(schoolClass: SchoolClass): string[] {
     return cols;
   }
   return [...DEFAULT_UH_COLUMNS];
+}
+
+export function getStudentUhScores(grade?: StudentGrade): Record<string, number | null> {
+  const current = grade?.tpScores?.[SUMMATIVE_UH_KEY]?.summative;
+  const legacy = grade?.tpScores?.[LEGACY_SUMMATIVE_UH_KEY]?.summative;
+  if (legacy && current) return { ...legacy, ...current };
+  return current || legacy || {};
 }
 
 export interface TpCalculation {
@@ -110,8 +118,8 @@ export function calculateStudentGradeSummary(
 
   // Dedicated Summative Assessment: dynamic Ulangan Harian (UH) + fixed STS + fixed SAS
   const uhColumns = getClassUhColumns(schoolClass);
-  const uhEntry = grade?.tpScores?.[SUMMATIVE_UH_KEY]?.summative;
-  const uhVals = uhColumns.map((col) => uhEntry?.[col] ?? null);
+  const uhEntry = getStudentUhScores(grade);
+  const uhVals = uhColumns.map((col) => uhEntry[col] ?? null);
   const uhAvg = averageNumbers(uhVals);
   const stsScore =
     typeof grade?.sts === 'number' && Number.isFinite(grade.sts) ? grade.sts : null;
@@ -257,9 +265,9 @@ export function calculateRapotRowSummary(
   const tpAvg = tpAvgExact !== null ? Math.round(tpAvgExact * 10) / 10 : null;
 
   const uhColumns = getClassUhColumns(schoolClass);
-  const uhEntry = grade?.tpScores?.[SUMMATIVE_UH_KEY]?.summative;
+  const uhEntry = getStudentUhScores(grade);
   const validUhVals = uhColumns
-    .map((col) => uhEntry?.[col] ?? null)
+    .map((col) => uhEntry[col] ?? null)
     .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
   const legacySummativeVals = base.perTp
     .map((p) => p.summativeAvg)

@@ -873,28 +873,79 @@ function EduLogApp() {
   };
 
   const handleSaveGrade = async (grade: StudentGrade) => {
+    // Sanitize payload for Cloud Firestore: strip reserved /^__.*__$/ field names and undefined values
+    const sanitizedTpScores: StudentGrade['tpScores'] = {};
+    const rawTpScores = grade.tpScores || {};
+    const legacyUh = rawTpScores['__sumatif_uh__']?.summative;
+    for (const [key, entry] of Object.entries(rawTpScores)) {
+      if (!entry || /^__.*__$/.test(key)) continue;
+      const cleanFormative: Record<string, number | null> = {};
+      const cleanSummative: Record<string, number | null> = {};
+      for (const [col, val] of Object.entries(entry.formative || {})) {
+        if (!/^__.*__$/.test(col)) {
+          cleanFormative[col] =
+            typeof val === 'number' && Number.isFinite(val) ? val : null;
+        }
+      }
+      for (const [col, val] of Object.entries(entry.summative || {})) {
+        if (!/^__.*__$/.test(col)) {
+          cleanSummative[col] =
+            typeof val === 'number' && Number.isFinite(val) ? val : null;
+        }
+      }
+      sanitizedTpScores[key] = { formative: cleanFormative, summative: cleanSummative };
+    }
+    if (legacyUh) {
+      const mergedSummative: Record<string, number | null> = {
+        ...(sanitizedTpScores['sumatif_uh']?.summative || {}),
+      };
+      for (const [col, val] of Object.entries(legacyUh)) {
+        if (!/^__.*__$/.test(col) && mergedSummative[col] === undefined) {
+          mergedSummative[col] =
+            typeof val === 'number' && Number.isFinite(val) ? val : null;
+        }
+      }
+      sanitizedTpScores['sumatif_uh'] = { formative: {}, summative: mergedSummative };
+    }
+
+    const cleanGrade: StudentGrade = {
+      id: grade.id,
+      ownerId: grade.ownerId,
+      classId: grade.classId,
+      studentId: grade.studentId,
+      tpScores: sanitizedTpScores,
+      sts: typeof grade.sts === 'number' && Number.isFinite(grade.sts) ? grade.sts : null,
+      sas: typeof grade.sas === 'number' && Number.isFinite(grade.sas) ? grade.sas : null,
+      updatedAt: grade.updatedAt || new Date().toISOString(),
+    };
+
     const mergeGrade = (prev: AppDataSnapshot): AppDataSnapshot => ({
       ...prev,
-      grades: prev.grades.some((g) => g.id === grade.id)
-        ? prev.grades.map((g) => (g.id === grade.id ? grade : g))
-        : [...prev.grades, grade],
+      grades: prev.grades.some((g) => g.id === cleanGrade.id)
+        ? prev.grades.map((g) => (g.id === cleanGrade.id ? cleanGrade : g))
+        : [...prev.grades, cleanGrade],
     });
 
     if (mode === 'cloud') {
       // Optimistic state update so switching tabs/pages immediately reflects the saved score
       setSnapshot(mergeGrade);
-      const prevTask = gradeWriteQueuesRef.current.get(grade.id) ?? Promise.resolve();
+      const prevTask = gradeWriteQueuesRef.current.get(cleanGrade.id) ?? Promise.resolve();
       const nextTask = prevTask
         .catch(() => {})
-        .then(() => cloudPutDoc('grades', grade))
+        .then(() => cloudPutDoc('grades', cleanGrade))
         .catch((err) => {
           console.error('Failed to save grade:', err);
-          notify(
-            'error',
-            'Gagal menyimpan nilai ke cloud. Periksa koneksi internet Anda lalu coba lagi.',
-          );
+          let detail = 'Periksa koneksi internet Anda lalu coba lagi.';
+          try {
+            const rawMsg = err instanceof Error ? err.message : String(err);
+            const parsed = JSON.parse(rawMsg);
+            if (parsed?.error) detail = String(parsed.error);
+          } catch {
+            if (err instanceof Error && err.message) detail = err.message;
+          }
+          notify('error', `Gagal menyimpan nilai ke cloud: ${detail}`);
         });
-      gradeWriteQueuesRef.current.set(grade.id, nextTask);
+      gradeWriteQueuesRef.current.set(cleanGrade.id, nextTask);
       await nextTask;
     } else {
       updateLocal(mergeGrade);
