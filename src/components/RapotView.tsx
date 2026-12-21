@@ -139,13 +139,13 @@ export function RapotView({
 
   const stats = useMemo(() => {
     const scored = rows.filter((r) => r.rapotScore !== null);
-    const complete3 = rows.filter((r) => r.componentCount === 3).length;
+    const complete4 = rows.filter((r) => r.componentCount === 4).length;
     const avg =
       scored.length > 0
         ? Math.round((scored.reduce((s, r) => s + (r.rapotScore ?? 0), 0) / scored.length) * 10) / 10
         : null;
     const tuntas = scored.filter((r) => r.isComplete).length;
-    return { total: rows.length, complete3, avg, tuntas };
+    return { total: rows.length, complete4, avg, tuntas };
   }, [rows]);
 
   const handleExportExcel = async () => {
@@ -385,7 +385,7 @@ export function RapotView({
           </h2>
           <p className="text-xs sm:text-sm text-emerald-50/90 max-w-2xl">
             {activeClass.subject} · Semester {activeClass.semester} {activeClass.academicYear} · Rumus Nilai Akhir:{' '}
-            <strong>(Rata-rata TP + STS + SAS) ÷ 3</strong>
+            <strong>(Rata-rata TP + Rata-rata UH + STS + SAS) ÷ 4</strong>
           </p>
         </div>
 
@@ -429,9 +429,9 @@ export function RapotView({
             <CheckCircle2 className="w-5 h-5" />
           </div>
           <div>
-            <div className="text-xs text-slate-500 dark:text-slate-400">Komponen Lengkap (3/3)</div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">Komponen Lengkap (4/4)</div>
             <div className="font-display text-xl font-extrabold text-slate-900 dark:text-white tabular-nums">
-              {stats.complete3}/{stats.total}
+              {stats.complete4}/{stats.total}
             </div>
           </div>
         </div>
@@ -521,7 +521,7 @@ export function RapotView({
               onChange={(e) => setShowBreakdown(e.target.checked)}
               className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
             />
-            <span>Lihat rincian TP · STS · SAS</span>
+            <span>Lihat rincian TP · UH · STS · SAS</span>
           </label>
         </div>
       </div>
@@ -670,11 +670,12 @@ function StudentRapotRows({
           {showBreakdown && (
             <div className="mt-1 text-[10px] leading-tight opacity-85 space-y-0.5 tabular-nums whitespace-nowrap">
               <div>TP: {row.tpAvg !== null ? row.tpAvg : '-'}</div>
+              <div>UH: {row.uhAvg !== null ? row.uhAvg : '-'}</div>
               <div>STS: {row.stsScore !== null ? row.stsScore : '-'}</div>
               <div>SAS: {row.sasScore !== null ? row.sasScore : '-'}</div>
-              {row.componentCount > 0 && row.componentCount < 3 && (
+              {row.componentCount > 0 && row.componentCount < 4 && (
                 <div className="font-bold text-amber-700 dark:text-amber-300">
-                  ({row.componentCount}/3 terisi)
+                  ({row.componentCount}/4 terisi)
                 </div>
               )}
             </div>

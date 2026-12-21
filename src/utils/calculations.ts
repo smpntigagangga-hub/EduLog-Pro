@@ -213,11 +213,12 @@ export function calculateStudentGradeSummary(
 export interface RapotRowSummary {
   student: Student;
   tpAvg: number | null;
+  uhAvg: number | null;
   stsScore: number | null;
   sasScore: number | null;
-  rapotScore: number | null; // Math.round((TP + STS + SAS) / 3)
+  rapotScore: number | null; // Math.round((TP + UH + STS + SAS) / 4)
   rapotScoreExact: number | null;
-  componentCount: number; // 0..3 (TP, STS, SAS)
+  componentCount: number; // 0..4 (TP, UH, STS, SAS)
   lowestTps: TpCalculation[];
   highestTps: TpCalculation[];
   lowestDescription: string;
@@ -248,17 +249,35 @@ export function calculateRapotRowSummary(
     (p): p is TpCalculation & { tpFinal: number } => p.tpFinal !== null && Number.isFinite(p.tpFinal),
   );
 
-  // Exact unrounded TP average so (TP + STS + SAS) / 3 matches manual Excel calculations closely
+  // Exact unrounded averages so (TP + UH + STS + SAS) / 4 matches manual Excel calculations
   const tpAvgExact =
     scoredTps.length > 0
       ? scoredTps.reduce((sum, p) => sum + p.tpFinal, 0) / scoredTps.length
       : null;
   const tpAvg = tpAvgExact !== null ? Math.round(tpAvgExact * 10) / 10 : null;
+
+  const uhColumns = getClassUhColumns(schoolClass);
+  const uhEntry = grade?.tpScores?.[SUMMATIVE_UH_KEY]?.summative;
+  const validUhVals = uhColumns
+    .map((col) => uhEntry?.[col] ?? null)
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+  const legacySummativeVals = base.perTp
+    .map((p) => p.summativeAvg)
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+  const uhAvgExact =
+    validUhVals.length > 0
+      ? validUhVals.reduce((sum, v) => sum + v, 0) / validUhVals.length
+      : legacySummativeVals.length > 0
+        ? legacySummativeVals.reduce((sum, v) => sum + v, 0) / legacySummativeVals.length
+        : null;
+  const uhAvg = uhAvgExact !== null ? Math.round(uhAvgExact * 10) / 10 : null;
+
   const stsScore = base.stsScore;
   const sasScore = base.sasScore;
 
   const components: number[] = [];
   if (tpAvgExact !== null) components.push(tpAvgExact);
+  if (uhAvgExact !== null) components.push(uhAvgExact);
   if (stsScore !== null) components.push(stsScore);
   if (sasScore !== null) components.push(sasScore);
 
@@ -298,6 +317,7 @@ export function calculateRapotRowSummary(
   return {
     student,
     tpAvg,
+    uhAvg,
     stsScore,
     sasScore,
     rapotScore,
