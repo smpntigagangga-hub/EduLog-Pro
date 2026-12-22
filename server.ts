@@ -771,6 +771,36 @@ async function startServer() {
     required: ['steps'],
   };
 
+  const MATRIX_TP_FILTER_SCHEMA = {
+    type: 'object',
+    properties: {
+      summary: {
+        type: 'string',
+        description: 'Ringkasan singkat (1 kalimat) hasil pemilihan TP yang sesuai elemen pada baris ini.',
+      },
+      evaluations: {
+        type: 'array',
+        description: 'Evaluasi untuk SETIAP tpId input tanpa ada yang terlewat.',
+        items: {
+          type: 'object',
+          properties: {
+            tpId: { type: 'string', description: 'HARUS persis sama dengan id TP pada input.' },
+            isMatch: {
+              type: 'boolean',
+              description: 'true jika kompetensi utama/aktivitas dominan TP benar-benar sesuai dengan elemen dan CP pada baris ini; false jika lebih cocok ke elemen lain atau tidak relevan.',
+            },
+            reason: {
+              type: 'string',
+              description: 'Alasan singkat (maksimal 15 kata) mengapa TP cocok atau tidak cocok dengan elemen.',
+            },
+          },
+          required: ['tpId', 'isMatch', 'reason'],
+        },
+      },
+    },
+    required: ['summary', 'evaluations'],
+  };
+
   const TP_ATP_JOBS = new Map<string, CalendarJobRecord>();
   const pruneTpAtpJobs = () => {
     const now = Date.now();
@@ -1423,6 +1453,131 @@ async function startServer() {
       }
 
       return { ok: true, statusCode: 200, data: { steps } };
+    });
+  });
+
+  app.post('/api/tp-atp/filter-matrix-tps/start', express.json({ limit: '512kb' }), (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const subject = String(body.subject ?? 'Umum').trim().slice(0, 120);
+    const phase = String(body.phase ?? '').trim().slice(0, 20);
+    const className = String(body.className ?? '').trim().slice(0, 80);
+    const element = String(body.element ?? '').trim().slice(0, 160);
+    const cpText = String(body.cpText ?? '').trim().slice(0, 4000);
+    const materialNames = Array.isArray(body.materialNames)
+      ? body.materialNames.map((m) => String(m ?? '').trim().slice(0, 200)).filter(Boolean).slice(0, 20)
+      : [];
+    const rawTps = Array.isArray(body.tps) ? body.tps : [];
+    const tps = rawTps
+      .slice(0, 60)
+      .map((t) => {
+        const obj = (t || {}) as Record<string, unknown>;
+        return {
+          id: String(obj.id ?? '').trim().slice(0, 160),
+          code: String(obj.code ?? '').trim().slice(0, 40),
+          description: String(obj.description ?? '').trim().slice(0, 600),
+          indicators: String(obj.indicators ?? '').trim().slice(0, 400),
+        };
+      })
+      .filter((t) => t.id && t.description);
+
+    if (!element && !cpText) {
+      res.status(400).json({ error: 'Isi kolom Elemen atau CP terlebih dahulu agar AI dapat menyaring TP yang sesuai.' });
+      return;
+    }
+    if (tps.length === 0) {
+      res.status(400).json({ error: 'Belum ada TP yang terhubung dengan materi esensial yang dipilih.' });
+      return;
+    }
+
+    const allowedIds = new Set(tps.map((t) => t.id));
+
+    startTpAtpJob(res, async (ai) => {
+      const systemInstruction = [
+        'Anda adalah analis kesesuaian Tujuan Pembelajaran (TP) Kurikulum Merdeka untuk aplikasi EduLog Pro.',
+        'Tugas Anda: menyaring daftar TP dari suatu materi esensial agar HANYA TP yang benar-benar sesuai dengan ELEMEN dan CP pada baris tabel ini yang diberi nilai isMatch = true.',
+        'PRINSIP ANALISIS SUBSTANSI (WAJIB):',
+        '1. Nilai setiap TP SATU PER SATU berdasarkan aktivitas belajar dan kompetensi UTAMA yang dominan — jangan hanya mencocokkan kata yang muncul sepintas!',
+        '2. Untuk Bahasa Indonesia (jika relevan):',
+        '   - Menyimak: fokus teks aural/lisan yang didengarkan atau dibacakan (memahami, mengidentifikasi, menganalisis, menyimpulkan simakan).',
+        '   - Membaca dan Memirsa: fokus teks tulis, cetak, digital, grafik, gambar, atau video yang dibaca/dipirsa.',
+        '   - Berbicara dan Mempresentasikan: fokus menyampaikan gagasan lisan, berdiskusi, berargumentasi, menceritakan kembali, mempresentasikan.',
+        '   - Menulis: fokus merancang, menyusun, mengembangkan, menulis, menyunting, merevisi karya tulis.',
+        '   (Jika satu TP menggabungkan keterampilan umum seperti "berdasarkan teks yang dibaca, didengar, atau disimak", tetap evaluasi kompetensi/tujuan utamanya dan apakah sangat relevan dengan elemen/CP baris ini.)',
+        '3. Untuk mata pelajaran lain (Matematika, IPA, IPS, Informatika, Bahasa Inggris, dll.), gunakan nama elemen dan rumusan CP dari input sebagai acuan utama.',
+        '4. SANGAT WAJIB: tidak semua TP harus cocok! Bisa saja dari 5 TP hanya 1, 2, 3, atau bahkan 0 TP yang cocok dengan elemen tersebut. Jangan memaksakan TP yang jelas milik elemen lain menjadi true.',
+        '5. Evaluasi SELURUH tpId pada input tanpa terlewat satu pun dan berikan alasan singkat (maksimal 15 kata) yang jelas dalam Bahasa Indonesia.',
+      ].join('\n');
+
+      const prompt = JSON.stringify({
+        mataPelajaran: subject,
+        fase: phase || undefined,
+        kelas: className || undefined,
+        elemenTarget: element || '(Tidak diisi)',
+        cpTarget: cpText || '(Tidak diisi)',
+        materiEsensial: materialNames,
+        daftarTp: tps,
+      });
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-3.5-flash-lite',
+        system_instruction: systemInstruction,
+        input: `Saring TP berikut yang benar-benar sesuai dengan elemen dan CP target:\n${prompt}`,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: MATRIX_TP_FILTER_SCHEMA,
+        },
+      });
+
+      const rawJson = (interaction.output_text || '').trim();
+      if (!rawJson) {
+        return { ok: false, statusCode: 502, error: 'AI tidak mengembalikan hasil analisis kesesuaian TP.' };
+      }
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(rawJson) as Record<string, unknown>;
+      } catch {
+        return { ok: false, statusCode: 502, error: 'Respons analisis TP dari AI tidak valid. Silakan coba lagi.' };
+      }
+
+      const rawEvals = Array.isArray(parsed.evaluations) ? parsed.evaluations : [];
+      const seen = new Set<string>();
+      const evaluations = rawEvals
+        .map((item) => {
+          const obj = (item || {}) as Record<string, unknown>;
+          const tpId = String(obj.tpId ?? '').trim();
+          if (!allowedIds.has(tpId) || seen.has(tpId)) return null;
+          seen.add(tpId);
+          return {
+            tpId,
+            isMatch: Boolean(obj.isMatch),
+            reason: String(obj.reason ?? '').trim().slice(0, 180),
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+      if (evaluations.length === 0) {
+        return { ok: false, statusCode: 502, error: 'AI tidak menghasilkan evaluasi TP yang valid.' };
+      }
+
+      // Ensure every input TP has an evaluation entry
+      tps.forEach((tp) => {
+        if (!seen.has(tp.id)) {
+          evaluations.push({
+            tpId: tp.id,
+            isMatch: false,
+            reason: 'Belum dinilai sesuai elemen oleh AI; periksa manual jika relevan.',
+          });
+        }
+      });
+
+      const matchedIds = evaluations.filter((e) => e.isMatch).map((e) => e.tpId);
+      const summary =
+        String(parsed.summary ?? '').trim().slice(0, 300) ||
+        `${matchedIds.length} dari ${tps.length} TP dinilai sesuai dengan elemen "${element || 'target'}".`;
+
+      return { ok: true, statusCode: 200, data: { summary, matchedIds, evaluations } };
     });
   });
 

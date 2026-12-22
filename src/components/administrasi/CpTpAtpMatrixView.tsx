@@ -69,6 +69,9 @@ function normalizeDocForMatrix(doc: TpAtpMappingDoc): TpAtpMappingDoc {
           selectedTpIds: Array.isArray(r.selectedTpIds) ? r.selectedTpIds : [],
           excludedTpIds: Array.isArray(r.excludedTpIds) ? r.excludedTpIds : [],
           atpSteps: Array.isArray(r.atpSteps) ? r.atpSteps : [],
+          ...(r.aiFilteredAt ? { aiFilteredAt: r.aiFilteredAt } : {}),
+          ...(r.aiFilterSummary ? { aiFilterSummary: r.aiFilterSummary } : {}),
+          ...(r.aiTpReasons && typeof r.aiTpReasons === 'object' ? { aiTpReasons: r.aiTpReasons } : {}),
           updatedAt: r.updatedAt || new Date().toISOString(),
         }))
       : [createEmptyMatrixRow()],
@@ -117,6 +120,8 @@ export function CpTpAtpMatrixView({
   const [isDirty, setIsDirty] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [generatingRowId, setGeneratingRowId] = useState<string | null>(null);
+  const [filteringRowId, setFilteringRowId] = useState<string | null>(null);
+  const [filterProgressText, setFilterProgressText] = useState('');
   const [generatingAll, setGeneratingAll] = useState(false);
   const [genProgressText, setGenProgressText] = useState('');
   const [openTpFilterRowId, setOpenTpFilterRowId] = useState<string | null>(null);
@@ -124,6 +129,7 @@ export function CpTpAtpMatrixView({
   const [confirmRegenRowId, setConfirmRegenRowId] = useState<string | null>(null);
   const [aiErrorBanner, setAiErrorBanner] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const filterAbortRef = useRef<AbortController | null>(null);
 
   // Sync initial loaded doc from Firestore if we started with an empty unsaved doc
   const hydratedOnceRef = useRef(matrixDocs.length > 0);
@@ -134,7 +140,10 @@ export function CpTpAtpMatrixView({
     }
   }, [matrixDocs, isDirty]);
 
-  useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(() => () => {
+    abortRef.current?.abort();
+    filterAbortRef.current?.abort();
+  }, []);
 
   const rows = doc.matrixRows || [];
   const docExistsSaved = matrixDocs.some((d) => d.id === doc.id);
@@ -247,21 +256,40 @@ export function CpTpAtpMatrixView({
     if (!materialId) return;
     const mat = materialMap.get(materialId);
     if (!mat) return;
-    updateRow(rowId, (r) => {
-      if (r.materialIds.includes(materialId)) return r;
-      const nextIds = [...r.materialIds, materialId];
-      const nextNames = nextIds.map((id) => materialMap.get(id)?.name || '').filter(Boolean);
-      const activeIds = getActiveTpsForMatrixRow(
-        { materialIds: nextIds, excludedTpIds: r.excludedTpIds },
-        tps,
-      ).map((tp) => tp.id);
-      return {
-        ...r,
-        materialIds: nextIds,
-        materialNames: nextNames,
-        selectedTpIds: activeIds,
-      };
-    });
+    const currentRow = (doc.matrixRows || []).find((r) => r.id === rowId);
+    if (!currentRow || currentRow.materialIds.includes(materialId)) return;
+
+    const nextIds = [...currentRow.materialIds, materialId];
+    const nextNames = nextIds.map((id) => materialMap.get(id)?.name || '').filter(Boolean);
+    const activeIds = getActiveTpsForMatrixRow(
+      { materialIds: nextIds, excludedTpIds: currentRow.excludedTpIds },
+      tps,
+    ).map((tp) => tp.id);
+
+    const updatedRow: CpTpAtpMatrixRow = {
+      ...currentRow,
+      materialIds: nextIds,
+      materialNames: nextNames,
+      selectedTpIds: activeIds,
+      aiFilteredAt: undefined,
+      aiFilterSummary: undefined,
+      updatedAt: new Date().toISOString(),
+    };
+
+    updateRow(rowId, () => updatedRow);
+
+    const linkedCount = getLinkedTpsForMaterials(nextIds, tps).length;
+    if (linkedCount > 0) {
+      if (currentRow.element.trim() || currentRow.cpText.trim()) {
+        // Automatically analyze & filter TPs matching this row's Element/CP via AI
+        void runFilterRowTps(updatedRow);
+      } else {
+        notify(
+          'info',
+          'Isi kolom Elemen atau CP lalu klik "Filter TP (AI)" agar AI hanya menampilkan TP yang sesuai elemen.',
+        );
+      }
+    }
   };
 
   const handleRemoveMaterialFromRow = (rowId: string, materialId: string) => {
@@ -270,6 +298,12 @@ export function CpTpAtpMatrixView({
       const nextNames = nextIds.map((id) => materialMap.get(id)?.name || '').filter(Boolean);
       const linkedSet = new Set(getLinkedTpsForMaterials(nextIds, tps).map((t) => t.id));
       const nextExcluded = (r.excludedTpIds || []).filter((id) => linkedSet.has(id));
+      const nextReasons: Record<string, string> = {};
+      if (r.aiTpReasons) {
+        Object.entries(r.aiTpReasons).forEach(([k, v]) => {
+          if (linkedSet.has(k)) nextReasons[k] = v;
+        });
+      }
       const activeIds = getActiveTpsForMatrixRow(
         { materialIds: nextIds, excludedTpIds: nextExcluded },
         tps,
@@ -280,6 +314,8 @@ export function CpTpAtpMatrixView({
         materialNames: nextNames,
         excludedTpIds: nextExcluded,
         selectedTpIds: activeIds,
+        aiTpReasons: Object.keys(nextReasons).length > 0 ? nextReasons : undefined,
+        ...(nextIds.length === 0 ? { aiFilteredAt: undefined, aiFilterSummary: undefined } : {}),
       };
     });
   };
@@ -321,6 +357,9 @@ export function CpTpAtpMatrixView({
         selectedTpIds: activeTps.map((tp) => tp.id),
         excludedTpIds: (r.excludedTpIds || []).slice(0, 100),
         atpSteps: (r.atpSteps || []).map((s) => s.trim()).filter(Boolean).slice(0, 12),
+        ...(r.aiFilteredAt ? { aiFilteredAt: r.aiFilteredAt } : {}),
+        ...(r.aiFilterSummary ? { aiFilterSummary: r.aiFilterSummary } : {}),
+        ...(r.aiTpReasons && Object.keys(r.aiTpReasons).length > 0 ? { aiTpReasons: r.aiTpReasons } : {}),
         updatedAt: r.updatedAt || now,
       };
     });
@@ -450,6 +489,98 @@ export function CpTpAtpMatrixView({
     return true;
   };
 
+  const runFilterRowTps = async (row: CpTpAtpMatrixRow): Promise<boolean> => {
+    const linkedTps = getLinkedTpsForMaterials(row.materialIds, tps);
+    if (linkedTps.length === 0) {
+      notify('warning', 'Belum ada TP yang terhubung ke materi esensial pada baris ini.');
+      return false;
+    }
+    if (!row.element.trim() && !row.cpText.trim()) {
+      notify('warning', 'Isi kolom Elemen atau CP terlebih dahulu agar AI dapat menyaring TP yang sesuai.');
+      return false;
+    }
+
+    setAiErrorBanner(null);
+    setFilteringRowId(row.id);
+    setFilterProgressText('AI menganalisis kesesuaian TP dengan elemen...');
+    filterAbortRef.current?.abort();
+    const controller = new AbortController();
+    filterAbortRef.current = controller;
+
+    const matNames = row.materialIds
+      .map((id, idx) => materialMap.get(id)?.name || row.materialNames?.[idx] || '')
+      .filter(Boolean);
+
+    const res = await runTpAtpAsyncJob<{
+      summary: string;
+      matchedIds: string[];
+      evaluations: Array<{ tpId: string; isMatch: boolean; reason: string }>;
+    }>(
+      '/api/tp-atp/filter-matrix-tps/start',
+      {
+        subject: doc.subject,
+        phase: doc.phase,
+        className: doc.className || '',
+        element: row.element,
+        cpText: row.cpText,
+        materialNames: matNames,
+        tps: linkedTps.map((tp) => ({
+          id: tp.id,
+          code: tp.code,
+          description: tp.description,
+          indicators: tp.indicators || '',
+        })),
+      },
+      (sec) => setFilterProgressText(`Menganalisis kesesuaian TP dengan elemen... (${sec} dtk)`),
+      controller.signal,
+    );
+
+    setFilteringRowId(null);
+    setFilterProgressText('');
+
+    if (!res.ok) {
+      setAiErrorBanner(res.error);
+      notify('warning', res.error);
+      return false;
+    }
+
+    const matchedSet = new Set(res.data.matchedIds || []);
+    const reasonsMap: Record<string, string> = {};
+    (res.data.evaluations || []).forEach((ev) => {
+      if (ev.tpId && ev.reason) {
+        reasonsMap[ev.tpId] = ev.reason;
+      }
+    });
+    const nextExcluded = linkedTps.filter((tp) => !matchedSet.has(tp.id)).map((tp) => tp.id);
+    const matchedIdsClean = linkedTps.filter((tp) => matchedSet.has(tp.id)).map((tp) => tp.id);
+    const now = new Date().toISOString();
+    const summaryText =
+      res.data.summary ||
+      `${matchedIdsClean.length} dari ${linkedTps.length} TP cocok dengan elemen "${row.element || 'baris ini'}".`;
+
+    updateRow(row.id, (r) => ({
+      ...r,
+      excludedTpIds: nextExcluded,
+      selectedTpIds: matchedIdsClean,
+      aiFilteredAt: now,
+      aiFilterSummary: summaryText,
+      aiTpReasons: reasonsMap,
+    }));
+
+    if (matchedIdsClean.length === 0) {
+      notify(
+        'info',
+        `Dari ${linkedTps.length} TP pada materi ini, belum ada yang dinilai sesuai elemen "${row.element || 'baris ini'}". Klik "Pilih TP" untuk meninjau alasan AI.`,
+      );
+    } else {
+      notify(
+        'success',
+        `AI menampilkan ${matchedIdsClean.length} dari ${linkedTps.length} TP yang sesuai elemen "${row.element || 'baris ini'}".`,
+      );
+    }
+    return true;
+  };
+
   const handleGenerateAllEmpty = async () => {
     const targets = rows.filter(
       (r) =>
@@ -505,7 +636,7 @@ export function CpTpAtpMatrixView({
               )}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Elemen & CP diisi manual → Materi Esensial dipilih dari Kelola Materi Pembelajaran → TP otomatis muncul → ATP dihasilkan dengan AI yang alami & berorientasi proses.
+              Elemen & CP diisi manual → Materi Esensial dipilih dari Kelola Materi Pembelajaran → TP otomatis disaring AI sesuai elemen → ATP dihasilkan AI yang alami & berorientasi proses.
             </p>
           </div>
 
@@ -691,6 +822,7 @@ export function CpTpAtpMatrixView({
                 const excludedSet = new Set(row.excludedTpIds || []);
                 const activeTps = linkedTps.filter((tp) => !excludedSet.has(tp.id));
                 const isGeneratingThis = generatingRowId === row.id;
+                const isFilteringThis = filteringRowId === row.id;
                 const showTpFilter = openTpFilterRowId === row.id;
                 const availableToPick = orderedMaterials.filter(
                   (m) => !row.materialIds.includes(m.id),
@@ -834,11 +966,11 @@ export function CpTpAtpMatrixView({
                       )}
                     </td>
 
-                    {/* COLUMN 4: TP (Auto-populated bullets from linked materials) */}
+                    {/* COLUMN 4: TP (AI-filtered bullets from linked materials) */}
                     <td className="border-r border-slate-800 dark:border-slate-500 p-2.5 align-top space-y-2">
                       {row.materialIds.length === 0 ? (
                         <div className="text-xs italic text-slate-400 py-2">
-                          Otomatis muncul setelah Anda memilih Materi Esensial.
+                          Otomatis dianalisis AI & ditampilkan sesuai Elemen setelah Anda memilih Materi Esensial.
                         </div>
                       ) : linkedTps.length === 0 ? (
                         <div className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 rounded-lg p-2.5 space-y-1.5">
@@ -853,9 +985,23 @@ export function CpTpAtpMatrixView({
                         </div>
                       ) : (
                         <>
-                          {activeTps.length === 0 ? (
-                            <div className="text-xs italic text-slate-400">
-                              Semua TP sedang disembunyikan pada baris ini. Klik Pilih TP untuk menampilkan.
+                          {isFilteringThis ? (
+                            <div className="flex items-center gap-2 text-xs font-medium text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900 rounded-lg px-2.5 py-2">
+                              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                              <span>{filterProgressText || 'Menganalisis kesesuaian TP dengan elemen...'}</span>
+                            </div>
+                          ) : activeTps.length === 0 ? (
+                            <div className="text-xs text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 rounded-lg p-2.5 leading-relaxed">
+                              {row.aiFilteredAt ? (
+                                <>
+                                  Dari <strong>{linkedTps.length} TP</strong> pada materi ini, belum ada TP yang dinilai sesuai elemen{' '}
+                                  <strong>&ldquo;{row.element || 'baris ini'}&rdquo;</strong>. Klik <strong>Pilih TP</strong> untuk melihat alasan AI atau centang manual.
+                                </>
+                              ) : (
+                                <>
+                                  Semua TP sedang disembunyikan pada baris ini. Klik <strong>Pilih TP</strong> untuk menampilkan.
+                                </>
+                              )}
                             </div>
                           ) : (
                             <ul className="list-disc pl-5 space-y-1.5 text-[12.5px] leading-relaxed text-slate-800 dark:text-slate-100">
@@ -865,43 +1011,78 @@ export function CpTpAtpMatrixView({
                             </ul>
                           )}
 
-                          <div className="pt-1.5 flex items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-800">
+                          {row.aiFilteredAt && !isFilteringThis && (
+                            <div className="text-[10.5px] leading-snug text-emerald-700 dark:text-emerald-300 bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/60 rounded-lg px-2 py-1.5">
+                              <strong>Disaring AI:</strong> {activeTps.length} dari {linkedTps.length} TP sesuai elemen{' '}
+                              {row.element ? `"${row.element}"` : 'baris ini'}.
+                            </div>
+                          )}
+
+                          {!row.aiFilteredAt && !isFilteringThis && !row.element.trim() && !row.cpText.trim() && (
+                            <div className="text-[10.5px] leading-snug text-slate-500 bg-slate-50 dark:bg-slate-800/60 rounded-lg px-2 py-1.5">
+                              Isi <strong>Elemen</strong> atau <strong>CP</strong> terlebih dahulu, lalu klik <strong>Filter TP (AI)</strong> agar hanya TP yang sesuai elemen yang ditampilkan.
+                            </div>
+                          )}
+
+                          <div className="pt-1.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-100 dark:border-slate-800">
                             <span className="text-[10.5px] text-slate-500">
                               {activeTps.length}/{linkedTps.length} TP tampil
                             </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setOpenTpFilterRowId((prev) => (prev === row.id ? null : row.id))
-                              }
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 cursor-pointer"
-                            >
-                              <SlidersHorizontal className="w-3 h-3" />
-                              {showTpFilter ? 'Selesai' : 'Pilih TP'}
-                            </button>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => void runFilterRowTps(row)}
+                                disabled={Boolean(filteringRowId) || Boolean(generatingRowId)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-950 cursor-pointer disabled:opacity-50"
+                                title="Analisis ulang kesesuaian TP dengan Elemen dan CP menggunakan AI"
+                              >
+                                <Sparkles className="w-3 h-3" />
+                                Filter TP (AI)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setOpenTpFilterRowId((prev) => (prev === row.id ? null : row.id))
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                              >
+                                <SlidersHorizontal className="w-3 h-3" />
+                                {showTpFilter ? 'Selesai' : 'Pilih TP'}
+                              </button>
+                            </div>
                           </div>
 
                           {showTpFilter && (
-                            <div className="p-2 rounded-lg border border-indigo-200 dark:border-indigo-900 bg-indigo-50/50 dark:bg-indigo-950/30 space-y-1.5">
+                            <div className="p-2 rounded-lg border border-indigo-200 dark:border-indigo-900 bg-indigo-50/50 dark:bg-indigo-950/30 space-y-2">
                               <div className="text-[10.5px] font-semibold text-indigo-800 dark:text-indigo-200">
-                                Centang TP yang sesuai untuk elemen &ldquo;{row.element || 'baris ini'}&rdquo;:
+                                Semua TP dari materi terpilih ({linkedTps.length} TP) — centang yang tampil untuk elemen &ldquo;{row.element || 'baris ini'}&rdquo;:
                               </div>
                               {linkedTps.map((tp) => {
                                 const checked = !excludedSet.has(tp.id);
+                                const aiReason = row.aiTpReasons?.[tp.id];
                                 return (
                                   <label
                                     key={tp.id}
-                                    className="flex items-start gap-2 text-[11.5px] cursor-pointer text-slate-700 dark:text-slate-200"
+                                    className={`flex items-start gap-2 text-[11.5px] cursor-pointer p-1.5 rounded-md ${
+                                      checked
+                                        ? 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100'
+                                        : 'text-slate-500 dark:text-slate-400'
+                                    }`}
                                   >
                                     <input
                                       type="checkbox"
                                       checked={checked}
                                       onChange={() => handleToggleTpInRow(row.id, tp.id)}
-                                      className="mt-0.5 rounded border-slate-300 text-indigo-600"
+                                      className="mt-0.5 rounded border-slate-300 text-indigo-600 shrink-0"
                                     />
-                                    <span>
+                                    <span className="min-w-0">
                                       <strong className="font-mono text-[10.5px] mr-1">{tp.code}</strong>
                                       {tp.description}
+                                      {aiReason && (
+                                        <span className={`block mt-0.5 text-[10.5px] ${checked ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}`}>
+                                          AI: {aiReason}
+                                        </span>
+                                      )}
                                     </span>
                                   </label>
                                 );
@@ -967,7 +1148,7 @@ export function CpTpAtpMatrixView({
                         <button
                           type="button"
                           onClick={() => requestGenerateRowAtp(row)}
-                          disabled={Boolean(generatingRowId) || generatingAll}
+                          disabled={Boolean(generatingRowId) || Boolean(filteringRowId) || generatingAll}
                           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
                         >
                           <Sparkles className="w-3 h-3" />
@@ -1007,7 +1188,7 @@ export function CpTpAtpMatrixView({
             <button
               type="button"
               onClick={handleGenerateAllEmpty}
-              disabled={Boolean(generatingRowId) || generatingAll}
+              disabled={Boolean(generatingRowId) || Boolean(filteringRowId) || generatingAll}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
             >
               {generatingAll ? (

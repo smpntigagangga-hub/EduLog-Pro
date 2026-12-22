@@ -747,6 +747,12 @@ export interface CpTpAtpMatrixRow {
   excludedTpIds?: string[];
   /** Natural, process-oriented ATP steps (without leading numbering). */
   atpSteps: string[];
+  /** Timestamp of the last AI element-relevance filter run on this row's TPs. */
+  aiFilteredAt?: string;
+  /** Short AI summary explaining how many TPs matched the row's element. */
+  aiFilterSummary?: string;
+  /** Per-TP concise AI rationale (keyed by existing LearningObjective.id). */
+  aiTpReasons?: Record<string, string>;
   updatedAt: string;
 }
 
