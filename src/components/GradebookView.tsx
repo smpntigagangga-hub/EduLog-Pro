@@ -36,12 +36,14 @@ import {
   createSafeId,
   LEGACY_SUMMATIVE_UH_KEY,
   SUMMATIVE_UH_KEY,
+  type LearningMaterial,
   type LearningObjective,
   type SchoolClass,
   type Student,
   type StudentGrade,
   type UserProfile,
 } from '../types/edulog';
+import { MaterialManagerPanel } from './MaterialManagerPanel';
 
 interface GradebookViewProps {
   user: UserProfile;
@@ -49,9 +51,12 @@ interface GradebookViewProps {
   students: Student[];
   tps: LearningObjective[];
   grades: StudentGrade[];
+  materials?: LearningMaterial[];
   onSaveClass: (cls: SchoolClass) => Promise<void>;
   onSaveTp: (tp: LearningObjective, previousCode?: string) => Promise<void>;
   onDeleteTp: (tpId: string) => void;
+  onSaveMaterial?: (material: LearningMaterial) => Promise<void>;
+  onDeleteMaterial?: (materialId: string) => void;
   onSaveGrade: (grade: StudentGrade) => Promise<void>;
   onOpenPrint: () => void;
   notify: (type: 'success' | 'error' | 'info' | 'warning', msg: string) => void;
@@ -63,9 +68,12 @@ export function GradebookView({
   students,
   tps,
   grades,
+  materials = [],
   onSaveClass,
   onSaveTp,
   onDeleteTp,
+  onSaveMaterial,
+  onDeleteMaterial,
   onSaveGrade,
   onOpenPrint,
   notify,
@@ -74,6 +82,7 @@ export function GradebookView({
     'formative',
   );
   const [activeTpId, setActiveTpId] = useState<string>('');
+  const [materialFilter, setMaterialFilter] = useState<string>('all');
   const [tpModalOpen, setTpModalOpen] = useState(false);
   const [editingTp, setEditingTp] = useState<LearningObjective | null>(null);
   const [weightsOpen, setWeightsOpen] = useState(false);
@@ -88,6 +97,7 @@ export function GradebookView({
   const [tpDesc, setTpDesc] = useState('');
   const [tpWeight, setTpWeight] = useState(30);
   const [tpFormativeCols, setTpFormativeCols] = useState('Kuis 1, Tugas 1');
+  const [tpMaterialIds, setTpMaterialIds] = useState<string[]>([]);
 
   // Weights Form
   const [wFormative, setWFormative] = useState(activeClass?.weights.formativeWeight ?? 40);
@@ -129,6 +139,18 @@ export function GradebookView({
     () => tps.find((t) => t.id === activeTpId) || tps[0] || null,
     [tps, activeTpId],
   );
+
+  const materialMap = useMemo(() => new Map(materials.map((m) => [m.id, m])), [materials]);
+
+  const filteredTpsForTab = useMemo(() => {
+    if (materialFilter === 'all') return tps;
+    if (materialFilter === 'unlinked') {
+      return tps.filter((tp) => !tp.materialIds || tp.materialIds.length === 0);
+    }
+    return tps.filter(
+      (tp) => Array.isArray(tp.materialIds) && tp.materialIds.includes(materialFilter),
+    );
+  }, [tps, materialFilter]);
 
   const uhColumns = useMemo(
     () => (activeClass ? getClassUhColumns(activeClass) : []),
@@ -259,6 +281,9 @@ export function GradebookView({
     setTpDesc('');
     setTpWeight(Math.round(100 / Math.max(1, tps.length + 1)));
     setTpFormativeCols('Kuis 1, LKPD 1');
+    setTpMaterialIds(
+      materialFilter !== 'all' && materialFilter !== 'unlinked' ? [materialFilter] : [],
+    );
     setTpModalOpen(true);
   };
 
@@ -268,6 +293,7 @@ export function GradebookView({
     setTpDesc(tp.description);
     setTpWeight(tp.weight);
     setTpFormativeCols(tp.formativeColumns.join(', '));
+    setTpMaterialIds(Array.isArray(tp.materialIds) ? [...tp.materialIds] : []);
     setTpModalOpen(true);
   };
 
@@ -296,6 +322,12 @@ export function GradebookView({
     }
 
     const now = new Date().toISOString();
+    const cleanedMaterialIds = tpMaterialIds.filter((id) => materialMap.has(id)).slice(0, 20);
+    const materialSummary = cleanedMaterialIds
+      .map((id) => materialMap.get(id)?.name || '')
+      .filter(Boolean)
+      .join(', ')
+      .slice(0, 300);
     const payload: LearningObjective = editingTp
       ? {
           ...editingTp,
@@ -304,6 +336,8 @@ export function GradebookView({
           weight: Math.max(1, Math.min(100, Number(tpWeight) || 25)),
           formativeColumns: formativeColumns.length ? formativeColumns : ['Tugas 1'],
           summativeColumns: editingTp.summativeColumns,
+          materialIds: cleanedMaterialIds,
+          ...(materialSummary ? { material: materialSummary } : { material: editingTp.material || '' }),
           updatedAt: now,
         }
       : {
@@ -315,6 +349,8 @@ export function GradebookView({
           weight: Math.max(1, Math.min(100, Number(tpWeight) || 25)),
           formativeColumns: formativeColumns.length ? formativeColumns : ['Tugas 1'],
           summativeColumns: [],
+          materialIds: cleanedMaterialIds,
+          ...(materialSummary ? { material: materialSummary } : {}),
           createdAt: now,
           updatedAt: now,
         };
@@ -1209,6 +1245,21 @@ export function GradebookView({
               <Plus className="w-4 h-4" /> Tambah TP
             </button>
           </div>
+
+          <MaterialManagerPanel
+            user={user}
+            activeClass={activeClass}
+            materials={materials}
+            tps={tps}
+            academicYear={activeClass.academicYear}
+            semester={activeClass.semester}
+            selectedMaterialFilter={materialFilter}
+            onSelectMaterialFilter={setMaterialFilter}
+            onSaveMaterial={onSaveMaterial}
+            onDeleteMaterial={onDeleteMaterial}
+            notify={notify}
+          />
+
           {tps.length === 0 ? (
             <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-8 text-center space-y-3">
               <p className="text-sm text-slate-600 dark:text-slate-400">
@@ -1221,52 +1272,88 @@ export function GradebookView({
                 <Plus className="w-4 h-4" /> Tambah TP Pertama
               </button>
             </div>
+          ) : filteredTpsForTab.length === 0 ? (
+            <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-8 text-center space-y-3">
+              <p className="text-sm text-slate-600 dark:text-slate-400">
+                {materialFilter === 'unlinked'
+                  ? 'Semua TP sudah terhubung dengan materi pembelajaran.'
+                  : 'Belum ada TP yang dihubungkan dengan materi ini. Edit TP atau tambah TP baru lalu centang materi terkait.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => setMaterialFilter('all')}
+                className="px-3.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+              >
+                Tampilkan Semua TP
+              </button>
+            </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {tps.map((tp) => (
-                <div
-                  key={tp.id}
-                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="text-xs font-bold text-indigo-600 dark:text-indigo-400">
-                        {tp.code} · Bobot {tp.weight}%
+              {filteredTpsForTab.map((tp) => {
+                const linkedMats = (tp.materialIds || [])
+                  .map((id) => materialMap.get(id))
+                  .filter((m): m is LearningMaterial => Boolean(m));
+                return (
+                  <div
+                    key={tp.id}
+                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-bold text-indigo-600 dark:text-indigo-400">
+                          {tp.code} · Bobot {tp.weight}%
+                        </div>
+                        <p className="text-sm font-medium text-slate-900 dark:text-white mt-1 leading-relaxed">
+                          {tp.description}
+                        </p>
                       </div>
-                      <p className="text-sm font-medium text-slate-900 dark:text-white mt-1 leading-relaxed">
-                        {tp.description}
-                      </p>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openEditTp(tp)}
+                          title="Edit TP"
+                          aria-label={`Edit ${tp.code}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteTp(tp.id)}
+                          title="Hapus TP"
+                          aria-label={`Hapus ${tp.code}`}
+                          className="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => openEditTp(tp)}
-                        title="Edit TP"
-                        aria-label={`Edit ${tp.code}`}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 cursor-pointer"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                        <span>Edit</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteTp(tp.id)}
-                        title="Hapus TP"
-                        aria-label={`Hapus ${tp.code}`}
-                        className="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {linkedMats.length > 0 ? (
+                        linkedMats.map((m) => (
+                          <span
+                            key={m.id}
+                            className="inline-flex items-center px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-900 text-[11px] font-semibold text-sky-700 dark:text-sky-300"
+                          >
+                            {m.name}
+                          </span>
+                        ))
+                      ) : (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                          Belum terhubung materi
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      Kolom Formatif:{' '}
+                      <span className="font-medium text-slate-700 dark:text-slate-300">
+                        {tp.formativeColumns.join(', ')}
+                      </span>
                     </div>
                   </div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
-                    Kolom Formatif:{' '}
-                    <span className="font-medium text-slate-700 dark:text-slate-300">
-                      {tp.formativeColumns.join(', ')}
-                    </span>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -1428,6 +1515,46 @@ export function GradebookView({
                 Penilaian sumatif (Ulangan Harian, STS, dan SAS) dikelola terpisah di tab{' '}
                 <strong>Penilaian Sumatif</strong>.
               </p>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1.5">
+                Hubungkan ke Materi Pembelajaran (bisa pilih lebih dari satu)
+              </label>
+              {materials.length === 0 ? (
+                <p className="text-[11px] text-slate-500 bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2">
+                  Belum ada materi terdaftar. Tambahkan materi terlebih dahulu di panel <strong>Kelola Materi Pembelajaran</strong> pada tab Kelola TP.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40">
+                  {materials.map((m) => {
+                    const checked = tpMaterialIds.includes(m.id);
+                    return (
+                      <label
+                        key={m.id}
+                        className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition-colors ${
+                          checked
+                            ? 'bg-indigo-100/80 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-200 font-semibold'
+                            : 'hover:bg-white dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setTpMaterialIds((prev) =>
+                              prev.includes(m.id)
+                                ? prev.filter((id) => id !== m.id)
+                                : [...prev, m.id],
+                            )
+                          }
+                          className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                        />
+                        <span className="truncate">{m.name}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button

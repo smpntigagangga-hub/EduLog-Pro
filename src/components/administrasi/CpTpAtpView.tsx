@@ -22,6 +22,7 @@ import {
   createSafeId,
   type AdminDocStatus,
   type CurriculumPlan,
+  type LearningMaterial,
   type LearningObjective,
   type LessonPlan,
   type SchoolCalendar,
@@ -32,6 +33,7 @@ import {
   type TpAtpMappingDoc,
   type UserProfile,
 } from '../../types/edulog';
+import { MaterialManagerPanel } from '../MaterialManagerPanel';
 import {
   ADMIN_STATUS_META,
   checkAtpDiagnostics,
@@ -51,6 +53,7 @@ interface CpTpAtpViewProps {
   activeClass: SchoolClass | null;
   userClasses: SchoolClass[];
   tps: LearningObjective[];
+  materials?: LearningMaterial[];
   curriculumPlans: CurriculumPlan[];
   grades: StudentGrade[];
   lessonPlans: LessonPlan[];
@@ -64,6 +67,8 @@ interface CpTpAtpViewProps {
   onDeleteTpAtpMapping: (id: string) => Promise<void>;
   onSaveTp: (tp: LearningObjective, previousCode?: string) => Promise<void>;
   onDeleteTp: (tpId: string) => void;
+  onSaveMaterial?: (material: LearningMaterial) => Promise<void>;
+  onDeleteMaterial?: (materialId: string) => void;
   notify: (type: 'success' | 'error' | 'info' | 'warning', msg: string) => void;
 }
 
@@ -72,6 +77,7 @@ export function CpTpAtpView({
   activeClass,
   userClasses,
   tps,
+  materials = [],
   curriculumPlans,
   grades,
   lessonPlans,
@@ -85,10 +91,24 @@ export function CpTpAtpView({
   onDeleteTpAtpMapping,
   onSaveTp,
   onDeleteTp,
+  onSaveMaterial,
+  onDeleteMaterial,
   notify,
 }: CpTpAtpViewProps) {
   const schoolId = resolveSchoolId(user);
-  const [subTab, setSubTab] = useState<'cp' | 'tp' | 'atp' | 'mapper'>('cp');
+  const [subTab, setSubTab] = useState<'cp' | 'tp' | 'atp' | 'mapper'>('mapper');
+  const [tpMaterialFilter, setTpMaterialFilter] = useState<string>('all');
+
+  const materialMap = useMemo(() => new Map(materials.map((m) => [m.id, m])), [materials]);
+  const filteredTps = useMemo(() => {
+    if (tpMaterialFilter === 'all') return tps;
+    if (tpMaterialFilter === 'unlinked') {
+      return tps.filter((t) => !t.materialIds || t.materialIds.length === 0);
+    }
+    return tps.filter(
+      (t) => Array.isArray(t.materialIds) && t.materialIds.includes(tpMaterialFilter),
+    );
+  }, [tps, tpMaterialFilter]);
 
   const cps = useMemo(
     () => curriculumPlans.filter((p) => p.planType === 'cp' && !p.isArchived),
@@ -128,6 +148,7 @@ export function CpTpAtpView({
   const [tpDesc, setTpDesc] = useState('');
   const [tpCpId, setTpCpId] = useState('');
   const [tpMaterial, setTpMaterial] = useState('');
+  const [tpMaterialIds, setTpMaterialIds] = useState<string[]>([]);
   const [tpIndicators, setTpIndicators] = useState('');
   const [tpHours, setTpHours] = useState(4);
   const [tpWeight, setTpWeight] = useState(25);
@@ -242,6 +263,9 @@ export function CpTpAtpView({
     setTpDesc('');
     setTpCpId(cps[0]?.id || '');
     setTpMaterial('');
+    setTpMaterialIds(
+      tpMaterialFilter !== 'all' && tpMaterialFilter !== 'unlinked' ? [tpMaterialFilter] : [],
+    );
     setTpIndicators('');
     setTpHours(4);
     setTpWeight(25);
@@ -254,6 +278,7 @@ export function CpTpAtpView({
     setTpDesc(tp.description);
     setTpCpId(tp.cpId || '');
     setTpMaterial(tp.material || '');
+    setTpMaterialIds(Array.isArray(tp.materialIds) ? [...tp.materialIds] : []);
     setTpIndicators(tp.indicators || '');
     setTpHours(tp.timeAllocation ?? 4);
     setTpWeight(tp.weight);
@@ -272,6 +297,13 @@ export function CpTpAtpView({
       return;
     }
     const now = new Date().toISOString();
+    const cleanedMatIds = tpMaterialIds.filter((id) => materialMap.has(id)).slice(0, 20);
+    const matLabel =
+      cleanedMatIds
+        .map((id) => materialMap.get(id)?.name || '')
+        .filter(Boolean)
+        .join(', ')
+        .slice(0, 300) || tpMaterial.trim().slice(0, 300);
     const payload: LearningObjective = editingTp
       ? {
           ...editingTp,
@@ -282,7 +314,8 @@ export function CpTpAtpView({
           subject: activeClass?.subject || user.subject || editingTp.subject,
           academicYear: activeCalendar?.academicYear || editingTp.academicYear,
           semester: activeCalendar?.semester || editingTp.semester,
-          material: tpMaterial.trim().slice(0, 300),
+          materialIds: cleanedMatIds,
+          material: matLabel,
           indicators: tpIndicators.trim().slice(0, 1000),
           timeAllocation: Math.max(0, Math.min(200, tpHours)),
           updatedAt: now,
@@ -300,7 +333,8 @@ export function CpTpAtpView({
           subject: activeClass?.subject || user.subject || 'Matematika',
           academicYear: activeCalendar?.academicYear || '2026/2027',
           semester: activeCalendar?.semester || 'Ganjil',
-          material: tpMaterial.trim().slice(0, 300),
+          materialIds: cleanedMatIds,
+          material: matLabel,
           indicators: tpIndicators.trim().slice(0, 1000),
           timeAllocation: Math.max(0, Math.min(200, tpHours)),
           sequence: tps.length + 1,
@@ -484,10 +518,10 @@ export function CpTpAtpView({
         <div className="flex flex-wrap items-center gap-2">
           {(
             [
+              { id: 'mapper', label: `Alur Materi → CP → TP → ATP (${materials.length})` },
               { id: 'cp', label: `Capaian Pembelajaran (${cps.length})` },
               { id: 'tp', label: `Bank TP Terintegrasi (${tps.length})` },
-              { id: 'atp', label: `Alur Tujuan Pembelajaran (${atps.length})` },
-              { id: 'mapper', label: `AI TP–ATP Mapper (${tpAtpMappings.length})` },
+              { id: 'atp', label: `Daftar ATP Resmi (${atps.length})` },
             ] as const
           ).map((t) => (
             <button
@@ -604,6 +638,19 @@ export function CpTpAtpView({
               <Plus className="w-4 h-4" /> Tambah TP
             </button>
           </div>
+          <MaterialManagerPanel
+            user={user}
+            activeClass={activeClass}
+            materials={materials}
+            tps={tps}
+            academicYear={activeCalendar?.academicYear || activeClass?.academicYear}
+            semester={activeCalendar?.semester || activeClass?.semester}
+            selectedMaterialFilter={tpMaterialFilter}
+            onSelectMaterialFilter={setTpMaterialFilter}
+            onSaveMaterial={onSaveMaterial}
+            onDeleteMaterial={onDeleteMaterial}
+            notify={notify}
+          />
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
@@ -618,19 +665,36 @@ export function CpTpAtpView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {tps.length === 0 ? (
+                  {filteredTps.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-10 text-center text-slate-500">Belum ada TP. Tambahkan TP di sini atau di menu Nilai &amp; TP.</td>
+                      <td colSpan={6} className="py-10 text-center text-slate-500">
+                        {tps.length === 0
+                          ? 'Belum ada TP. Tambahkan TP di sini atau di menu Nilai & TP.'
+                          : 'Belum ada TP yang terhubung dengan materi filter ini.'}
+                      </td>
                     </tr>
                   ) : (
-                    tps.map((tp) => {
+                    filteredTps.map((tp) => {
                       const usage = checkTpUsage([tp.id], grades, curriculumPlans, lessonPlans, journals);
+                      const linkedMats = (tp.materialIds || [])
+                        .map((id) => materialMap.get(id))
+                        .filter((m): m is LearningMaterial => Boolean(m));
                       return (
                         <tr key={tp.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30">
                           <td className="py-3 px-4 font-mono font-bold text-indigo-600 dark:text-indigo-400">{tp.code}</td>
                           <td className="py-3 px-4 text-slate-800 dark:text-slate-200 max-w-md">{tp.description}</td>
-                          <td className="py-3 px-3 text-slate-500">
-                            <div>{tp.material || '-'}</div>
+                          <td className="py-3 px-3 text-slate-500 space-y-1">
+                            {linkedMats.length > 0 ? (
+                              <div className="flex flex-wrap gap-1">
+                                {linkedMats.map((m) => (
+                                  <span key={m.id} className="px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-900 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+                                    {m.name}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : (
+                              <div>{tp.material || <span className="text-amber-600">Belum terhubung materi</span>}</div>
+                            )}
                             {tp.indicators && <div className="text-[10px] truncate max-w-[200px]">{tp.indicators}</div>}
                           </td>
                           <td className="py-3 px-3 text-center font-mono">{tp.timeAllocation ?? '-'}</td>
@@ -859,12 +923,15 @@ export function CpTpAtpView({
           user={user}
           activeClass={activeClass}
           tps={tps}
+          materials={materials}
           cps={cps}
           activeCalendar={activeCalendar}
           mappings={tpAtpMappings}
           onSaveMapping={onSaveTpAtpMapping}
           onDeleteMapping={onDeleteTpAtpMapping}
           onSyncAtpToCurriculum={onSaveCurriculumPlan}
+          onSaveMaterial={onSaveMaterial}
+          onDeleteMaterial={onDeleteMaterial}
           onOpenBankTp={() => setSubTab('tp')}
           notify={notify}
         />
@@ -954,7 +1021,36 @@ export function CpTpAtpView({
               <textarea rows={3} value={tpDesc} onChange={(e) => setTpDesc(e.target.value)} className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm" required />
             </div>
             <div>
-              <label className="block text-xs font-semibold mb-1">Materi Pokok</label>
+              <label className="block text-xs font-semibold mb-1.5">Hubungkan ke Materi Pembelajaran</label>
+              {materials.length === 0 ? (
+                <p className="text-[11px] text-slate-500 bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2">
+                  Belum ada materi terdaftar. Tambahkan di panel <strong>Kelola Materi Pembelajaran</strong> pada tab Bank TP Terintegrasi.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-32 overflow-y-auto p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40">
+                  {materials.map((m) => {
+                    const checked = tpMaterialIds.includes(m.id);
+                    return (
+                      <label key={m.id} className={`flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs cursor-pointer ${checked ? 'bg-indigo-100/80 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-200 font-semibold' : 'text-slate-700 dark:text-slate-300'}`}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setTpMaterialIds((prev) =>
+                              prev.includes(m.id) ? prev.filter((id) => id !== m.id) : [...prev, m.id],
+                            )
+                          }
+                          className="rounded border-slate-300 text-indigo-600"
+                        />
+                        <span className="truncate">{m.name}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Ringkasan Materi (Opsional / otomatis terisi)</label>
               <input value={tpMaterial} onChange={(e) => setTpMaterial(e.target.value)} className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm" />
             </div>
             <div>

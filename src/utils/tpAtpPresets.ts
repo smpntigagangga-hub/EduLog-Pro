@@ -3,6 +3,7 @@ import type {
   AtpValidationReport,
   CurriculumElementItem,
   GeneratedAtpItem,
+  LearningMaterial,
   LearningObjective,
   MappingDiagnosticItem,
   Semester,
@@ -168,22 +169,27 @@ export const TP_VERIF_META: Record<
       'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
   },
   pending: {
-    label: 'Menunggu Verifikasi',
+    label: 'Direkomendasikan',
     badgeClass:
-      'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-900',
+      'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-900',
   },
   approved: {
-    label: 'Disetujui',
+    label: 'Disetujui Guru',
     badgeClass:
       'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-900',
   },
-  needs_revision: {
-    label: 'Perlu Revisi',
+  not_relevant: {
+    label: 'Tidak Relevan dengan CP',
     badgeClass:
       'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-900',
   },
+  needs_revision: {
+    label: 'Perlu Verifikasi',
+    badgeClass:
+      'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-900',
+  },
   ignored: {
-    label: 'Diabaikan',
+    label: 'Dilewati',
     badgeClass:
       'bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700',
   },
@@ -224,6 +230,9 @@ export function createEmptyTpAtpMapping(params: {
   className?: string;
   academicYear: string;
   semester: Semester;
+  materialId?: string;
+  materialName?: string;
+  materialDescription?: string;
   cpId?: string;
   cpText?: string;
   cpSourceReference?: string;
@@ -260,6 +269,9 @@ export function createEmptyTpAtpMapping(params: {
     academicYear: params.academicYear || '2026/2027',
     semester: params.semester || 'Ganjil',
     curriculumName: 'Kurikulum Merdeka',
+    ...(params.materialId ? { materialId: params.materialId } : {}),
+    ...(params.materialName ? { materialName: params.materialName } : {}),
+    ...(params.materialDescription ? { materialDescription: params.materialDescription } : {}),
     ...(params.cpId ? { cpId: params.cpId } : {}),
     cpText: params.cpText || '',
     cpSourceReference: params.cpSourceReference || '',
@@ -548,3 +560,173 @@ export function computeValidationFallback(
         : ['Periksa kesesuaian alur kompetensi dan estimasi JP sebelum mengunci ATP final.'],
   };
 }
+
+export type MaterialWorkflowStatus =
+  | 'Belum dimulai'
+  | 'Menunggu input CP'
+  | 'Menunggu analisis AI'
+  | 'Menunggu verifikasi pemetaan TP'
+  | 'Menunggu generate ATP'
+  | 'ATP perlu revisi'
+  | 'ATP selesai dan disetujui';
+
+export interface MaterialWorkflowInfo {
+  status: MaterialWorkflowStatus;
+  badgeClass: string;
+  linkedTpCount: number;
+  mappedTpCount: number;
+  verifiedTpCount: number;
+  atpCount: number;
+  approvedAtpCount: number;
+  mappingDoc: TpAtpMappingDoc | null;
+}
+
+export function getTpsForMaterial(
+  materialId: string,
+  tps: LearningObjective[],
+): LearningObjective[] {
+  return tps.filter((tp) => Array.isArray(tp.materialIds) && tp.materialIds.includes(materialId));
+}
+
+export function computeMaterialWorkflowStatus(
+  material: LearningMaterial,
+  tps: LearningObjective[],
+  mappings: TpAtpMappingDoc[],
+): MaterialWorkflowInfo {
+  const linkedTps = getTpsForMaterial(material.id, tps);
+  const matchingDocs = mappings
+    .filter((m) => m.materialId === material.id)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const mappingDoc = matchingDocs[0] || null;
+
+  if (!mappingDoc) {
+    const status: MaterialWorkflowStatus =
+      linkedTps.length === 0 ? 'Belum dimulai' : 'Menunggu input CP';
+    return {
+      status,
+      badgeClass:
+        linkedTps.length === 0
+          ? 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+          : 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-900',
+      linkedTpCount: linkedTps.length,
+      mappedTpCount: 0,
+      verifiedTpCount: 0,
+      atpCount: 0,
+      approvedAtpCount: 0,
+      mappingDoc: null,
+    };
+  }
+
+  const validElIds = new Set(mappingDoc.elements.map((e) => e.id));
+  const linkedIdSet = new Set(linkedTps.map((t) => t.id));
+  const relevantRows = mappingDoc.tpMappings.filter((m) => linkedIdSet.has(m.tpId));
+  const mappedTpCount = relevantRows.filter(
+    (m) =>
+      (m.primaryElementId && validElIds.has(m.primaryElementId)) ||
+      m.verificationStatus === 'not_relevant',
+  ).length;
+  const verifiedTpCount = relevantRows.filter(
+    (m) =>
+      m.verificationStatus === 'approved' ||
+      m.verificationStatus === 'not_relevant' ||
+      m.verificationStatus === 'ignored',
+  ).length;
+  const atpCount = mappingDoc.atpItems.length;
+  const approvedAtpCount = mappingDoc.atpItems.filter(
+    (it) => it.isLocked || it.status === 'approved',
+  ).length;
+
+  const hasCp = Boolean(mappingDoc.cpText?.trim()) && mappingDoc.elements.length > 0;
+  let status: MaterialWorkflowStatus;
+  let badgeClass: string;
+
+  if (!hasCp) {
+    status = 'Menunggu input CP';
+    badgeClass =
+      'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-900';
+  } else if (atpCount > 0 && mappingDoc.status === 'approved') {
+    status = 'ATP selesai dan disetujui';
+    badgeClass =
+      'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-900';
+  } else if (atpCount > 0) {
+    status = 'ATP perlu revisi';
+    badgeClass =
+      'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-900';
+  } else if (relevantRows.length > 0 && verifiedTpCount === relevantRows.length) {
+    status = 'Menunggu generate ATP';
+    badgeClass =
+      'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/50 dark:text-teal-300 dark:border-teal-900';
+  } else if (mappedTpCount > 0) {
+    status = 'Menunggu verifikasi pemetaan TP';
+    badgeClass =
+      'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-900';
+  } else {
+    status = 'Menunggu analisis AI';
+    badgeClass =
+      'bg-violet-50 text-violet-700 border-violet-200 dark:bg-violet-950/50 dark:text-violet-300 dark:border-violet-900';
+  }
+
+  return {
+    status,
+    badgeClass,
+    linkedTpCount: linkedTps.length,
+    mappedTpCount,
+    verifiedTpCount,
+    atpCount,
+    approvedAtpCount,
+    mappingDoc,
+  };
+}
+
+export interface MaterialDashboardStats {
+  totalMaterials: number;
+  withAtp: number;
+  withoutAtp: number;
+  inProgress: number;
+  totalTps: number;
+  mappedTps: number;
+  unmappedTps: number;
+  approvedAtps: number;
+}
+
+export function computeMaterialDashboardStats(
+  materials: LearningMaterial[],
+  tps: LearningObjective[],
+  mappings: TpAtpMappingDoc[],
+): MaterialDashboardStats {
+  const infos = materials.map((m) => computeMaterialWorkflowStatus(m, tps, mappings));
+  const withAtp = infos.filter((i) => i.atpCount > 0).length;
+  const approvedAtps = infos.filter((i) => i.status === 'ATP selesai dan disetujui').length;
+  const inProgress = infos.filter(
+    (i) => i.status !== 'Belum dimulai' && i.status !== 'ATP selesai dan disetujui',
+  ).length;
+  const withoutAtp = Math.max(0, materials.length - withAtp);
+
+  const mappedTpIds = new Set<string>();
+  mappings.forEach((doc) => {
+    const validEls = new Set(doc.elements.map((e) => e.id));
+    doc.tpMappings.forEach((row) => {
+      if (
+        (row.primaryElementId && validEls.has(row.primaryElementId)) ||
+        row.verificationStatus === 'not_relevant'
+      ) {
+        mappedTpIds.add(row.tpId);
+      }
+    });
+  });
+
+  const mappedTps = tps.filter((t) => mappedTpIds.has(t.id)).length;
+  const unmappedTps = Math.max(0, tps.length - mappedTps);
+
+  return {
+    totalMaterials: materials.length,
+    withAtp,
+    withoutAtp,
+    inProgress,
+    totalTps: tps.length,
+    mappedTps,
+    unmappedTps,
+    approvedAtps,
+  };
+}
+

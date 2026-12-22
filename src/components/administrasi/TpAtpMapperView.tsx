@@ -35,6 +35,7 @@ import {
   type CurriculumElementItem,
   type CurriculumPlan,
   type GeneratedAtpItem,
+  type LearningMaterial,
   type LearningObjective,
   type MappingDiagnosticItem,
   type SchoolCalendar,
@@ -48,8 +49,11 @@ import {
 import {
   buildElementsFromPreset,
   computeLocalMappingDiagnostics,
+  computeMaterialDashboardStats,
+  computeMaterialWorkflowStatus,
   computeValidationFallback,
   createEmptyTpAtpMapping,
+  getTpsForMaterial,
   isAtpTooSimilarToTp,
   sanitizeIssuesList,
   SUBJECT_ELEMENT_PRESETS,
@@ -70,31 +74,34 @@ interface TpAtpMapperViewProps {
   user: UserProfile;
   activeClass: SchoolClass | null;
   tps: LearningObjective[];
+  materials?: LearningMaterial[];
   cps: CurriculumPlan[];
   activeCalendar: SchoolCalendar | null;
   mappings: TpAtpMappingDoc[];
   onSaveMapping: (doc: TpAtpMappingDoc, summary: string) => Promise<void>;
   onDeleteMapping: (id: string) => Promise<void>;
   onSyncAtpToCurriculum: (plan: CurriculumPlan, summary: string) => Promise<void>;
+  onSaveMaterial?: (material: LearningMaterial) => Promise<void>;
+  onDeleteMaterial?: (materialId: string) => void;
   onOpenBankTp: () => void;
   notify: (type: 'success' | 'error' | 'info' | 'warning', msg: string) => void;
 }
 
 const STAGES = [
-  { id: 1, short: 'CP & Elemen', title: 'Data CP & Elemen' },
-  { id: 2, short: 'Daftar TP', title: 'Daftar TP' },
-  { id: 3, short: 'Analisis AI', title: 'Analisis AI' },
-  { id: 4, short: 'Pemetaan', title: 'Pemetaan TP' },
-  { id: 5, short: 'Verifikasi', title: 'Verifikasi Guru' },
-  { id: 6, short: 'Generate ATP', title: 'Generate ATP' },
-  { id: 7, short: 'Edit & Validasi', title: 'Edit & Validasi ATP' },
-  { id: 8, short: 'Simpan & Cetak', title: 'Simpan & Cetak' },
+  { id: 1, short: 'Pilih Materi', title: 'Pilih Materi secara Manual' },
+  { id: 2, short: 'Input CP', title: 'Input CP & Elemen' },
+  { id: 3, short: 'Analisis AI', title: 'Analisis & Pemetaan TP dengan AI' },
+  { id: 4, short: 'Verifikasi', title: 'Verifikasi Hasil Pemetaan' },
+  { id: 5, short: 'Generate ATP', title: 'Generate ATP Otomatis' },
+  { id: 6, short: 'Edit ATP', title: 'Edit & Persetujuan ATP' },
+  { id: 7, short: 'Simpan', title: 'Simpan Hasil & Lanjut Materi' },
 ] as const;
 
 export function TpAtpMapperView({
   user,
   activeClass,
   tps,
+  materials = [],
   cps,
   activeCalendar,
   mappings,
@@ -110,32 +117,68 @@ export function TpAtpMapperView({
     [mappings],
   );
 
+  const dashboardStats = useMemo(
+    () => computeMaterialDashboardStats(materials, tps, sortedMappings),
+    [materials, tps, sortedMappings],
+  );
+
+  const [materialSearchFilter, setMaterialSearchFilter] = useState('');
+  const [selectedMaterialId, setSelectedMaterialId] = useState<string>(() => {
+    const initialDocMat = sortedMappings[0]?.materialId;
+    if (initialDocMat && materials.some((m) => m.id === initialDocMat)) return initialDocMat;
+    return materials[0]?.id || '';
+  });
+
+  const activeMaterial = useMemo(
+    () => materials.find((m) => m.id === selectedMaterialId) || null,
+    [materials, selectedMaterialId],
+  );
+
+  const effectiveTps = useMemo(
+    () => (activeMaterial ? getTpsForMaterial(activeMaterial.id, tps) : tps),
+    [activeMaterial, tps],
+  );
+
   const [activeDocId, setActiveDocId] = useState<string>(sortedMappings[0]?.id || '');
   const [draft, setDraft] = useState<TpAtpMappingDoc>(() => {
     if (sortedMappings[0]) {
+      const mId = sortedMappings[0].materialId;
+      const scopedTps = mId ? getTpsForMaterial(mId, tps) : tps;
       return {
         ...sortedMappings[0],
-        tpMappings: syncTpListIntoMappings(sortedMappings[0].tpMappings, tps),
+        tpMappings: syncTpListIntoMappings(sortedMappings[0].tpMappings, scopedTps),
       };
     }
+    const initMat = materials[0];
+    const initTps = initMat ? getTpsForMaterial(initMat.id, tps) : tps;
     return createEmptyTpAtpMapping({
       ownerId: user.uid,
       schoolId,
-      subject: activeClass?.subject || user.subject || 'Bahasa Indonesia',
-      phase: user.educationLevel === 'SD' ? 'C' : user.educationLevel === 'SMP' ? 'D' : 'E',
-      classId: activeClass?.id,
-      className: activeClass?.name,
-      academicYear: activeCalendar?.academicYear || activeClass?.academicYear || '2026/2027',
-      semester: activeCalendar?.semester || activeClass?.semester || 'Ganjil',
+      subject: initMat?.subject || activeClass?.subject || user.subject || 'Bahasa Indonesia',
+      phase:
+        initMat?.phase ||
+        (user.educationLevel === 'SD' ? 'C' : user.educationLevel === 'SMP' ? 'D' : 'E'),
+      classId: initMat?.classId || activeClass?.id,
+      className: initMat?.className || activeClass?.name,
+      academicYear:
+        initMat?.academicYear ||
+        activeCalendar?.academicYear ||
+        activeClass?.academicYear ||
+        '2026/2027',
+      semester:
+        initMat?.semester || activeCalendar?.semester || activeClass?.semester || 'Ganjil',
+      materialId: initMat?.id,
+      materialName: initMat?.name,
+      materialDescription: initMat?.description,
       cpId: cps[0]?.id,
       cpText: cps[0]?.description || '',
       cpSourceReference: cps[0]?.sourceReference || '',
-      tps,
+      tps: initTps,
     });
   });
 
   const [stage, setStage] = useState<number>(1);
-  const [selectedTpIds, setSelectedTpIds] = useState<string[]>(() => tps.map((t) => t.id));
+  const [selectedTpIds, setSelectedTpIds] = useState<string[]>(() => effectiveTps.map((t) => t.id));
   const [dashboardView, setDashboardView] = useState<'table' | 'grouped'>('table');
   const [allowUnverifiedAtp, setAllowUnverifiedAtp] = useState(false);
   const [printAtpElementId, setPrintAtpElementId] = useState<string>('all');
@@ -143,7 +186,7 @@ export function TpAtpMapperView({
   const [editingAtpId, setEditingAtpId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // Element editor modal/inline state
+  // Element editor inline state
   const [newElName, setNewElName] = useState('');
   const [newElDesc, setNewElDesc] = useState('');
 
@@ -153,10 +196,24 @@ export function TpAtpMapperView({
   const [aiError, setAiError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
+  const filteredMaterialsList = useMemo(() => {
+    const q = materialSearchFilter.trim().toLowerCase();
+    if (!q) return materials;
+    return materials.filter(
+      (m) =>
+        m.name.toLowerCase().includes(q) ||
+        m.subject.toLowerCase().includes(q) ||
+        m.phase.toLowerCase().includes(q) ||
+        (m.className || '').toLowerCase().includes(q),
+    );
+  }, [materials, materialSearchFilter]);
+
   // Keep TP list synchronized safely WITHOUT overwriting manual edits or IDs
+  // Scoped strictly to activeMaterial when a material is selected so unrelated TPs never leak in!
   useEffect(() => {
     setDraft((prev) => {
-      const synced = syncTpListIntoMappings(prev.tpMappings, tps);
+      const scopedTps = prev.materialId ? getTpsForMaterial(prev.materialId, tps) : tps;
+      const synced = syncTpListIntoMappings(prev.tpMappings, scopedTps);
       const changed =
         synced.length !== prev.tpMappings.length ||
         synced.some(
@@ -176,46 +233,97 @@ export function TpAtpMapperView({
         ),
       };
     });
-    setSelectedTpIds((prev) => {
-      const valid = new Set(tps.map((t) => t.id));
-      const kept = prev.filter((id) => valid.has(id));
-      return kept.length > 0 ? kept : tps.map((t) => t.id);
-    });
-  }, [tps]);
+    setSelectedTpIds(effectiveTps.map((t) => t.id));
+  }, [tps, effectiveTps]);
 
-  // Switch active saved mapping when selected
+  const handleSelectMaterial = (mat: LearningMaterial, jumpStage?: number) => {
+    setSelectedMaterialId(mat.id);
+    setAiError(null);
+    const linkedTps = getTpsForMaterial(mat.id, tps);
+    setSelectedTpIds(linkedTps.map((t) => t.id));
+
+    const existing = sortedMappings.find((m) => m.materialId === mat.id);
+    if (existing) {
+      setActiveDocId(existing.id);
+      setDraft({
+        ...existing,
+        materialId: mat.id,
+        materialName: mat.name,
+        materialDescription: mat.description || '',
+        tpMappings: syncTpListIntoMappings(existing.tpMappings, linkedTps),
+      });
+    } else {
+      const fresh = createEmptyTpAtpMapping({
+        ownerId: user.uid,
+        schoolId,
+        subject: mat.subject || activeClass?.subject || user.subject || 'Bahasa Indonesia',
+        phase: mat.phase || (user.educationLevel === 'SD' ? 'C' : user.educationLevel === 'SMP' ? 'D' : 'E'),
+        classId: mat.classId || activeClass?.id,
+        className: mat.className || activeClass?.name,
+        academicYear: mat.academicYear || activeCalendar?.academicYear || '2026/2027',
+        semester: mat.semester || activeCalendar?.semester || 'Ganjil',
+        materialId: mat.id,
+        materialName: mat.name,
+        materialDescription: mat.description || '',
+        cpText: '',
+        tps: linkedTps,
+      });
+      setActiveDocId(fresh.id);
+      setDraft(fresh);
+    }
+    if (jumpStage) setStage(jumpStage);
+    else if (linkedTps.length > 0) setStage(2);
+    else setStage(1);
+  };
+
   const handleSelectSavedDoc = (id: string) => {
     const found = sortedMappings.find((m) => m.id === id);
     if (!found) return;
     setActiveDocId(found.id);
+    if (found.materialId) setSelectedMaterialId(found.materialId);
+    const scopedTps = found.materialId ? getTpsForMaterial(found.materialId, tps) : tps;
     setDraft({
       ...found,
-      tpMappings: syncTpListIntoMappings(found.tpMappings, tps),
+      tpMappings: syncTpListIntoMappings(found.tpMappings, scopedTps),
     });
+    setSelectedTpIds(scopedTps.map((t) => t.id));
     setAiError(null);
   };
 
   const handleCreateNewDoc = () => {
+    const linkedTps = activeMaterial ? getTpsForMaterial(activeMaterial.id, tps) : tps;
     const fresh = createEmptyTpAtpMapping({
       ownerId: user.uid,
       schoolId,
-      subject: activeClass?.subject || user.subject || 'Bahasa Indonesia',
-      phase: user.educationLevel === 'SD' ? 'C' : user.educationLevel === 'SMP' ? 'D' : 'E',
-      classId: activeClass?.id,
-      className: activeClass?.name,
-      academicYear: activeCalendar?.academicYear || activeClass?.academicYear || '2026/2027',
-      semester: activeCalendar?.semester || activeClass?.semester || 'Ganjil',
-      cpId: cps[0]?.id,
-      cpText: cps[0]?.description || '',
-      cpSourceReference: cps[0]?.sourceReference || '',
-      tps,
+      subject: activeMaterial?.subject || activeClass?.subject || user.subject || 'Bahasa Indonesia',
+      phase: activeMaterial?.phase || (user.educationLevel === 'SD' ? 'C' : user.educationLevel === 'SMP' ? 'D' : 'E'),
+      classId: activeMaterial?.classId || activeClass?.id,
+      className: activeMaterial?.className || activeClass?.name,
+      academicYear: activeMaterial?.academicYear || activeCalendar?.academicYear || '2026/2027',
+      semester: activeMaterial?.semester || activeCalendar?.semester || 'Ganjil',
+      materialId: activeMaterial?.id,
+      materialName: activeMaterial?.name,
+      materialDescription: activeMaterial?.description || '',
+      cpText: '',
+      tps: linkedTps,
     });
     setActiveDocId(fresh.id);
     setDraft(fresh);
-    setStage(1);
+    setStage(activeMaterial ? 2 : 1);
     setAiError(null);
-    notify('info', 'Lembar kerja AI TP–ATP Mapper baru siap digunakan.');
+    notify('info', 'Lembar kerja penyusunan CP–TP–ATP baru siap digunakan.');
   };
+
+  const nextPendingMaterial = useMemo(() => {
+    if (materials.length === 0) return null;
+    const others = materials.filter((m) => m.id !== activeMaterial?.id);
+    return (
+      others.find((m) => {
+        const info = computeMaterialWorkflowStatus(m, tps, sortedMappings);
+        return info.status !== 'ATP selesai dan disetujui';
+      }) || others[0] || null
+    );
+  }, [materials, activeMaterial, tps, sortedMappings]);
 
   const elMap = useMemo(() => new Map(draft.elements.map((e) => [e.id, e])), [draft.elements]);
   const tpObjMap = useMemo(() => new Map(tps.map((t) => [t.id, t])), [tps]);
@@ -231,20 +339,29 @@ export function TpAtpMapperView({
     [draft.elements, draft.tpMappings, draft.mappingDiagnostics],
   );
 
-  // Dashboard metrics
+  // Dashboard metrics for current material
   const stats = useMemo(() => {
     const total = draft.tpMappings.length;
     const mapped = draft.tpMappings.filter(
       (m) => m.primaryElementId && elMap.has(m.primaryElementId),
     ).length;
+    const notRelevant = draft.tpMappings.filter(
+      (m) => m.verificationStatus === 'not_relevant',
+    ).length;
     const approved = draft.tpMappings.filter((m) => m.verificationStatus === 'approved').length;
-    const waiting = draft.tpMappings.filter((m) => m.verificationStatus === 'pending').length;
-    const lowConf = draft.tpMappings.filter((m) => m.confidenceLevel === 'rendah' && m.analyzedAt).length;
-    const problemCount = draft.tpMappings.filter((m) => m.issues.length > 0 || m.verificationStatus === 'needs_revision').length;
+    const waiting = draft.tpMappings.filter(
+      (m) => m.verificationStatus === 'pending' || m.verificationStatus === 'needs_revision',
+    ).length;
+    const lowConf = draft.tpMappings.filter(
+      (m) => m.confidenceLevel === 'rendah' && m.analyzedAt,
+    ).length;
+    const problemCount = draft.tpMappings.filter(
+      (m) => m.issues.length > 0 || m.verificationStatus === 'needs_revision' || m.verificationStatus === 'not_relevant',
+    ).length;
     const emptyElements = draft.elements.filter(
       (el) => !draft.tpMappings.some((m) => m.primaryElementId === el.id),
     );
-    return { total, mapped, approved, waiting, lowConf, problemCount, emptyElements };
+    return { total, mapped, notRelevant, approved, waiting, lowConf, problemCount, emptyElements };
   }, [draft.tpMappings, draft.elements, elMap]);
 
   const allMappedVerified =
@@ -252,6 +369,7 @@ export function TpAtpMapperView({
     draft.tpMappings.every(
       (m) =>
         m.verificationStatus === 'approved' ||
+        m.verificationStatus === 'not_relevant' ||
         m.verificationStatus === 'ignored',
     );
 
@@ -363,13 +481,17 @@ export function TpAtpMapperView({
 
   // ===== Stage 3: AI Analyze TP Elements =====
   const handleAnalyzeWithAi = async () => {
-    if (draft.elements.length === 0) {
-      notify('warning', 'Tambahkan minimal satu elemen CP pada Tahap 1.');
+    if (!draft.cpText.trim()) {
+      notify('warning', 'Isi rumusan Capaian Pembelajaran (CP) terlebih dahulu pada Tahap 2.');
       return;
     }
-    const targetTps = tps.filter((t) => selectedTpIds.includes(t.id));
+    if (draft.elements.length === 0) {
+      notify('warning', 'Tambahkan minimal satu elemen CP pada Tahap 2.');
+      return;
+    }
+    const targetTps = effectiveTps.filter((t) => selectedTpIds.includes(t.id));
     if (targetTps.length === 0) {
-      notify('warning', 'Pilih minimal satu TP pada Tahap 2 untuk dianalisis.');
+      notify('warning', 'Materi ini belum memiliki TP yang dipilih untuk dianalisis. Hubungkan TP ke materi terlebih dahulu di Kelola TP.');
       return;
     }
 
@@ -377,7 +499,9 @@ export function TpAtpMapperView({
     const ac = new AbortController();
     abortRef.current = ac;
     setAiError(null);
-    setAiBusyLabel('AI sedang membaca substansi TP & memetakan ke elemen...');
+    setAiBusyLabel(
+      `AI sedang menganalisis kesesuaian TP pada materi "${draft.materialName || draft.subject}" terhadap CP...`,
+    );
     setAiElapsed(0);
 
     const res = await runTpAtpAsyncJob<{
@@ -385,6 +509,7 @@ export function TpAtpMapperView({
         tpId: string;
         primaryElementId: string;
         secondaryElementIds: string[];
+        isRelevantToCp?: boolean;
         mainCompetency?: string;
         dominantActivity?: string;
         objectMaterial?: string;
@@ -403,13 +528,15 @@ export function TpAtpMapperView({
         subject: draft.subject,
         phase: draft.phase,
         className: draft.className || '',
+        materialName: draft.materialName || activeMaterial?.name || '',
+        materialDescription: draft.materialDescription || activeMaterial?.description || '',
         cpText: draft.cpText,
         elements: draft.elements,
         tps: targetTps.map((t) => ({
           id: t.id,
           code: t.code,
           description: t.description,
-          material: t.material || '',
+          material: draft.materialName || t.material || '',
           indicators: t.indicators || '',
         })),
       },
@@ -427,16 +554,21 @@ export function TpAtpMapperView({
     const now = new Date().toISOString();
     const aiMap = new Map(res.data.mappings.map((m) => [m.tpId, m]));
     let preservedManualCount = 0;
+    let notRelevantCount = 0;
 
     const nextMappings: TpElementMapping[] = draft.tpMappings.map((cur) => {
       const aiRow = aiMap.get(cur.tpId);
       if (!aiRow) return cur;
+      const relevant =
+        aiRow.isRelevantToCp !== false && Boolean(aiRow.primaryElementId);
+      if (!relevant) notRelevantCount += 1;
+
       // NEVER overwrite teacher's manual override!
       if (cur.isManualOverride) {
         preservedManualCount += 1;
         return {
           ...cur,
-          aiRecommendedElementId: aiRow.primaryElementId,
+          aiRecommendedElementId: relevant ? aiRow.primaryElementId : '',
           mainCompetency: aiRow.mainCompetency || cur.mainCompetency,
           dominantActivity: aiRow.dominantActivity || cur.dominantActivity,
           objectMaterial: aiRow.objectMaterial || cur.objectMaterial,
@@ -448,11 +580,18 @@ export function TpAtpMapperView({
           analyzedAt: now,
         };
       }
+
+      const nextStatus: TpMappingVerificationStatus = !relevant
+        ? 'not_relevant'
+        : aiRow.confidenceLevel === 'rendah'
+          ? 'needs_revision'
+          : 'pending';
+
       return {
         ...cur,
-        primaryElementId: aiRow.primaryElementId,
-        aiRecommendedElementId: aiRow.primaryElementId,
-        secondaryElementIds: aiRow.secondaryElementIds,
+        primaryElementId: relevant ? aiRow.primaryElementId : '',
+        aiRecommendedElementId: relevant ? aiRow.primaryElementId : '',
+        secondaryElementIds: relevant ? aiRow.secondaryElementIds : [],
         mainCompetency: aiRow.mainCompetency,
         dominantActivity: aiRow.dominantActivity,
         objectMaterial: aiRow.objectMaterial,
@@ -462,7 +601,7 @@ export function TpAtpMapperView({
         rationale: aiRow.rationale,
         confidenceLevel: aiRow.confidenceLevel,
         confidenceNote: aiRow.confidenceNote,
-        verificationStatus: aiRow.primaryElementId ? 'pending' : 'unmapped',
+        verificationStatus: nextStatus,
         issues: sanitizeIssuesList(aiRow.issues),
         analyzedAt: now,
       };
@@ -483,9 +622,11 @@ export function TpAtpMapperView({
     setStage(4);
     notify(
       'success',
-      preservedManualCount > 0
-        ? `Analisis AI selesai (${res.data.mappings.length} TP). ${preservedManualCount} koreksi manual guru tetap dipertahankan.`
-        : `Analisis AI selesai memetakan ${res.data.mappings.length} TP. Silakan tinjau & verifikasi.`,
+      `Analisis AI selesai (${res.data.mappings.length} TP${
+        notRelevantCount > 0 ? `, ${notRelevantCount} tidak relevan dengan CP` : ''
+      }${
+        preservedManualCount > 0 ? `, ${preservedManualCount} koreksi manual dipertahankan` : ''
+      }). Silakan verifikasi sebelum generate ATP.`,
     );
   };
 
@@ -501,22 +642,25 @@ export function TpAtpMapperView({
     setDraft((prev) => ({
       ...prev,
       tpMappings: prev.tpMappings.map((m) =>
-        m.primaryElementId && m.verificationStatus !== 'ignored'
+        m.primaryElementId &&
+        m.verificationStatus !== 'ignored' &&
+        m.verificationStatus !== 'not_relevant'
           ? { ...m, verificationStatus: 'approved' }
           : m,
       ),
       status: 'verified',
     }));
-    notify('success', 'Seluruh TP yang sudah memiliki elemen disetujui.');
+    notify('success', 'Seluruh TP yang relevan & memiliki elemen disetujui.');
   };
 
-  // ===== Stage 6: AI ATP Generator =====
+  // ===== Stage 5: AI ATP Generator =====
   const executeGenerateAtp = async (overwriteManual: boolean) => {
     const scope = draft.atpSettings.scope;
     const eligibleTps = draft.tpMappings.filter(
       (m) =>
         m.primaryElementId &&
         m.verificationStatus !== 'ignored' &&
+        m.verificationStatus !== 'not_relevant' &&
         (allowUnverifiedAtp || m.verificationStatus === 'approved') &&
         (scope === 'all' || m.primaryElementId === scope),
     );
@@ -524,8 +668,8 @@ export function TpAtpMapperView({
       notify(
         'warning',
         allowUnverifiedAtp
-          ? 'Belum ada TP yang dipetakan ke elemen pada cakupan ini.'
-          : 'Belum ada TP yang diverifikasi/disetujui. Setujui pemetaan pada Tahap 5 atau aktifkan opsi Draf Sementara.',
+          ? 'Belum ada TP relevan yang dipetakan ke elemen pada cakupan ini.'
+          : 'Belum ada TP relevan yang disetujui guru. Verifikasi pemetaan pada Tahap 4 atau aktifkan opsi Draf ATP Sementara.',
       );
       return;
     }
@@ -534,7 +678,9 @@ export function TpAtpMapperView({
     const ac = new AbortController();
     abortRef.current = ac;
     setAiError(null);
-    setAiBusyLabel('AI sedang menyusun alur tujuan pembelajaran (ATP)...');
+    setAiBusyLabel(
+      `AI sedang menyusun alur tujuan pembelajaran (ATP) untuk materi "${draft.materialName || draft.subject}"...`,
+    );
     setAiElapsed(0);
 
     const res = await runTpAtpAsyncJob<{
@@ -554,6 +700,8 @@ export function TpAtpMapperView({
         subject: draft.subject,
         phase: draft.phase,
         className: draft.className || '',
+        materialName: draft.materialName || activeMaterial?.name || '',
+        materialDescription: draft.materialDescription || activeMaterial?.description || '',
         cpText: draft.cpText,
         scope,
         depthLevel: draft.atpSettings.depthLevel,
@@ -611,8 +759,8 @@ export function TpAtpMapperView({
       atpItems: combined,
       status: 'atp_ready',
     }));
-    setStage(7);
-    notify('success', `${newRows.length} rumusan ATP berhasil disusun AI. Silakan tinjau & sunting.`);
+    setStage(6);
+    notify('success', `${newRows.length} rumusan ATP berhasil disusun AI. Silakan tinjau & sunting pada Tahap 6.`);
   };
 
   const handleTriggerGenerateAtp = () => {
@@ -630,7 +778,8 @@ export function TpAtpMapperView({
 
   const handleAddManualAtpRow = () => {
     const firstEl = draft.elements[0];
-    const firstTp = draft.tpMappings.find((m) => m.primaryElementId === firstEl?.id) || draft.tpMappings[0];
+    const firstTp =
+      draft.tpMappings.find((m) => m.primaryElementId === firstEl?.id) || draft.tpMappings[0];
     const row: GeneratedAtpItem = {
       id: createSafeId('atpi'),
       order: draft.atpItems.length + 1,
@@ -646,7 +795,7 @@ export function TpAtpMapperView({
     };
     setDraft((prev) => ({ ...prev, atpItems: [...prev.atpItems, row] }));
     setEditingAtpId(row.id);
-    setStage(7);
+    setStage(6);
   };
 
   // ===== Stage 7: ATP Edit, Regenerate 1, Merge, Split, Validate =====
@@ -679,6 +828,8 @@ export function TpAtpMapperView({
       {
         subject: draft.subject,
         phase: draft.phase,
+        materialName: draft.materialName || activeMaterial?.name || '',
+        materialDescription: draft.materialDescription || activeMaterial?.description || '',
         cpText: draft.cpText,
         elementName: item.elementName,
         sourceTps,
@@ -832,7 +983,7 @@ export function TpAtpMapperView({
       ownerId: user.uid,
       schoolId,
       planType: 'atp',
-      title: `ATP ${draft.subject} (${draft.semester}) — Hasil Pemetaan`,
+      title: `ATP ${draft.materialName ? `${draft.materialName} — ` : ''}${draft.subject} (${draft.semester})`,
       subject: draft.subject,
       phase: draft.phase,
       classId: draft.classId || activeClass?.id,
@@ -847,7 +998,10 @@ export function TpAtpMapperView({
       createdAt: now,
       updatedAt: now,
     };
-    await onSyncAtpToCurriculum(plan, `Menyinkronkan ATP hasil AI TP–ATP Mapper (${draft.subject})`);
+    await onSyncAtpToCurriculum(
+      plan,
+      `Menyinkronkan ATP materi ${draft.materialName || draft.subject}`,
+    );
     await persistDoc(
       { ...draft, linkedAtpId: atpPlanId, status: 'approved' },
       'Menyimpan & menyinkronkan ATP ke daftar ATP resmi',
@@ -856,22 +1010,67 @@ export function TpAtpMapperView({
 
   return (
     <div className="space-y-5">
-      {/* Top Toolbar: Saved Workspaces & Workflow Status */}
+      {/* Dashboard Progres Penyusunan Materi */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Sparkles className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+              Alur Terpadu Materi → CP → TP → ATP
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Susun ATP satu per satu per materi agar akurat, tidak mencampur TP antarmateri, dan tetap menjaga ID TP nilai &amp; rapor.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenBankTp}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-xs font-semibold cursor-pointer"
+          >
+            <Link2 className="w-3.5 h-3.5" /> Kelola Materi &amp; TP
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+          {[
+            { label: 'Total Materi', value: dashboardStats.totalMaterials, cls: 'text-slate-900 dark:text-white' },
+            { label: 'Sudah Ada ATP', value: dashboardStats.withAtp, cls: 'text-teal-600 dark:text-teal-400' },
+            { label: 'Belum Ada ATP', value: dashboardStats.withoutAtp, cls: 'text-slate-500' },
+            { label: 'Sedang Diproses', value: dashboardStats.inProgress, cls: 'text-amber-600 dark:text-amber-400' },
+            { label: 'TP Terpetakan', value: dashboardStats.mappedTps, cls: 'text-indigo-600 dark:text-indigo-400' },
+            { label: 'TP Belum Dipetakan', value: dashboardStats.unmappedTps, cls: 'text-rose-600 dark:text-rose-400' },
+            { label: 'ATP Disetujui', value: dashboardStats.approvedAtps, cls: 'text-emerald-600 dark:text-emerald-400' },
+          ].map((kpi) => (
+            <div
+              key={kpi.label}
+              className="rounded-xl bg-slate-50/80 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/70 p-2.5"
+            >
+              <div className="text-[10px] font-semibold text-slate-500 leading-tight">{kpi.label}</div>
+              <div className={`font-mono text-lg font-extrabold tabular-nums mt-0.5 ${kpi.cls}`}>{kpi.value}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Top Toolbar: Active Material, Saved Workspaces & 7-Stage Stepper */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Sparkles className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-                AI TP–ATP Mapper
-              </h2>
+              <span className="text-xs font-bold text-slate-900 dark:text-white">
+                Materi Aktif:{' '}
+                <span className="text-indigo-600 dark:text-indigo-400">
+                  {draft.materialName || activeMaterial?.name || 'Belum dipilih'}
+                </span>
+              </span>
               <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${WORKFLOW_STATUS_META[draft.status].badgeClass}`}>
                 {WORKFLOW_STATUS_META[draft.status].label}
               </span>
               <span className="text-[11px] font-mono text-slate-400">v{draft.version}</span>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Pemetaan substansi TP ke elemen CP dinamis &amp; penyusunan alur ATP yang runtut. ID TP nilai dan rapor tidak pernah diubah.
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {draft.subject} · Fase {draft.phase}
+              {draft.className ? ` · Kelas ${draft.className}` : ''} · TA {draft.academicYear} ({draft.semester}) · {effectiveTps.length} TP terhubung
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -883,7 +1082,7 @@ export function TpAtpMapperView({
               >
                 {sortedMappings.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.subject} · {m.semester} {m.academicYear} (v{m.version})
+                    {m.materialName ? `${m.materialName} — ` : ''}{m.subject} (v{m.version})
                   </option>
                 ))}
               </select>
@@ -893,14 +1092,14 @@ export function TpAtpMapperView({
               onClick={handleCreateNewDoc}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800"
             >
-              <Plus className="w-3.5 h-3.5" /> Pemetaan Baru
+              <Plus className="w-3.5 h-3.5" /> Sesi Baru
             </button>
             {sortedMappings.some((m) => m.id === activeDocId) && (
               <button
                 type="button"
                 onClick={() => void onDeleteMapping(activeDocId)}
                 className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-xs font-semibold cursor-pointer"
-                title="Hapus lembar kerja pemetaan ini"
+                title="Hapus sesi pemetaan ini"
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
@@ -908,7 +1107,7 @@ export function TpAtpMapperView({
             <button
               type="button"
               disabled={saving}
-              onClick={() => void persistDoc(draft, `Menyimpan progres AI TP–ATP Mapper (${STAGES[stage - 1].short})`)}
+              onClick={() => void persistDoc(draft, `Menyimpan progres (${STAGES[stage - 1].short})`)}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
             >
               <Save className="w-3.5 h-3.5" /> {saving ? 'Menyimpan...' : 'Simpan'}
@@ -916,20 +1115,19 @@ export function TpAtpMapperView({
           </div>
         </div>
 
-        {/* 8-Stage Progress Stepper */}
+        {/* 7-Stage Progress Stepper */}
         <div className="overflow-x-auto pb-1">
           <div className="flex items-center gap-1.5 min-w-max">
             {STAGES.map((st) => {
               const isActive = stage === st.id;
               const isDone =
-                (st.id === 1 && draft.elements.length > 0 && draft.cpText.trim().length > 0) ||
-                (st.id === 2 && tps.length > 0) ||
-                (st.id === 3 && stats.mapped > 0) ||
-                (st.id === 4 && stats.mapped > 0) ||
-                (st.id === 5 && allMappedVerified) ||
-                (st.id === 6 && draft.atpItems.length > 0) ||
-                (st.id === 7 && draft.atpItems.length > 0 && Boolean(draft.atpValidation)) ||
-                (st.id === 8 && draft.status === 'approved');
+                (st.id === 1 && Boolean(activeMaterial || draft.materialName) && effectiveTps.length > 0) ||
+                (st.id === 2 && draft.elements.length > 0 && draft.cpText.trim().length > 0) ||
+                (st.id === 3 && stats.mapped + stats.notRelevant > 0) ||
+                (st.id === 4 && allMappedVerified) ||
+                (st.id === 5 && draft.atpItems.length > 0) ||
+                (st.id === 6 && draft.atpItems.length > 0 && draft.atpItems.some((i) => i.isLocked || i.status === 'approved')) ||
+                (st.id === 7 && draft.status === 'approved');
               return (
                 <button
                   key={st.id}
@@ -987,14 +1185,153 @@ export function TpAtpMapperView({
         </div>
       )}
 
-      {/* ==================== TAHAP 1: DATA CP & ELEMEN ==================== */}
+      {/* ==================== TAHAP 1: PILIH MATERI SECARA MANUAL ==================== */}
       {stage === 1 && (
         <div className="space-y-4">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                Tahap 1 — Data Capaian Pembelajaran (CP) &amp; Identitas
-              </h3>
+              <div>
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  Tahap 1 — Pilih Materi Pembelajaran secara Manual
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Pilih satu materi yang sudah dibuat di menu Kelola Materi untuk menyusun CP, memetakan TP, dan menghasilkan ATP.
+                </p>
+              </div>
+              <input
+                value={materialSearchFilter}
+                onChange={(e) => setMaterialSearchFilter(e.target.value)}
+                placeholder="Cari materi / mapel / fase..."
+                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs w-full sm:w-56"
+              />
+            </div>
+
+            {materials.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 p-6 text-center space-y-3">
+                <AlertTriangle className="w-7 h-7 mx-auto text-amber-600" />
+                <div className="text-sm font-bold text-slate-900 dark:text-white">
+                  Belum ada materi pembelajaran terdaftar
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-300 max-w-md mx-auto">
+                  Tambahkan materi pembelajaran terlebih dahulu di tab <strong>Bank TP Terintegrasi</strong> (atau menu <strong>Nilai &amp; TP → Kelola TP</strong>) dan hubungkan TP ke materi tersebut.
+                </p>
+                <button
+                  type="button"
+                  onClick={onOpenBankTp}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" /> Buka Kelola Materi &amp; TP
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                {filteredMaterialsList.map((mat) => {
+                  const info = computeMaterialWorkflowStatus(mat, tps, sortedMappings);
+                  const isSelected = activeMaterial?.id === mat.id;
+                  return (
+                    <button
+                      key={mat.id}
+                      type="button"
+                      onClick={() => handleSelectMaterial(mat)}
+                      className={`text-left rounded-2xl border p-4 space-y-2.5 transition-all cursor-pointer ${
+                        isSelected
+                          ? 'border-indigo-500 bg-indigo-50/60 dark:bg-indigo-950/30 ring-2 ring-indigo-500/20'
+                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-indigo-300'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                            {mat.name}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {mat.subject} · Fase {mat.phase}
+                            {mat.className ? ` · Kelas ${mat.className}` : ''} · {mat.academicYear}
+                          </div>
+                        </div>
+                        <span className={`shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full border ${info.badgeClass}`}>
+                          {info.status}
+                        </span>
+                      </div>
+                      {mat.description && (
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300 line-clamp-2">
+                          {mat.description}
+                        </p>
+                      )}
+                      <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] font-mono text-slate-600 dark:text-slate-300">
+                        <span>{info.linkedTpCount} TP</span>
+                        <span>·</span>
+                        <span>{info.mappedTpCount} dipetakan</span>
+                        <span>·</span>
+                        <span>{info.atpCount} ATP</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Selected material TP preview */}
+          {activeMaterial && (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                    TP yang Terhubung dengan Materi &quot;{activeMaterial.name}&quot; ({effectiveTps.length})
+                  </h4>
+                  <p className="text-[11px] text-slate-500">
+                    AI hanya akan menganalisis TP yang terhubung dengan materi ini agar tidak tercampur dengan materi lain.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenBankTp}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+                >
+                  <Link2 className="w-3.5 h-3.5" /> Atur TP Materi
+                </button>
+              </div>
+              {effectiveTps.length === 0 ? (
+                <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 p-4 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                  <span>
+                    Materi <strong>{activeMaterial.name}</strong> belum memiliki TP. Silakan tambahkan atau hubungkan TP terlebih dahulu pada halaman <strong>Kelola TP</strong> atau tab <strong>Bank TP Terintegrasi</strong>.
+                  </span>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  {effectiveTps.map((tp) => (
+                    <div
+                      key={tp.id}
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 text-xs space-y-1"
+                    >
+                      <div className="font-mono font-bold text-indigo-600 dark:text-indigo-400">
+                        {tp.code}
+                      </div>
+                      <div className="text-slate-800 dark:text-slate-200">{tp.description}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ==================== TAHAP 2: INPUT CP & ELEMEN SECARA MANUAL ==================== */}
+      {stage === 2 && (
+        <div className="space-y-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  Tahap 2 — Input Capaian Pembelajaran (CP) secara Manual
+                </h3>
+                <p className="text-xs text-slate-500">
+                  CP diisi manual oleh guru dan terhubung langsung dengan materi <strong>{draft.materialName || activeMaterial?.name || '-'}</strong>. AI dilarang mengarang atau mengubah rumusan CP ini.
+                </p>
+              </div>
               {cps.length > 0 && (
                 <select
                   defaultValue=""
@@ -1004,7 +1341,7 @@ export function TpAtpMapperView({
                   }}
                   className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold"
                 >
-                  <option value="">Impor dari Daftar CP tersimpan...</option>
+                  <option value="">Salin dari CP tersimpan (opsional)...</option>
                   {cps.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.subject} · Fase {c.phase} ({c.element || 'Umum'})
@@ -1171,62 +1508,80 @@ export function TpAtpMapperView({
         </div>
       )}
 
-      {/* ==================== TAHAP 2: DAFTAR TP ==================== */}
-      {stage === 2 && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                Tahap 2 — Daftar TP Terintegrasi ({tps.length})
-              </h3>
-              <p className="text-xs text-slate-500">
-                Menggunakan koleksi <code className="font-mono">learningObjectives</code> yang sama dengan Nilai &amp; Rapot. ID TP tidak pernah diubah atau digandakan.
-              </p>
+      {/* ==================== TAHAP 3: ANALISIS & PEMETAAN TP DENGAN AI ==================== */}
+      {stage === 3 && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5">
+          <div className="space-y-1">
+            <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+              Tahap 3 — Analisis &amp; Pengelompokan TP Berdasarkan CP
+            </h3>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              AI hanya membaca materi <strong>{draft.materialName || activeMaterial?.name || draft.subject}</strong>, rumusan CP yang Anda masukkan, elemen dinamis, dan TP yang terhubung. TP yang tidak relevan dengan CP akan ditandai <strong>Tidak Relevan dengan CP</strong> dan tidak dipaksakan masuk ke elemen.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3.5 border border-slate-200 dark:border-slate-700">
+              <div className="text-slate-500">Materi Aktif</div>
+              <div className="font-bold text-sm text-slate-900 dark:text-white mt-0.5 truncate">
+                {draft.materialName || activeMaterial?.name || 'Semua TP'}
+              </div>
+              <div className="text-[11px] text-slate-400 truncate">
+                {draft.subject} · Fase {draft.phase}
+              </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  setSelectedTpIds(
-                    selectedTpIds.length === tps.length ? [] : tps.map((t) => t.id),
-                  )
-                }
-                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
-              >
-                {selectedTpIds.length === tps.length ? 'Batalkan Pilih Semua' : 'Pilih Semua TP'}
-              </button>
-              <button
-                type="button"
-                onClick={onOpenBankTp}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 text-xs font-semibold cursor-pointer"
-              >
-                <Link2 className="w-3.5 h-3.5" /> Kelola Bank TP
-              </button>
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3.5 border border-slate-200 dark:border-slate-700">
+              <div className="text-slate-500">Elemen CP Aktif</div>
+              <div className="font-mono text-xl font-extrabold text-indigo-600 dark:text-indigo-400">
+                {draft.elements.length}
+              </div>
+              <div className="text-[11px] text-slate-400 truncate">
+                {draft.elements.map((e) => e.name).join(', ') || 'Belum ada'}
+              </div>
+            </div>
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3.5 border border-slate-200 dark:border-slate-700">
+              <div className="text-slate-500">TP Materi Ini</div>
+              <div className="font-mono text-xl font-extrabold text-emerald-600 dark:text-emerald-400">
+                {selectedTpIds.length} / {effectiveTps.length}
+              </div>
+              <div className="text-[11px] text-slate-400">ID TP nilai tetap aman</div>
+            </div>
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3.5 border border-slate-200 dark:border-slate-700">
+              <div className="text-slate-500">Koreksi Manual Terlindungi</div>
+              <div className="font-mono text-xl font-extrabold text-amber-600 dark:text-amber-400">
+                {draft.tpMappings.filter((m) => m.isManualOverride).length}
+              </div>
+              <div className="text-[11px] text-slate-400">Tidak ditimpa analisis ulang</div>
             </div>
           </div>
 
-          {tps.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center text-xs text-slate-500">
-              Belum ada TP pada kelas aktif. Tambahkan TP terlebih dahulu di tab Bank TP Terintegrasi atau menu Nilai &amp; TP.
+          {!draft.cpText.trim() && (
+            <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 p-3.5 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+              <span>Rumusan CP pada Tahap 2 masih kosong. Lengkapi CP terlebih dahulu sebelum menjalankan analisis AI.</span>
+            </div>
+          )}
+
+          {effectiveTps.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-6 text-center text-xs text-slate-500">
+              Belum ada TP yang terhubung dengan materi ini. Hubungkan TP terlebih dahulu di halaman Kelola TP.
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
               <table className="w-full text-xs">
                 <thead className="bg-slate-50 dark:bg-slate-800/70 text-[11px] font-bold text-slate-500">
                   <tr>
-                    <th className="py-2.5 px-3 w-10 text-center">Pilih</th>
-                    <th className="py-2.5 px-3 text-left w-24">Kode</th>
-                    <th className="py-2.5 px-3 text-left">Rumusan TP</th>
-                    <th className="py-2.5 px-3 text-left">Materi / Indikator</th>
-                    <th className="py-2.5 px-3 text-center w-16">JP</th>
+                    <th className="py-2 px-3 w-10 text-center">Pilih</th>
+                    <th className="py-2 px-3 text-left w-24">Kode</th>
+                    <th className="py-2 px-3 text-left">Rumusan TP yang Akan Dikelompokkan</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {tps.map((tp) => {
+                  {effectiveTps.map((tp) => {
                     const checked = selectedTpIds.includes(tp.id);
                     return (
-                      <tr key={tp.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30">
-                        <td className="py-2.5 px-3 text-center">
+                      <tr key={tp.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30">
+                        <td className="py-2 px-3 text-center">
                           <input
                             type="checkbox"
                             checked={checked}
@@ -1240,15 +1595,10 @@ export function TpAtpMapperView({
                             className="rounded"
                           />
                         </td>
-                        <td className="py-2.5 px-3 font-mono font-bold text-indigo-600 dark:text-indigo-400">
+                        <td className="py-2 px-3 font-mono font-bold text-indigo-600 dark:text-indigo-400">
                           {tp.code}
                         </td>
-                        <td className="py-2.5 px-3 text-slate-800 dark:text-slate-200">{tp.description}</td>
-                        <td className="py-2.5 px-3 text-slate-500">
-                          <div>{tp.material || '-'}</div>
-                          {tp.indicators && <div className="text-[10px] line-clamp-1">{tp.indicators}</div>}
-                        </td>
-                        <td className="py-2.5 px-3 text-center font-mono">{tp.timeAllocation ?? '-'}</td>
+                        <td className="py-2 px-3 text-slate-800 dark:text-slate-200">{tp.description}</td>
                       </tr>
                     );
                   })}
@@ -1256,56 +1606,21 @@ export function TpAtpMapperView({
               </table>
             </div>
           )}
-        </div>
-      )}
-
-      {/* ==================== TAHAP 3: ANALISIS AI ==================== */}
-      {stage === 3 && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5">
-          <div className="space-y-1">
-            <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-              Tahap 3 — Analisis Substansi &amp; Pemetaan Elemen dengan AI
-            </h3>
-            <p className="text-xs text-slate-500 leading-relaxed">
-              AI membaca substansi tiap TP (kompetensi utama, aktivitas dominan, objek/materi, produk/performa, dan keterkaitan CP) — bukan sekadar mencocokkan kata kunci. Koreksi manual guru yang sudah ada <strong>tidak akan ditimpa</strong>.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3.5 border border-slate-200 dark:border-slate-700">
-              <div className="text-slate-500">Elemen CP Aktif</div>
-              <div className="font-mono text-xl font-extrabold text-indigo-600 dark:text-indigo-400">
-                {draft.elements.length}
-              </div>
-              <div className="text-[11px] text-slate-400 truncate">
-                {draft.elements.map((e) => e.name).join(', ') || 'Belum ada'}
-              </div>
-            </div>
-            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3.5 border border-slate-200 dark:border-slate-700">
-              <div className="text-slate-500">TP Dipilih untuk Analisis</div>
-              <div className="font-mono text-xl font-extrabold text-emerald-600 dark:text-emerald-400">
-                {selectedTpIds.length} / {tps.length}
-              </div>
-              <div className="text-[11px] text-slate-400">ID TP nilai tetap aman</div>
-            </div>
-            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3.5 border border-slate-200 dark:border-slate-700">
-              <div className="text-slate-500">Koreksi Manual Terlindungi</div>
-              <div className="font-mono text-xl font-extrabold text-amber-600 dark:text-amber-400">
-                {draft.tpMappings.filter((m) => m.isManualOverride).length}
-              </div>
-              <div className="text-[11px] text-slate-400">Tidak ditimpa analisis ulang</div>
-            </div>
-          </div>
 
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <button
               type="button"
-              disabled={Boolean(aiBusyLabel) || selectedTpIds.length === 0 || draft.elements.length === 0}
+              disabled={
+                Boolean(aiBusyLabel) ||
+                !draft.cpText.trim() ||
+                selectedTpIds.length === 0 ||
+                draft.elements.length === 0
+              }
               onClick={() => void handleAnalyzeWithAi()}
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-50"
             >
               <Sparkles className="w-4 h-4" />
-              {stats.mapped > 0 ? 'Analisis Ulang dengan AI' : 'Analisis & Petakan TP dengan AI'}
+              ANALISIS DAN KELOMPOKKAN TP DENGAN AI
             </button>
             <button
               type="button"
@@ -1318,17 +1633,17 @@ export function TpAtpMapperView({
         </div>
       )}
 
-      {/* ==================== TAHAP 4 & 5: DASHBOARD PEMETAAN & VERIFIKASI GURU ==================== */}
-      {(stage === 4 || stage === 5) && (
+      {/* ==================== TAHAP 4: VERIFIKASI HASIL PEMETAAN ==================== */}
+      {stage === 4 && (
         <div className="space-y-4">
           {/* KPI Summary Strip */}
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
             {[
-              { label: 'Total TP', value: stats.total, cls: 'text-slate-900 dark:text-white' },
+              { label: 'Total TP Materi', value: stats.total, cls: 'text-slate-900 dark:text-white' },
               { label: 'Berhasil Dipetakan', value: stats.mapped, cls: 'text-indigo-600 dark:text-indigo-400' },
-              { label: 'Menunggu Verifikasi', value: stats.waiting, cls: 'text-amber-600 dark:text-amber-400' },
-              { label: 'Keyakinan Rendah', value: stats.lowConf, cls: 'text-rose-600 dark:text-rose-400' },
-              { label: 'Terdeteksi Masalah', value: stats.problemCount, cls: 'text-rose-600 dark:text-rose-400' },
+              { label: 'Disetujui Guru', value: stats.approved, cls: 'text-emerald-600 dark:text-emerald-400' },
+              { label: 'Perlu Verifikasi', value: stats.waiting, cls: 'text-amber-600 dark:text-amber-400' },
+              { label: 'Tidak Relevan CP', value: stats.notRelevant, cls: 'text-rose-600 dark:text-rose-400' },
               { label: 'Elemen Kosong', value: stats.emptyElements.length, cls: 'text-amber-600 dark:text-amber-400' },
             ].map((k) => (
               <div key={k.label} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3">
@@ -1546,18 +1861,23 @@ export function TpAtpMapperView({
                         <td className="py-3 px-3 text-center">
                           <select
                             value={m.verificationStatus}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const nextSt = e.target.value as TpMappingVerificationStatus;
                               updateMappingRow(m.tpId, {
-                                verificationStatus: e.target.value as TpMappingVerificationStatus,
-                              })
-                            }
+                                verificationStatus: nextSt,
+                                ...(nextSt === 'not_relevant'
+                                  ? { primaryElementId: '', isManualOverride: true }
+                                  : {}),
+                              });
+                            }}
                             className={`w-full px-2 py-1.5 rounded-lg border text-[11px] font-semibold ${TP_VERIF_META[m.verificationStatus].badgeClass}`}
                           >
                             <option value="unmapped">Belum Dipetakan</option>
-                            <option value="pending">Menunggu Verifikasi</option>
-                            <option value="approved">Disetujui</option>
-                            <option value="needs_revision">Perlu Revisi</option>
-                            <option value="ignored">Diabaikan</option>
+                            <option value="pending">Direkomendasikan</option>
+                            <option value="needs_revision">Perlu Verifikasi</option>
+                            <option value="not_relevant">Tidak Relevan dengan CP</option>
+                            <option value="approved">Disetujui Guru</option>
+                            <option value="ignored">Dilewati</option>
                           </select>
                         </td>
                       </tr>
@@ -1621,15 +1941,15 @@ export function TpAtpMapperView({
         </div>
       )}
 
-      {/* ==================== TAHAP 6: GENERATE ATP ==================== */}
-      {stage === 6 && (
+      {/* ==================== TAHAP 5: GENERATE ATP OTOMATIS ==================== */}
+      {stage === 5 && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5">
           <div className="space-y-1">
             <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-              Tahap 6 — Pengaturan &amp; Generate ATP dengan AI
+              Tahap 5 — Generate ATP Otomatis ({draft.materialName || draft.subject})
             </h3>
             <p className="text-xs text-slate-500">
-              AI menyusun alur pembelajaran yang alami, operasional, bertahap secara pedagogis, dan tidak sekadar menyalin kalimat TP mentah.
+              AI menyusun alur belajar dengan bahasa Indonesia yang lugas, alami, berorientasi proses, dan mengacu langsung pada CP serta TP relevan yang sudah diverifikasi (TP bertanda &quot;Tidak Relevan dengan CP&quot; otomatis dikecualikan).
             </p>
           </div>
 
@@ -1640,7 +1960,7 @@ export function TpAtpMapperView({
                 Pemetaan TP belum seluruhnya diverifikasi guru.
               </div>
               <p>
-                Disarankan menyelesaikan verifikasi di Tahap 5 terlebih dahulu agar ATP disusun dari pemetaan final.
+                Disarankan menyelesaikan verifikasi di Tahap 4 terlebih dahulu agar ATP disusun dari pemetaan final.
               </p>
               <label className="flex items-center gap-2 font-semibold cursor-pointer pt-1">
                 <input
@@ -1724,7 +2044,7 @@ export function TpAtpMapperView({
               onClick={handleTriggerGenerateAtp}
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-50"
             >
-              <Sparkles className="w-4 h-4" /> GENERATE ATP DENGAN AI
+              <Sparkles className="w-4 h-4" /> GENERATE ATP OTOMATIS
             </button>
             <button
               type="button"
@@ -1737,12 +2057,12 @@ export function TpAtpMapperView({
         </div>
       )}
 
-      {/* ==================== TAHAP 7: EDIT & VALIDASI ATP ==================== */}
-      {stage === 7 && (
+      {/* ==================== TAHAP 6: EDIT & PERSETUJUAN ATP ==================== */}
+      {stage === 6 && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-              Tahap 7 — Edit &amp; Validasi ATP ({draft.atpItems.length} butir)
+              Tahap 6 — Edit &amp; Persetujuan ATP ({draft.atpItems.length} butir)
             </h3>
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -1826,19 +2146,21 @@ export function TpAtpMapperView({
                 <thead className="bg-slate-50 dark:bg-slate-800/70 text-[11px] font-bold text-slate-500">
                   <tr>
                     <th className="py-3 px-3 text-center w-10">No</th>
-                    <th className="py-3 px-3 text-left min-w-[140px]">Elemen</th>
-                    <th className="py-3 px-3 text-center min-w-[110px]">Kode TP Acuan</th>
-                    <th className="py-3 px-3 text-left min-w-[290px]">Rumusan ATP</th>
-                    <th className="py-3 px-3 text-center w-20">Urutan</th>
-                    <th className="py-3 px-3 text-left min-w-[180px]">Catatan</th>
-                    <th className="py-3 px-3 text-right min-w-[165px]">Aksi</th>
+                    <th className="py-3 px-3 text-left min-w-[120px]">Materi</th>
+                    <th className="py-3 px-3 text-left min-w-[125px]">Elemen CP</th>
+                    <th className="py-3 px-3 text-center min-w-[95px]">Kode TP</th>
+                    <th className="py-3 px-3 text-left min-w-[180px]">Rumusan TP Acuan</th>
+                    <th className="py-3 px-3 text-left min-w-[260px]">Rumusan ATP</th>
+                    <th className="py-3 px-3 text-center w-16">Urutan</th>
+                    <th className="py-3 px-3 text-left min-w-[140px]">Catatan</th>
+                    <th className="py-3 px-3 text-right min-w-[155px]">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {draft.atpItems.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-10 text-center text-slate-500">
-                        Belum ada rumusan ATP. Gunakan Tahap 6 (Generate AI) atau klik Tambah Baris.
+                      <td colSpan={9} className="py-10 text-center text-slate-500">
+                        Belum ada rumusan ATP. Gunakan Tahap 5 (Generate ATP Otomatis) atau klik Tambah Baris.
                       </td>
                     </tr>
                   ) : (
@@ -1851,6 +2173,9 @@ export function TpAtpMapperView({
                       return (
                         <tr key={item.id} className="align-top hover:bg-slate-50/40 dark:hover:bg-slate-800/20">
                           <td className="py-3 px-3 text-center font-mono text-slate-400">{idx + 1}</td>
+                          <td className="py-3 px-3 text-slate-700 dark:text-slate-300 font-medium">
+                            {draft.materialName || activeMaterial?.name || draft.subject}
+                          </td>
                           <td className="py-3 px-3">
                             <span className="font-semibold text-slate-800 dark:text-slate-100">
                               {item.elementName}
@@ -1868,6 +2193,9 @@ export function TpAtpMapperView({
                                 ±{item.estimatedJp} JP
                               </div>
                             ) : null}
+                          </td>
+                          <td className="py-3 px-3 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                            {srcTexts.length > 0 ? srcTexts.join(' · ') : '-'}
                           </td>
                           <td className="py-3 px-3 space-y-1.5">
                             {isEditing ? (
@@ -2054,16 +2382,16 @@ export function TpAtpMapperView({
         </div>
       )}
 
-      {/* ==================== TAHAP 8: SIMPAN, SINKRON & CETAK ==================== */}
-      {stage === 8 && (
+      {/* ==================== TAHAP 7: SIMPAN HASIL & LANJUT MATERI ==================== */}
+      {stage === 7 && (
         <div className="space-y-4">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5">
             <div>
               <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                Tahap 8 — Simpan, Sinkronkan ke ATP Resmi &amp; Cetak / Ekspor
+                Tahap 7 — Simpan Hasil, Sinkronkan ATP &amp; Lanjut Materi Berikutnya
               </h3>
               <p className="text-xs text-slate-500 mt-1">
-                Simpan lembar kerja pemetaan ke Cloud Firestore / mode offline, sinkronkan ke tab <strong>ATP</strong> EduLog Pro (terhubung ke RPP &amp; Dashboard), lalu cetak PDF atau unduh Excel.
+                Simpan hasil pemetaan &amp; ATP materi <strong>{draft.materialName || draft.subject}</strong> ke Cloud Firestore / mode offline, sinkronkan ke tab <strong>Daftar ATP Resmi</strong>, lalu cetak PDF atau unduh Excel.
               </p>
             </div>
 
@@ -2071,7 +2399,7 @@ export function TpAtpMapperView({
               <button
                 type="button"
                 disabled={saving}
-                onClick={() => void persistDoc(draft, 'Menyimpan hasil akhir AI TP–ATP Mapper')}
+                onClick={() => void persistDoc(draft, 'Menyimpan hasil akhir CP–TP–ATP materi')}
                 className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
               >
                 <Save className="w-4 h-4" /> Simpan Hasil Pemetaan &amp; ATP
@@ -2084,6 +2412,15 @@ export function TpAtpMapperView({
               >
                 <CheckCircle2 className="w-4 h-4" /> Sinkronkan ke Daftar ATP Resmi
               </button>
+              {nextPendingMaterial && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectMaterial(nextPendingMaterial, 1)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold cursor-pointer"
+                >
+                  Lanjutkan ke Materi Berikutnya ({nextPendingMaterial.name}) <ChevronRight className="w-4 h-4" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void exportTpAtpExcel(user, draft)}

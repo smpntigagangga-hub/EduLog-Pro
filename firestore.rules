@@ -260,9 +260,27 @@ service cloud.firestore {
         && isValidIsoDate(data.updatedAt);
     }
 
+    function isValidLearningMaterial(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'schoolId', 'name', 'subject', 'phase', 'academicYear', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'schoolId', 'name', 'subject', 'phase', 'classId', 'className', 'academicYear', 'semester', 'description', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isValidSchoolId(data.schoolId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 120
+        && data.phase is string && data.phase.size() >= 1 && data.phase.size() <= 20
+        && (!('classId' in data) || (data.classId is string && data.classId.size() <= 160))
+        && (!('className' in data) || (data.className is string && data.className.size() <= 100))
+        && data.academicYear is string && data.academicYear.size() >= 4 && data.academicYear.size() <= 20
+        && (!('semester' in data) || data.semester in ['Ganjil', 'Genap'])
+        && (!('description' in data) || (data.description is string && data.description.size() <= 2000))
+        && isValidIsoDate(data.createdAt)
+        && isValidIsoDate(data.updatedAt);
+    }
+
     function isValidLearningObjective(data) {
       return data.keys().hasAll(['id', 'ownerId', 'classId', 'code', 'description', 'weight', 'formativeColumns', 'summativeColumns', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'classId', 'code', 'description', 'weight', 'formativeColumns', 'summativeColumns', 'cpId', 'subject', 'phase', 'academicYear', 'semester', 'material', 'indicators', 'timeAllocation', 'sequence', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'classId', 'code', 'description', 'weight', 'formativeColumns', 'summativeColumns', 'cpId', 'subject', 'phase', 'academicYear', 'semester', 'material', 'materialIds', 'indicators', 'timeAllocation', 'sequence', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.ownerId)
         && isValidId(data.classId)
@@ -279,6 +297,7 @@ service cloud.firestore {
         && (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 20))
         && (!('semester' in data) || data.semester in ['Ganjil', 'Genap'])
         && (!('material' in data) || (data.material is string && data.material.size() <= 300))
+        && (!('materialIds' in data) || (data.materialIds is list && data.materialIds.size() <= 20 && (data.materialIds.size() == 0 || data.materialIds[0] is string)))
         && (!('indicators' in data) || (data.indicators is string && data.indicators.size() <= 1000))
         && (!('timeAllocation' in data) || isValidNumberRange(data.timeAllocation, 0, 200))
         && (!('sequence' in data) || isValidNumberRange(data.sequence, 0, 1000))
@@ -498,7 +517,7 @@ service cloud.firestore {
 
     function isValidTpAtpMapping(data) {
       return data.keys().hasAll(['id', 'ownerId', 'schoolId', 'subject', 'phase', 'academicYear', 'semester', 'curriculumName', 'cpText', 'elements', 'tpMappings', 'mappingDiagnostics', 'atpItems', 'atpSettings', 'status', 'version', 'history', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'schoolId', 'subject', 'phase', 'classId', 'className', 'academicYear', 'semester', 'curriculumName', 'cpId', 'cpText', 'cpSourceReference', 'elements', 'tpMappings', 'mappingDiagnostics', 'atpItems', 'atpSettings', 'atpValidation', 'linkedAtpId', 'status', 'version', 'history', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'schoolId', 'subject', 'phase', 'classId', 'className', 'academicYear', 'semester', 'curriculumName', 'materialId', 'materialName', 'materialDescription', 'cpId', 'cpText', 'cpSourceReference', 'elements', 'tpMappings', 'mappingDiagnostics', 'atpItems', 'atpSettings', 'atpValidation', 'linkedAtpId', 'status', 'version', 'history', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.ownerId)
         && isValidSchoolId(data.schoolId)
@@ -509,6 +528,9 @@ service cloud.firestore {
         && data.academicYear is string && data.academicYear.size() >= 4 && data.academicYear.size() <= 20
         && data.semester in ['Ganjil', 'Genap']
         && data.curriculumName is string && data.curriculumName.size() <= 100
+        && (!('materialId' in data) || (data.materialId is string && data.materialId.size() <= 160))
+        && (!('materialName' in data) || (data.materialName is string && data.materialName.size() <= 200))
+        && (!('materialDescription' in data) || (data.materialDescription is string && data.materialDescription.size() <= 2000))
         && (!('cpId' in data) || (data.cpId is string && data.cpId.size() <= 160))
         && data.cpText is string && data.cpText.size() <= 8000
         && (!('cpSourceReference' in data) || (data.cpSourceReference is string && data.cpSourceReference.size() <= 400))
@@ -764,12 +786,21 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() && isValidId(studentId) && (isOwner(existing().ownerId) || isAdmin());
     }
 
+    // Learning Materials (owner or admin only; linked many-to-many from TP via materialIds)
+    match /learningMaterials/{materialId} {
+      allow get: if isValidId(materialId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isValidId(materialId) && isValidLearningMaterial(incoming()) && incoming().ownerId == request.auth.uid && incoming().id == materialId;
+      allow update: if isVerifiedUser() && isValidId(materialId) && isValidLearningMaterial(incoming()) && incoming().ownerId == existing().ownerId && incoming().schoolId == existing().schoolId && incoming().id == existing().id && incoming().createdAt == existing().createdAt && (isOwner(existing().ownerId) || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'subject', 'phase', 'classId', 'className', 'academicYear', 'semester', 'description', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(materialId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
     // Learning Objectives (TP)
     match /learningObjectives/{tpId} {
       allow get: if isValidId(tpId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidId(tpId) && isValidLearningObjective(incoming()) && incoming().ownerId == request.auth.uid && incoming().id == tpId && exists(/databases/$(database)/documents/classes/$(incoming().classId)) && get(/databases/$(database)/documents/classes/$(incoming().classId)).data.ownerId == request.auth.uid;
-      allow update: if isVerifiedUser() && isValidId(tpId) && isValidLearningObjective(incoming()) && incoming().ownerId == existing().ownerId && incoming().classId == existing().classId && incoming().id == existing().id && incoming().createdAt == existing().createdAt && (isOwner(existing().ownerId) || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'description', 'weight', 'formativeColumns', 'summativeColumns', 'cpId', 'subject', 'phase', 'academicYear', 'semester', 'material', 'indicators', 'timeAllocation', 'sequence', 'updatedAt']);
+      allow update: if isVerifiedUser() && isValidId(tpId) && isValidLearningObjective(incoming()) && incoming().ownerId == existing().ownerId && incoming().classId == existing().classId && incoming().id == existing().id && incoming().createdAt == existing().createdAt && (isOwner(existing().ownerId) || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'description', 'weight', 'formativeColumns', 'summativeColumns', 'cpId', 'subject', 'phase', 'academicYear', 'semester', 'material', 'materialIds', 'indicators', 'timeAllocation', 'sequence', 'updatedAt']);
       allow delete: if isVerifiedUser() && isValidId(tpId) && (isOwner(existing().ownerId) || isAdmin());
     }
 
@@ -858,7 +889,7 @@ service cloud.firestore {
       allow get: if isValidId(mappingId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidId(mappingId) && isValidTpAtpMapping(incoming()) && incoming().ownerId == request.auth.uid && incoming().id == mappingId;
-      allow update: if isVerifiedUser() && isValidId(mappingId) && isValidTpAtpMapping(incoming()) && incoming().ownerId == existing().ownerId && incoming().schoolId == existing().schoolId && incoming().id == existing().id && incoming().createdAt == existing().createdAt && (isOwner(existing().ownerId) || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['subject', 'phase', 'classId', 'className', 'academicYear', 'semester', 'curriculumName', 'cpId', 'cpText', 'cpSourceReference', 'elements', 'tpMappings', 'mappingDiagnostics', 'atpItems', 'atpSettings', 'atpValidation', 'linkedAtpId', 'status', 'version', 'history', 'updatedAt']);
+      allow update: if isVerifiedUser() && isValidId(mappingId) && isValidTpAtpMapping(incoming()) && incoming().ownerId == existing().ownerId && incoming().schoolId == existing().schoolId && incoming().id == existing().id && incoming().createdAt == existing().createdAt && (isOwner(existing().ownerId) || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['subject', 'phase', 'classId', 'className', 'academicYear', 'semester', 'curriculumName', 'materialId', 'materialName', 'materialDescription', 'cpId', 'cpText', 'cpSourceReference', 'elements', 'tpMappings', 'mappingDiagnostics', 'atpItems', 'atpSettings', 'atpValidation', 'linkedAtpId', 'status', 'version', 'history', 'updatedAt']);
       allow delete: if isVerifiedUser() && isValidId(mappingId) && (isOwner(existing().ownerId) || isAdmin());
     }
 

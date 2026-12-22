@@ -650,7 +650,8 @@ async function startServer() {
           type: 'object',
           properties: {
             tpId: { type: 'string', description: 'HARUS sama persis dengan tpId input' },
-            primaryElementId: { type: 'string', description: 'HARUS sama persis dengan salah satu id elemen input, atau kosong jika tidak jelas' },
+            primaryElementId: { type: 'string', description: 'HARUS sama persis dengan salah satu id elemen input, atau string kosong jika TP tidak relevan dengan CP/elemen' },
+            isRelevantToCp: { type: 'boolean', description: 'false jika substansi TP benar-benar tidak sesuai dengan rumusan CP dan elemen yang diberikan guru' },
             secondaryElementIds: { type: 'array', items: { type: 'string' } },
             mainCompetency: { type: 'string', description: 'Kompetensi utama yang dituju' },
             dominantActivity: { type: 'string', description: 'Aktivitas belajar/berbahasa dominan' },
@@ -677,7 +678,7 @@ async function startServer() {
               },
             },
           },
-          required: ['tpId', 'primaryElementId', 'secondaryElementIds', 'mainCompetency', 'dominantActivity', 'rationale', 'confidenceLevel', 'issues'],
+          required: ['tpId', 'primaryElementId', 'isRelevantToCp', 'secondaryElementIds', 'mainCompetency', 'dominantActivity', 'rationale', 'confidenceLevel', 'issues'],
         },
       },
       diagnostics: {
@@ -846,6 +847,8 @@ async function startServer() {
     const subject = String(body.subject ?? 'Umum').trim().slice(0, 120);
     const phase = String(body.phase ?? '').trim().slice(0, 20);
     const className = String(body.className ?? '').trim().slice(0, 80);
+    const materialName = String(body.materialName ?? '').trim().slice(0, 200);
+    const materialDescription = String(body.materialDescription ?? '').trim().slice(0, 1500);
     const cpText = String(body.cpText ?? '').trim().slice(0, 8000);
     const rawElements = Array.isArray(body.elements) ? body.elements : [];
     const rawTps = Array.isArray(body.tps) ? body.tps : [];
@@ -901,12 +904,18 @@ async function startServer() {
         '- Menulis: menyusun gagasan tertulis, mengembangkan paragraf, menulis teks sesuai struktur/kaidah, menyunting, merevisi karya tulis.',
         'PENTING: Kata "menganalisis" pada tuturan lisan lebih tepat ke Menyimak, bukan otomatis Membaca! Jika TP memuat >1 keterampilan, pilih SATU elemen utama berdasarkan fokus penilaian dan catat sisanya di secondaryElementIds tanpa menggandakan TP.',
         'Gunakan confidenceLevel: "tinggi" (jelas), "sedang" (terkait >1 elemen — wajib isi confidenceNote), "rendah" (ambigu/kurang jelas — wajib isi confidenceNote). JANGAN cantumkan persentase akurasi palsu.',
+        'ATURAN RELEVANSI KETAT (ANTI-PEMAKSAAN):',
+        '- JANGAN memaksakan TP masuk ke elemen/CP jika kompetensi TP tidak benar-benar didukung oleh CP dan elemen yang diberikan guru!',
+        '- Jika TP tidak relevan dengan CP atau elemen tersebut, set isRelevantToCp: false, primaryElementId: "", tambahkan issue type "weak_cp_link", dan jelaskan alasan objektifnya.',
+        '- Jika tidak yakin antara dua elemen, set confidenceLevel: "rendah" atau "sedang", isi confidenceNote, agar guru memverifikasi.',
         'Deteksi masalah: TP terlalu umum, kompetensi ganda tak jelas, tumpang tindih, duplikat, kaitan CP lemah, elemen tanpa TP (jangan buat TP baru!). Jangan memaksa jumlah TP setiap elemen harus sama.',
-        'HARUS gunakan tpId dan elementId PERSIS seperti input. DILARANG mengarang CP, ID TP baru, atau ID elemen baru.',
+        'HARUS gunakan tpId dan elementId PERSIS seperti input. DILARANG mengarang CP, mengubah teks TP asli, membuat ID TP baru, atau ID elemen baru.',
         'Seluruh teks dalam Bahasa Indonesia yang jelas, objektif, dan profesional.',
       ].join('\n');
 
       const prompt = JSON.stringify({
+        materiPembelajaran: materialName || '(Tidak spesifik)',
+        deskripsiMateri: materialDescription || undefined,
         mataPelajaran: subject,
         fase: phase,
         kelas: className,
@@ -942,8 +951,10 @@ async function startServer() {
           const obj = (m || {}) as Record<string, unknown>;
           const tpId = String(obj.tpId ?? '').trim();
           if (!allowedTpIds.has(tpId)) return null;
+          const isRelevantRaw = obj.isRelevantToCp !== false;
           const primaryRaw = String(obj.primaryElementId ?? '').trim();
-          const primaryElementId = allowedElementIds.has(primaryRaw) ? primaryRaw : '';
+          const primaryElementId = isRelevantRaw && allowedElementIds.has(primaryRaw) ? primaryRaw : '';
+          const isRelevantToCp = isRelevantRaw && Boolean(primaryElementId);
           const secIds = Array.isArray(obj.secondaryElementIds)
             ? Array.from(
                 new Set(
@@ -964,6 +975,7 @@ async function startServer() {
           return {
             tpId,
             primaryElementId,
+            isRelevantToCp,
             secondaryElementIds: secIds,
             mainCompetency: String(obj.mainCompetency ?? '').trim().slice(0, 240),
             dominantActivity: String(obj.dominantActivity ?? '').trim().slice(0, 240),
@@ -1002,6 +1014,8 @@ async function startServer() {
     const subject = String(body.subject ?? 'Umum').trim().slice(0, 120);
     const phase = String(body.phase ?? '').trim().slice(0, 20);
     const className = String(body.className ?? '').trim().slice(0, 80);
+    const materialName = String(body.materialName ?? '').trim().slice(0, 200);
+    const materialDescription = String(body.materialDescription ?? '').trim().slice(0, 1500);
     const cpText = String(body.cpText ?? '').trim().slice(0, 8000);
     const scope = String(body.scope ?? 'all').trim().slice(0, 160);
     const depthLevel = String(body.depthLevel ?? 'standar');
@@ -1064,16 +1078,20 @@ async function startServer() {
         'Anda adalah AI ATP Generator untuk EduLog Pro, pakar penyusunan Alur Tujuan Pembelajaran Kurikulum Merdeka.',
         'Susun ATP yang logis, bertahap, saling terhubung, dan sesuai perkembangan belajar peserta didik (bukan hierarki kaku — sesuaikan konteks CP/TP/fase).',
         'PRINSIP MUTLAK:',
-        '1. JANGAN sekadar menyalin kalimat TP mentah atau mengganti beberapa sinonim. Kembangkan menjadi rumusan ALUR pembelajaran yang alami, operasional, dan menggambarkan proses penguasaan kompetensi menuju CP.',
-        '2. Pertahankan makna dan kompetensi utama TP; DILARANG menambah kompetensi baru yang tidak didukung CP/TP.',
-        '3. Anda BOLEH memecah 1 TP kompleks menjadi 2 tahap alur yang tetap merujuk tpId sumber yang sama, atau menggabungkan 2 TP erat bila tepat secara pedagogis — jangan paksakan jumlah ATP 1:1 dengan jumlah TP.',
-        '4. Setiap item wajib mencantumkan elementId & sourceTpIds PERSIS dari input. JANGAN buat TP baru.',
-        '5. Rekomendasi lintas elemen dicatat di crossElementLink tanpa mengubah pemetaan utama TP.',
+        '1. JANGAN sekadar menyalin kalimat TP mentah atau mengganti beberapa kata dengan sinonim. Kembangkan menjadi rumusan ALUR pembelajaran yang lugas, alami, operasional, dan jelas menggambarkan PROSES pembelajaran peserta didik menuju penguasaan kompetensi.',
+        '2. Contoh gaya yang baik: Jika TP berbunyi "Peserta didik mampu mengidentifikasi informasi tersurat dan tersirat dalam teks deskripsi", rumusan ATP mengarah pada proses seperti: "Peserta didik menelusuri informasi dalam teks deskripsi, membedakan informasi tersurat dan tersirat, lalu menghubungkan keduanya untuk memahami isi teks secara utuh."',
+        '3. Hindari kalimat kaku, terlalu panjang, atau mengulang kata kerja yang sama pada semua baris. Sesuaikan urutan proses secara alami dengan materi, CP, dan TP.',
+        '4. Pertahankan makna dan kompetensi utama TP; DILARANG menambah kompetensi baru yang tidak didukung CP/TP.',
+        '5. Anda BOLEH memecah 1 TP kompleks menjadi 2 tahap alur yang tetap merujuk tpId sumber yang sama, atau menggabungkan 2 TP erat bila tepat secara pedagogis — jangan paksakan jumlah ATP 1:1 dengan jumlah TP.',
+        '6. Setiap item wajib mencantumkan elementId & sourceTpIds PERSIS dari input. JANGAN buat TP baru.',
+        '7. Rekomendasi lintas elemen dicatat di crossElementLink tanpa mengubah pemetaan utama TP.',
         `Gaya bahasa: ${styleGuide}`,
         `Kedalaman: ${depthGuide}`,
       ].join('\n');
 
       const prompt = JSON.stringify({
+        materiPembelajaran: materialName || '(Tidak spesifik)',
+        deskripsiMateri: materialDescription || undefined,
         mataPelajaran: subject,
         fase: phase,
         kelas: className,
@@ -1144,6 +1162,7 @@ async function startServer() {
     const phase = String(body.phase ?? '').trim().slice(0, 20);
     const cpText = String(body.cpText ?? '').trim().slice(0, 6000);
     const elementName = String(body.elementName ?? '').trim().slice(0, 120);
+    const materialName = String(body.materialName ?? '').trim().slice(0, 200);
     const sourceTps = Array.isArray(body.sourceTps) ? body.sourceTps.slice(0, 10) : [];
     const currentFormulation = String(body.currentFormulation ?? '').trim().slice(0, 1000);
     const languageStyle = String(body.languageStyle ?? 'operasional');
@@ -1159,8 +1178,9 @@ async function startServer() {
       const interaction = await ai.interactions.create({
         model: 'gemini-3.5-flash-lite',
         system_instruction:
-          'Perbarui SATU rumusan ATP agar lebih alami, mengalir, operasional, jelas, dan TIDAK sekadar menyalin kalimat TP sumber. Pertahankan kompetensi utama TP dan kesetiaan pada CP. Gunakan Bahasa Indonesia baku dan ringkas.',
+          'Perbarui SATU rumusan ATP agar lugas, alami, jelas, berorientasi pada PROSES pembelajaran peserta didik, dan TIDAK sekadar menyalin atau mengganti sinonim kalimat TP sumber. Pertahankan kompetensi utama TP dan kesetiaan pada CP serta materi. Gunakan Bahasa Indonesia baku yang ringkas dan operasional.',
         input: JSON.stringify({
+          materiPembelajaran: materialName || undefined,
           mataPelajaran: subject,
           fase: phase,
           elemen: elementName,

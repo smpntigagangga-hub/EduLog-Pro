@@ -151,6 +151,22 @@ export interface Student {
   updatedAt: string;
 }
 
+export interface LearningMaterial {
+  id: string;
+  ownerId: string;
+  schoolId: string;
+  name: string;
+  subject: string;
+  phase: string;
+  classId?: string;
+  className?: string;
+  academicYear: string;
+  semester?: Semester;
+  description?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface LearningObjective {
   id: string;
   ownerId: string;
@@ -167,6 +183,7 @@ export interface LearningObjective {
   academicYear?: string;
   semester?: Semester;
   material?: string;
+  materialIds?: string[]; // Many-to-many link to LearningMaterial.id without duplicating TPs
   indicators?: string;
   timeAllocation?: number; // JP
   sequence?: number;
@@ -605,6 +622,7 @@ export type TpMappingVerificationStatus =
   | 'unmapped'
   | 'pending'
   | 'approved'
+  | 'not_relevant'
   | 'ignored'
   | 'needs_revision';
 
@@ -728,6 +746,9 @@ export interface TpAtpMappingDoc {
   academicYear: string;
   semester: Semester;
   curriculumName: string;
+  materialId?: string; // Links directly to LearningMaterial.id
+  materialName?: string;
+  materialDescription?: string;
   cpId?: string;
   cpText: string;
   cpSourceReference?: string;
@@ -770,6 +791,7 @@ export interface AppDataSnapshot {
   adminArchives?: AdminArchiveItem[];
   documentRevisions?: DocumentRevision[];
   tpAtpMappings?: TpAtpMappingDoc[];
+  learningMaterials?: LearningMaterial[];
 }
 
 export type NavTab =

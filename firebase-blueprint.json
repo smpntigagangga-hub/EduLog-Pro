@@ -161,6 +161,7 @@
         "academicYear": { "type": "string", "maxLength": 20 },
         "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
         "material": { "type": "string", "maxLength": 300 },
+        "materialIds": { "type": "array", "description": "Bounded list of LearningMaterial IDs linked to this TP (max 20)." },
         "indicators": { "type": "string", "maxLength": 1000 },
         "timeAllocation": { "type": "number" },
         "sequence": { "type": "number" },
@@ -452,6 +453,9 @@
         "academicYear": { "type": "string", "minLength": 4, "maxLength": 20 },
         "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
         "curriculumName": { "type": "string", "maxLength": 100 },
+        "materialId": { "type": "string", "maxLength": 160 },
+        "materialName": { "type": "string", "maxLength": 200 },
+        "materialDescription": { "type": "string", "maxLength": 2000 },
         "cpId": { "type": "string", "maxLength": 160 },
         "cpText": { "type": "string", "maxLength": 8000 },
         "cpSourceReference": { "type": "string", "maxLength": 400 },
@@ -469,6 +473,27 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "ownerId", "schoolId", "subject", "phase", "academicYear", "semester", "curriculumName", "cpText", "elements", "tpMappings", "mappingDiagnostics", "atpItems", "atpSettings", "status", "version", "history", "createdAt", "updatedAt"]
+    },
+    "LearningMaterial": {
+      "title": "LearningMaterial",
+      "description": "Reusable learning material unit linked to one or more existing LearningObjective TP IDs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phase": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "classId": { "type": "string", "maxLength": 160 },
+        "className": { "type": "string", "maxLength": 100 },
+        "academicYear": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "description": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "schoolId", "name", "subject", "phase", "academicYear", "createdAt", "updatedAt"]
     },
     "LessonPlan": {
       "title": "LessonPlan",
@@ -616,6 +641,10 @@
     "/students/{studentId}": {
       "schema": { "$ref": "#/entities/Student" },
       "description": "Students assigned to a class, owned by teacher."
+    },
+    "/learningMaterials/{materialId}": {
+      "schema": { "$ref": "#/entities/LearningMaterial" },
+      "description": "Teacher-owned learning materials linked many-to-many with existing LearningObjective TP IDs."
     },
     "/learningObjectives/{tpId}": {
       "schema": { "$ref": "#/entities/LearningObjective" },

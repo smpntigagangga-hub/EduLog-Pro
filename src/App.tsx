@@ -58,6 +58,7 @@ import {
   type AttendanceSheet,
   type BkCase,
   type CalendarAnalysisRecord,
+  type LearningMaterial,
   type CurriculumPlan,
   type DocumentRevision,
   type DocumentTemplate,
@@ -374,6 +375,15 @@ function EduLogApp() {
         ? (snapshot.tpAtpMappings || []).filter((m) => m.ownerId === currentUser.uid)
         : [],
     [snapshot.tpAtpMappings, currentUser],
+  );
+  const userMaterials = useMemo(
+    () =>
+      currentUser
+        ? (snapshot.learningMaterials || [])
+            .filter((m) => m.ownerId === currentUser.uid)
+            .sort((a, b) => a.name.localeCompare(b.name, 'id'))
+        : [],
+    [snapshot.learningMaterials, currentUser],
   );
   const userLessonPlans = useMemo(
     () =>
@@ -1944,6 +1954,79 @@ function EduLogApp() {
     });
   };
 
+  const handleSaveMaterial = async (material: LearningMaterial) => {
+    try {
+      const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+        ...prev,
+        learningMaterials: upsertArrayItem(prev.learningMaterials, material),
+      });
+      if (mode === 'cloud') {
+        await cloudPutDoc('learningMaterials', material);
+        setSnapshot(apply);
+      } else {
+        updateLocal(apply);
+      }
+      notify('success', `Materi "${material.name}" berhasil disimpan.`);
+    } catch (err) {
+      console.error('Gagal menyimpan materi:', err);
+      notify('error', 'Gagal menyimpan materi. Periksa koneksi internet dan coba lagi.');
+    }
+  };
+
+  const handleDeleteMaterial = (materialId: string) => {
+    const target = (snapshot.learningMaterials || []).find((m) => m.id === materialId);
+    const label = target?.name || 'materi ini';
+    const linkedTps = snapshot.learningObjectives.filter(
+      (tp) => Array.isArray(tp.materialIds) && tp.materialIds.includes(materialId),
+    );
+    setConfirmState({
+      open: true,
+      title: 'Hapus Materi Pembelajaran?',
+      description:
+        linkedTps.length > 0
+          ? `Materi "${label}" akan dihapus. Tautan dari ${linkedTps.length} TP akan dilepas, namun seluruh data TP, nilai siswa, dan rapor tetap aman.`
+          : `Materi "${label}" akan dihapus permanen. Data TP dan nilai siswa tidak terpengaruh.`,
+      danger: true,
+      onConfirm: async () => {
+        setConfirmState((s) => ({ ...s, open: false }));
+        try {
+          if (mode === 'cloud') {
+            await cloudDeleteDoc('learningMaterials', materialId);
+            await Promise.all(
+              linkedTps.map((tp) => {
+                const nextIds = (tp.materialIds || []).filter((id) => id !== materialId);
+                return cloudPutDoc('learningObjectives', {
+                  ...tp,
+                  materialIds: nextIds,
+                  updatedAt: new Date().toISOString(),
+                });
+              }),
+            );
+          }
+          const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+            ...prev,
+            learningMaterials: (prev.learningMaterials || []).filter((m) => m.id !== materialId),
+            learningObjectives: prev.learningObjectives.map((tp) =>
+              Array.isArray(tp.materialIds) && tp.materialIds.includes(materialId)
+                ? {
+                    ...tp,
+                    materialIds: tp.materialIds.filter((id) => id !== materialId),
+                    updatedAt: new Date().toISOString(),
+                  }
+                : tp,
+            ),
+          });
+          if (mode === 'cloud') setSnapshot(apply);
+          else updateLocal(apply);
+          notify('info', `Materi "${label}" berhasil dihapus.`);
+        } catch (err) {
+          console.error('Gagal menghapus materi:', err);
+          notify('error', 'Gagal menghapus materi. Periksa koneksi internet dan coba lagi.');
+        }
+      },
+    });
+  };
+
   const handleSaveRpp = async (rpp: LessonPlan, summary: string) => {
     const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
       ...prev,
@@ -2335,9 +2418,12 @@ function EduLogApp() {
             students={classStudents}
             tps={classTps}
             grades={classGrades}
+            materials={userMaterials}
             onSaveClass={handleSaveClass}
             onSaveTp={handleSaveTp}
             onDeleteTp={handleDeleteTp}
+            onSaveMaterial={handleSaveMaterial}
+            onDeleteMaterial={handleDeleteMaterial}
             onSaveGrade={handleSaveGrade}
             onOpenPrint={() => openPrintWithType('grades')}
             notify={notify}
@@ -2377,6 +2463,7 @@ function EduLogApp() {
             activeClass={activeClass}
             userClasses={userClasses}
             tps={classTps}
+            materials={userMaterials}
             grades={userGrades}
             journals={userJournals}
             schoolCalendars={visibleCalendars}
@@ -2404,6 +2491,8 @@ function EduLogApp() {
             onDeleteTpAtpMapping={handleDeleteTpAtpMapping}
             onSaveTp={handleSaveTp}
             onDeleteTp={handleDeleteTp}
+            onSaveMaterial={handleSaveMaterial}
+            onDeleteMaterial={handleDeleteMaterial}
             onSaveRpp={handleSaveRpp}
             onDeleteRpp={handleDeleteRpp}
             onArchiveRpp={handleArchiveRpp}

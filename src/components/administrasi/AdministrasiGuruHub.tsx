@@ -22,6 +22,7 @@ import type {
   DocumentRevision,
   DocumentTemplate,
   EffectiveWeekPlan,
+  LearningMaterial,
   LearningObjective,
   LessonPlan,
   SchoolCalendar,
@@ -61,6 +62,7 @@ interface AdministrasiGuruHubProps {
   activeClass: SchoolClass | null;
   userClasses: SchoolClass[];
   tps: LearningObjective[];
+  materials?: LearningMaterial[];
   grades: StudentGrade[];
   journals: TeachingJournal[];
   schoolCalendars: SchoolCalendar[];
@@ -94,6 +96,8 @@ interface AdministrasiGuruHubProps {
   onDeleteTpAtpMapping: (id: string) => Promise<void>;
   onSaveTp: (tp: LearningObjective, previousCode?: string) => Promise<void>;
   onDeleteTp: (tpId: string) => void;
+  onSaveMaterial?: (material: LearningMaterial) => Promise<void>;
+  onDeleteMaterial?: (materialId: string) => void;
   onSaveRpp: (rpp: LessonPlan, summary: string) => Promise<void>;
   onDeleteRpp: (id: string) => Promise<void>;
   onArchiveRpp: (rpp: LessonPlan) => Promise<void>;
@@ -121,6 +125,7 @@ export function AdministrasiGuruHub({
   activeClass,
   userClasses,
   tps,
+  materials = [],
   grades,
   journals,
   schoolCalendars,
@@ -148,6 +153,8 @@ export function AdministrasiGuruHub({
   onDeleteTpAtpMapping,
   onSaveTp,
   onDeleteTp,
+  onSaveMaterial,
+  onDeleteMaterial,
   onSaveRpp,
   onDeleteRpp,
   onArchiveRpp,
@@ -683,6 +690,7 @@ export function AdministrasiGuruHub({
           activeClass={activeClass}
           userClasses={userClasses}
           tps={tps}
+          materials={materials}
           curriculumPlans={curriculumPlans}
           grades={grades}
           lessonPlans={lessonPlans}
@@ -696,6 +704,8 @@ export function AdministrasiGuruHub({
           onDeleteTpAtpMapping={onDeleteTpAtpMapping}
           onSaveTp={onSaveTp}
           onDeleteTp={onDeleteTp}
+          onSaveMaterial={onSaveMaterial}
+          onDeleteMaterial={onDeleteMaterial}
           notify={notify}
         />
       )}
