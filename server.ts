@@ -640,6 +640,651 @@ async function startServer() {
     },
   );
 
+  // ===== AI TP–ATP Mapper (Async HTTP 202 + Schema-Validated Gemini Interactions API) =====
+  const TP_ELEMENT_MAP_SCHEMA = {
+    type: 'object',
+    properties: {
+      mappings: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            tpId: { type: 'string', description: 'HARUS sama persis dengan tpId input' },
+            primaryElementId: { type: 'string', description: 'HARUS sama persis dengan salah satu id elemen input, atau kosong jika tidak jelas' },
+            secondaryElementIds: { type: 'array', items: { type: 'string' } },
+            mainCompetency: { type: 'string', description: 'Kompetensi utama yang dituju' },
+            dominantActivity: { type: 'string', description: 'Aktivitas belajar/berbahasa dominan' },
+            objectMaterial: { type: 'string', description: 'Objek atau materi yang dipelajari' },
+            expectedProduct: { type: 'string', description: 'Produk atau performa peserta didik' },
+            indicatorSummary: { type: 'string', description: 'Ringkasan indikator ketercapaian' },
+            cpAlignment: { type: 'string', description: 'Hubungan TP dengan rumusan CP' },
+            rationale: { type: 'string', description: 'Alasan pedagogis substansial penempatan elemen (bukan sekadar pencocokan kata kunci)' },
+            confidenceLevel: { type: 'string', enum: ['tinggi', 'sedang', 'rendah'] },
+            confidenceNote: { type: 'string', description: 'Wajib dijelaskan bila keyakinan sedang atau rendah' },
+            issues: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  type: {
+                    type: 'string',
+                    enum: ['unmapped', 'possible_wrong_element', 'too_general', 'dual_competency', 'overlap', 'duplicate', 'weak_cp_link'],
+                  },
+                  severity: { type: 'string', enum: ['info', 'warning'] },
+                  message: { type: 'string' },
+                },
+                required: ['type', 'severity', 'message'],
+              },
+            },
+          },
+          required: ['tpId', 'primaryElementId', 'secondaryElementIds', 'mainCompetency', 'dominantActivity', 'rationale', 'confidenceLevel', 'issues'],
+        },
+      },
+      diagnostics: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            type: {
+              type: 'string',
+              enum: ['unmapped', 'possible_wrong_element', 'too_general', 'dual_competency', 'overlap', 'duplicate', 'weak_cp_link', 'element_empty', 'imbalanced_distribution'],
+            },
+            severity: { type: 'string', enum: ['info', 'warning'] },
+            message: { type: 'string' },
+          },
+          required: ['type', 'severity', 'message'],
+        },
+      },
+    },
+    required: ['mappings', 'diagnostics'],
+  };
+
+  const ATP_GENERATE_SCHEMA = {
+    type: 'object',
+    properties: {
+      atpItems: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            elementId: { type: 'string', description: 'HARUS sama persis dengan id elemen input' },
+            sourceTpIds: { type: 'array', items: { type: 'string' }, description: 'Array tpId acuan (HARUS berasal dari daftar input)' },
+            formulation: { type: 'string', description: 'Rumusan ATP alami, operasional, mengalir, dan TIDAK menyalin kalimat TP mentah' },
+            pedagogicalRationale: { type: 'string', description: 'Alasan penempatan urutan & keterkaitan perkembangan belajar' },
+            crossElementLink: { type: 'string', description: 'Opsional: rekomendasi keterkaitan lintas elemen tanpa mengubah pemetaan utama' },
+            estimatedJp: { type: 'integer', description: 'Estimasi jam pelajaran yang wajar (0 jika tidak yakin)' },
+          },
+          required: ['elementId', 'sourceTpIds', 'formulation', 'pedagogicalRationale'],
+        },
+      },
+    },
+    required: ['atpItems'],
+  };
+
+  const ATP_SINGLE_REGEN_SCHEMA = {
+    type: 'object',
+    properties: {
+      formulation: { type: 'string' },
+      pedagogicalRationale: { type: 'string' },
+      crossElementLink: { type: 'string' },
+      estimatedJp: { type: 'integer' },
+    },
+    required: ['formulation', 'pedagogicalRationale'],
+  };
+
+  const ATP_VALIDATE_SCHEMA = {
+    type: 'object',
+    properties: {
+      summary: { type: 'string' },
+      checks: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            key: { type: 'string' },
+            label: { type: 'string' },
+            status: { type: 'string', enum: ['ok', 'warning'] },
+            detail: { type: 'string' },
+          },
+          required: ['key', 'label', 'status', 'detail'],
+        },
+      },
+      recommendations: {
+        type: 'array',
+        items: { type: 'string' },
+      },
+    },
+    required: ['summary', 'checks', 'recommendations'],
+  };
+
+  const TP_ATP_JOBS = new Map<string, CalendarJobRecord>();
+  const pruneTpAtpJobs = () => {
+    const now = Date.now();
+    for (const [id, job] of TP_ATP_JOBS.entries()) {
+      if (now - job.createdAt > CALENDAR_JOB_TTL_MS) {
+        TP_ATP_JOBS.delete(id);
+      }
+    }
+    if (TP_ATP_JOBS.size > MAX_CALENDAR_JOBS) {
+      const oldest = Array.from(TP_ATP_JOBS.entries()).sort((a, b) => a[1].createdAt - b[1].createdAt);
+      while (TP_ATP_JOBS.size > MAX_CALENDAR_JOBS && oldest.length > 0) {
+        const [rem] = oldest.shift()!;
+        TP_ATP_JOBS.delete(rem);
+      }
+    }
+  };
+
+  const startTpAtpJob = (
+    res: express.Response,
+    runner: (ai: GoogleGenAI) => Promise<CalendarJobResult>,
+  ) => {
+    const ai = createAiClient();
+    if (!ai) {
+      res.status(503).json({
+        error:
+          'Layanan AI TP–ATP Mapper belum dikonfigurasi pada server ini (GEMINI_API_KEY belum tersedia). Anda tetap dapat memetakan TP dan menyusun ATP secara manual.',
+      });
+      return;
+    }
+    pruneTpAtpJobs();
+    const jobId = crypto.randomUUID();
+    TP_ATP_JOBS.set(jobId, { id: jobId, status: 'processing', createdAt: Date.now() });
+    res.status(202).json({ jobId, status: 'processing' });
+
+    runner(ai)
+      .then((result) => {
+        const current = TP_ATP_JOBS.get(jobId);
+        if (!current) return;
+        current.finishedAt = Date.now();
+        if (result.ok) {
+          current.status = 'done';
+          current.statusCode = 200;
+          current.data = result.data;
+        } else {
+          current.status = 'error';
+          current.statusCode = result.statusCode;
+          current.error = result.error;
+        }
+      })
+      .catch((err) => {
+        console.error('TP-ATP AI job error:', err);
+        const current = TP_ATP_JOBS.get(jobId);
+        if (!current) return;
+        current.finishedAt = Date.now();
+        current.status = 'error';
+        current.statusCode = 500;
+        current.error = 'Terjadi gangguan saat memproses analisis AI TP–ATP. Silakan coba lagi atau lanjutkan secara manual.';
+      });
+  };
+
+  app.get('/api/tp-atp/job/:jobId', (req, res) => {
+    pruneTpAtpJobs();
+    const job = TP_ATP_JOBS.get(req.params.jobId);
+    if (!job) {
+      res.status(404).json({ error: 'Sesi pemrosesan AI tidak ditemukan atau telah kedaluwarsa. Silakan ulangi.' });
+      return;
+    }
+    const elapsedMs = (job.finishedAt || Date.now()) - job.createdAt;
+    if (job.status === 'processing') {
+      res.json({ status: 'processing', elapsedMs });
+      return;
+    }
+    if (job.status === 'done') {
+      res.json({ status: 'done', elapsedMs, result: job.data });
+      return;
+    }
+    res.json({
+      status: 'error',
+      elapsedMs,
+      statusCode: job.statusCode || 500,
+      error: job.error || 'Gagal menjalankan analisis AI TP–ATP.',
+    });
+  });
+
+  app.post('/api/tp-atp/analyze-elements/start', express.json({ limit: '1mb' }), (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const subject = String(body.subject ?? 'Umum').trim().slice(0, 120);
+    const phase = String(body.phase ?? '').trim().slice(0, 20);
+    const className = String(body.className ?? '').trim().slice(0, 80);
+    const cpText = String(body.cpText ?? '').trim().slice(0, 8000);
+    const rawElements = Array.isArray(body.elements) ? body.elements : [];
+    const rawTps = Array.isArray(body.tps) ? body.tps : [];
+
+    const elements = rawElements
+      .slice(0, 20)
+      .map((e) => {
+        const obj = (e || {}) as Record<string, unknown>;
+        return {
+          id: String(obj.id ?? '').trim().slice(0, 160),
+          name: String(obj.name ?? '').trim().slice(0, 120),
+          description: String(obj.description ?? '').trim().slice(0, 800),
+          cpExcerpt: String(obj.cpExcerpt ?? '').trim().slice(0, 600),
+        };
+      })
+      .filter((e) => e.id && e.name);
+
+    const tps = rawTps
+      .slice(0, 100)
+      .map((t) => {
+        const obj = (t || {}) as Record<string, unknown>;
+        return {
+          id: String(obj.id ?? '').trim().slice(0, 160),
+          code: String(obj.code ?? '').trim().slice(0, 40),
+          description: String(obj.description ?? '').trim().slice(0, 600),
+          material: String(obj.material ?? '').trim().slice(0, 300),
+          indicators: String(obj.indicators ?? '').trim().slice(0, 800),
+        };
+      })
+      .filter((t) => t.id && t.description);
+
+    if (elements.length === 0) {
+      res.status(400).json({ error: 'Tambahkan minimal 1 elemen CP terlebih dahulu sebelum analisis.' });
+      return;
+    }
+    if (tps.length === 0) {
+      res.status(400).json({ error: 'Tidak ada TP yang dipilih untuk dianalisis.' });
+      return;
+    }
+
+    const allowedElementIds = new Set(elements.map((e) => e.id));
+    const allowedTpIds = new Set(tps.map((t) => t.id));
+
+    startTpAtpJob(res, async (ai) => {
+      const systemInstruction = [
+        'Anda adalah AI TP Element Mapper untuk EduLog Pro, ahli Kurikulum Merdeka Indonesia.',
+        'Analisis SUBSTANSI setiap Tujuan Pembelajaran (TP) satu per satu berdasarkan CP dan daftar elemen dinamis yang diberikan guru — DILARANG mengklasifikasikan hanya berdasarkan kecocokan kata kunci!',
+        'Pahami: (1) kompetensi utama, (2) aktivitas dominan, (3) objek/materi, (4) produk/performa, (5) indikator ketercapaian, (6) hubungan dengan CP, (7) elemen paling tepat.',
+        'Panduan khusus Bahasa Indonesia (jika relevan dengan mata pelajaran & elemen input):',
+        '- Menyimak: memahami/mengidentifikasi/menafsirkan/menganalisis/mengevaluasi informasi dari tuturan, diskusi, wawancara, atau sumber lisan.',
+        '- Membaca dan Memirsa: memahami informasi tersurat/tersirat, menyimpulkan, menganalisis struktur/kebahasaan, mengevaluasi teks tertulis, gambar, infografik, video, atau teks multimodal.',
+        '- Berbicara dan Mempresentasikan: menyampaikan gagasan secara lisan, berpendapat, menceritakan kembali, berdiskusi, berargumentasi, presentasi, menanggapi.',
+        '- Menulis: menyusun gagasan tertulis, mengembangkan paragraf, menulis teks sesuai struktur/kaidah, menyunting, merevisi karya tulis.',
+        'PENTING: Kata "menganalisis" pada tuturan lisan lebih tepat ke Menyimak, bukan otomatis Membaca! Jika TP memuat >1 keterampilan, pilih SATU elemen utama berdasarkan fokus penilaian dan catat sisanya di secondaryElementIds tanpa menggandakan TP.',
+        'Gunakan confidenceLevel: "tinggi" (jelas), "sedang" (terkait >1 elemen — wajib isi confidenceNote), "rendah" (ambigu/kurang jelas — wajib isi confidenceNote). JANGAN cantumkan persentase akurasi palsu.',
+        'Deteksi masalah: TP terlalu umum, kompetensi ganda tak jelas, tumpang tindih, duplikat, kaitan CP lemah, elemen tanpa TP (jangan buat TP baru!). Jangan memaksa jumlah TP setiap elemen harus sama.',
+        'HARUS gunakan tpId dan elementId PERSIS seperti input. DILARANG mengarang CP, ID TP baru, atau ID elemen baru.',
+        'Seluruh teks dalam Bahasa Indonesia yang jelas, objektif, dan profesional.',
+      ].join('\n');
+
+      const prompt = JSON.stringify({
+        mataPelajaran: subject,
+        fase: phase,
+        kelas: className,
+        cpResmiGuru: cpText || '(Guru belum menempelkan teks CP lengkap)',
+        daftarElemen: elements,
+        daftarTpYangDianalisis: tps,
+      });
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-3.5-flash-lite',
+        system_instruction: systemInstruction,
+        input: `Analisis dan petakan seluruh TP berikut ke elemen yang paling tepat:\n${prompt}`,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: TP_ELEMENT_MAP_SCHEMA,
+        },
+      });
+
+      const rawJson = (interaction.output_text || '').trim();
+      if (!rawJson) return { ok: false, statusCode: 502, error: 'AI tidak mengembalikan hasil pemetaan.' };
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(rawJson) as Record<string, unknown>;
+      } catch {
+        return { ok: false, statusCode: 502, error: 'Format respons AI tidak valid. Silakan coba analisis ulang.' };
+      }
+
+      const rawMappings = Array.isArray(parsed.mappings) ? parsed.mappings : [];
+      const mappings = rawMappings
+        .map((m) => {
+          const obj = (m || {}) as Record<string, unknown>;
+          const tpId = String(obj.tpId ?? '').trim();
+          if (!allowedTpIds.has(tpId)) return null;
+          const primaryRaw = String(obj.primaryElementId ?? '').trim();
+          const primaryElementId = allowedElementIds.has(primaryRaw) ? primaryRaw : '';
+          const secIds = Array.isArray(obj.secondaryElementIds)
+            ? Array.from(
+                new Set(
+                  obj.secondaryElementIds
+                    .map((s) => String(s ?? '').trim())
+                    .filter((s) => allowedElementIds.has(s) && s !== primaryElementId),
+                ),
+              ).slice(0, 5)
+            : [];
+          const confRaw = String(obj.confidenceLevel ?? 'sedang');
+          const confidenceLevel =
+            !primaryElementId
+              ? 'rendah'
+              : confRaw === 'tinggi' || confRaw === 'sedang' || confRaw === 'rendah'
+                ? confRaw
+                : 'sedang';
+          const issues = Array.isArray(obj.issues) ? obj.issues.slice(0, 8) : [];
+          return {
+            tpId,
+            primaryElementId,
+            secondaryElementIds: secIds,
+            mainCompetency: String(obj.mainCompetency ?? '').trim().slice(0, 240),
+            dominantActivity: String(obj.dominantActivity ?? '').trim().slice(0, 240),
+            objectMaterial: String(obj.objectMaterial ?? '').trim().slice(0, 240),
+            expectedProduct: String(obj.expectedProduct ?? '').trim().slice(0, 240),
+            indicatorSummary: String(obj.indicatorSummary ?? '').trim().slice(0, 300),
+            cpAlignment: String(obj.cpAlignment ?? '').trim().slice(0, 300),
+            rationale: String(obj.rationale ?? '').trim().slice(0, 700),
+            confidenceLevel,
+            confidenceNote: String(obj.confidenceNote ?? '').trim().slice(0, 350),
+            issues,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+      const rawDiagnostics = Array.isArray(parsed.diagnostics) ? parsed.diagnostics : [];
+      const diagnostics = rawDiagnostics
+        .slice(0, 30)
+        .map((d, idx) => {
+          const obj = (d || {}) as Record<string, unknown>;
+          return {
+            id: `diag_ai_${Date.now().toString(36)}_${idx}`,
+            type: String(obj.type ?? 'too_general'),
+            severity: obj.severity === 'warning' ? 'warning' : 'info',
+            message: String(obj.message ?? '').trim().slice(0, 350),
+          };
+        })
+        .filter((d) => d.message.length > 0);
+
+      return { ok: true, statusCode: 200, data: { mappings, diagnostics } };
+    });
+  });
+
+  app.post('/api/tp-atp/generate-atp/start', express.json({ limit: '1mb' }), (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const subject = String(body.subject ?? 'Umum').trim().slice(0, 120);
+    const phase = String(body.phase ?? '').trim().slice(0, 20);
+    const className = String(body.className ?? '').trim().slice(0, 80);
+    const cpText = String(body.cpText ?? '').trim().slice(0, 8000);
+    const scope = String(body.scope ?? 'all').trim().slice(0, 160);
+    const depthLevel = String(body.depthLevel ?? 'standar');
+    const languageStyle = String(body.languageStyle ?? 'operasional');
+    const rawElements = Array.isArray(body.elements) ? body.elements : [];
+    const rawMappedTps = Array.isArray(body.mappedTps) ? body.mappedTps : [];
+
+    const elements = rawElements
+      .slice(0, 20)
+      .map((e) => {
+        const obj = (e || {}) as Record<string, unknown>;
+        return {
+          id: String(obj.id ?? '').trim().slice(0, 160),
+          name: String(obj.name ?? '').trim().slice(0, 120),
+          description: String(obj.description ?? '').trim().slice(0, 600),
+        };
+      })
+      .filter((e) => e.id && e.name);
+
+    const mappedTps = rawMappedTps
+      .slice(0, 100)
+      .map((t) => {
+        const obj = (t || {}) as Record<string, unknown>;
+        return {
+          tpId: String(obj.tpId ?? '').trim().slice(0, 160),
+          tpCode: String(obj.tpCode ?? '').trim().slice(0, 40),
+          tpDescription: String(obj.tpDescription ?? '').trim().slice(0, 600),
+          primaryElementId: String(obj.primaryElementId ?? '').trim().slice(0, 160),
+          mainCompetency: String(obj.mainCompetency ?? '').trim().slice(0, 200),
+          timeAllocation: Number(obj.timeAllocation) || 0,
+        };
+      })
+      .filter((t) => t.tpId && t.tpDescription && t.primaryElementId);
+
+    const targetTps = scope === 'all' ? mappedTps : mappedTps.filter((t) => t.primaryElementId === scope);
+    if (targetTps.length === 0) {
+      res.status(400).json({ error: 'Tidak ada TP yang sudah dipetakan pada elemen yang dipilih.' });
+      return;
+    }
+
+    const allowedElementIds = new Set(elements.map((e) => e.id));
+    const elNameMap = new Map(elements.map((e) => [e.id, e.name]));
+    const allowedTpMap = new Map(targetTps.map((t) => [t.tpId, t]));
+
+    startTpAtpJob(res, async (ai) => {
+      const styleGuide =
+        languageStyle === 'sederhana'
+          ? 'Bahasa sederhana, lugas, mudah dipahami guru maupun siswa.'
+          : languageStyle === 'formal_akademik'
+            ? 'Bahasa formal-akademik Kurikulum Merdeka yang tetap jernih dan tidak bertele-tele.'
+            : 'Bahasa operasional yang mengalir, berorientasi proses kompetensi nyata peserta didik.';
+      const depthGuide =
+        depthLevel === 'ringkas'
+          ? 'Rumusan ringkas (1 kalimat padat per alur).'
+          : depthLevel === 'mendalam'
+            ? 'Rumusan mendalam yang menampakkan konteks, proses berpikir, dan koneksi kompetensi (1–2 kalimat kaya).'
+            : 'Rumusan standar (1–2 kalimat jernih dan seimbang).';
+
+      const systemInstruction = [
+        'Anda adalah AI ATP Generator untuk EduLog Pro, pakar penyusunan Alur Tujuan Pembelajaran Kurikulum Merdeka.',
+        'Susun ATP yang logis, bertahap, saling terhubung, dan sesuai perkembangan belajar peserta didik (bukan hierarki kaku — sesuaikan konteks CP/TP/fase).',
+        'PRINSIP MUTLAK:',
+        '1. JANGAN sekadar menyalin kalimat TP mentah atau mengganti beberapa sinonim. Kembangkan menjadi rumusan ALUR pembelajaran yang alami, operasional, dan menggambarkan proses penguasaan kompetensi menuju CP.',
+        '2. Pertahankan makna dan kompetensi utama TP; DILARANG menambah kompetensi baru yang tidak didukung CP/TP.',
+        '3. Anda BOLEH memecah 1 TP kompleks menjadi 2 tahap alur yang tetap merujuk tpId sumber yang sama, atau menggabungkan 2 TP erat bila tepat secara pedagogis — jangan paksakan jumlah ATP 1:1 dengan jumlah TP.',
+        '4. Setiap item wajib mencantumkan elementId & sourceTpIds PERSIS dari input. JANGAN buat TP baru.',
+        '5. Rekomendasi lintas elemen dicatat di crossElementLink tanpa mengubah pemetaan utama TP.',
+        `Gaya bahasa: ${styleGuide}`,
+        `Kedalaman: ${depthGuide}`,
+      ].join('\n');
+
+      const prompt = JSON.stringify({
+        mataPelajaran: subject,
+        fase: phase,
+        kelas: className,
+        cpResmiGuru: cpText,
+        elemen: scope === 'all' ? elements : elements.filter((e) => e.id === scope),
+        tpTerpetakan: targetTps,
+      });
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-3.5-flash-lite',
+        system_instruction: systemInstruction,
+        input: `Susun Alur Tujuan Pembelajaran (ATP) yang runtut, alami, dan operasional berdasarkan data berikut:\n${prompt}`,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: ATP_GENERATE_SCHEMA,
+        },
+      });
+
+      const rawJson = (interaction.output_text || '').trim();
+      if (!rawJson) return { ok: false, statusCode: 502, error: 'AI tidak mengembalikan rumusan ATP.' };
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(rawJson) as Record<string, unknown>;
+      } catch {
+        return { ok: false, statusCode: 502, error: 'Respons ATP dari AI tidak valid. Silakan coba lagi.' };
+      }
+
+      const rawItems = Array.isArray(parsed.atpItems) ? parsed.atpItems : [];
+      const atpItems = rawItems
+        .slice(0, 120)
+        .map((it) => {
+          const obj = (it || {}) as Record<string, unknown>;
+          const srcIds = Array.isArray(obj.sourceTpIds)
+            ? Array.from(new Set(obj.sourceTpIds.map((id) => String(id).trim()).filter((id) => allowedTpMap.has(id))))
+            : [];
+          if (srcIds.length === 0) return null;
+          const fallbackEl = allowedTpMap.get(srcIds[0])!.primaryElementId;
+          const rawEl = String(obj.elementId ?? '').trim();
+          const elementId = allowedElementIds.has(rawEl) ? rawEl : fallbackEl;
+          const formulation = String(obj.formulation ?? '').trim().slice(0, 1000);
+          if (!formulation) return null;
+          const jpNum = Number(obj.estimatedJp);
+          return {
+            elementId,
+            elementName: elNameMap.get(elementId) || 'Elemen',
+            sourceTpIds: srcIds,
+            sourceTpCodes: srcIds.map((id) => allowedTpMap.get(id)!.tpCode),
+            formulation,
+            pedagogicalRationale: String(obj.pedagogicalRationale ?? '').trim().slice(0, 600),
+            crossElementLink: String(obj.crossElementLink ?? '').trim().slice(0, 300),
+            estimatedJp: Number.isFinite(jpNum) && jpNum > 0 ? Math.min(200, Math.round(jpNum)) : undefined,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+      if (atpItems.length === 0) {
+        return { ok: false, statusCode: 502, error: 'AI tidak menghasilkan butir ATP yang valid dengan referensi TP sumber.' };
+      }
+      return { ok: true, statusCode: 200, data: { atpItems } };
+    });
+  });
+
+  app.post('/api/tp-atp/regenerate-single-atp/start', express.json({ limit: '512kb' }), (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const subject = String(body.subject ?? '').trim().slice(0, 120);
+    const phase = String(body.phase ?? '').trim().slice(0, 20);
+    const cpText = String(body.cpText ?? '').trim().slice(0, 6000);
+    const elementName = String(body.elementName ?? '').trim().slice(0, 120);
+    const sourceTps = Array.isArray(body.sourceTps) ? body.sourceTps.slice(0, 10) : [];
+    const currentFormulation = String(body.currentFormulation ?? '').trim().slice(0, 1000);
+    const languageStyle = String(body.languageStyle ?? 'operasional');
+    const depthLevel = String(body.depthLevel ?? 'standar');
+    const note = String(body.note ?? '').trim().slice(0, 400);
+
+    if (sourceTps.length === 0) {
+      res.status(400).json({ error: 'Butir ATP harus memiliki minimal satu TP acuan.' });
+      return;
+    }
+
+    startTpAtpJob(res, async (ai) => {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-3.5-flash-lite',
+        system_instruction:
+          'Perbarui SATU rumusan ATP agar lebih alami, mengalir, operasional, jelas, dan TIDAK sekadar menyalin kalimat TP sumber. Pertahankan kompetensi utama TP dan kesetiaan pada CP. Gunakan Bahasa Indonesia baku dan ringkas.',
+        input: JSON.stringify({
+          mataPelajaran: subject,
+          fase: phase,
+          elemen: elementName,
+          cp: cpText,
+          tpSumber: sourceTps,
+          rumusanSebelumnya: currentFormulation,
+          gayaBahasa: languageStyle,
+          kedalaman: depthLevel,
+          arahanGuru: note,
+        }),
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: ATP_SINGLE_REGEN_SCHEMA,
+        },
+      });
+      const rawJson = (interaction.output_text || '').trim();
+      if (!rawJson) return { ok: false, statusCode: 502, error: 'AI tidak mengembalikan pembaruan rumusan ATP.' };
+      try {
+        const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+        return {
+          ok: true,
+          statusCode: 200,
+          data: {
+            formulation: String(parsed.formulation ?? '').trim().slice(0, 1000),
+            pedagogicalRationale: String(parsed.pedagogicalRationale ?? '').trim().slice(0, 600),
+            crossElementLink: String(parsed.crossElementLink ?? '').trim().slice(0, 300),
+            estimatedJp: Number.isFinite(Number(parsed.estimatedJp)) && Number(parsed.estimatedJp) > 0
+              ? Math.min(200, Math.round(Number(parsed.estimatedJp)))
+              : undefined,
+          },
+        };
+      } catch {
+        return { ok: false, statusCode: 502, error: 'Respons AI tidak valid.' };
+      }
+    });
+  });
+
+  app.post('/api/tp-atp/validate-atp/start', express.json({ limit: '1mb' }), (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const subject = String(body.subject ?? '').trim().slice(0, 120);
+    const phase = String(body.phase ?? '').trim().slice(0, 20);
+    const cpText = String(body.cpText ?? '').trim().slice(0, 8000);
+    const elements = Array.isArray(body.elements) ? body.elements.slice(0, 20) : [];
+    const tpMappings = Array.isArray(body.tpMappings) ? body.tpMappings.slice(0, 100) : [];
+    const atpItems = Array.isArray(body.atpItems) ? body.atpItems.slice(0, 120) : [];
+
+    if (atpItems.length === 0) {
+      res.status(400).json({ error: 'Belum ada butir ATP untuk diperiksa.' });
+      return;
+    }
+
+    startTpAtpJob(res, async (ai) => {
+      const systemInstruction = [
+        'Anda adalah validator kualitas Alur Tujuan Pembelajaran (ATP) Kurikulum Merdeka untuk EduLog Pro.',
+        'Lakukan TEPAT 10 pemeriksaan berikut:',
+        '1. cp_alignment — Kesesuaian dengan CP',
+        '2. tp_link — Keterkaitan dengan TP sumber',
+        '3. element_fit — Ketepatan elemen',
+        '4. sequence_logic — Kelogisan urutan',
+        '5. continuity — Kesinambungan antartujuan',
+        '6. clarity — Kejelasan kompetensi',
+        '7. measurability — Keterukuran pencapaian',
+        '8. complexity — Kewajaran kompleksitas',
+        '9. redundancy — Tidak ada pengulangan yang tidak diperlukan',
+        '10. no_unsupported — Tidak ada kompetensi baru tanpa dasar CP/TP',
+        'JANGAN pernah menyatakan ATP sudah "100% sempurna" atau "resmi" — tekankan bahwa keputusan akhir tetap berada pada guru.',
+        'Gunakan Bahasa Indonesia objektif, ringkas, dan konstruktif.',
+      ].join('\n');
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-3.5-flash-lite',
+        system_instruction: systemInstruction,
+        input: JSON.stringify({
+          mataPelajaran: subject,
+          fase: phase,
+          cp: cpText,
+          elemen: elements,
+          tpSumber: tpMappings,
+          daftarAtp: atpItems,
+        }),
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: ATP_VALIDATE_SCHEMA,
+        },
+      });
+
+      const rawJson = (interaction.output_text || '').trim();
+      if (!rawJson) return { ok: false, statusCode: 502, error: 'AI tidak mengembalikan laporan validasi ATP.' };
+      try {
+        const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+        const checks = Array.isArray(parsed.checks)
+          ? parsed.checks.slice(0, 12).map((c) => {
+              const obj = (c || {}) as Record<string, unknown>;
+              return {
+                key: String(obj.key ?? 'check').slice(0, 40),
+                label: String(obj.label ?? 'Pemeriksaan').slice(0, 120),
+                status: obj.status === 'ok' ? 'ok' : 'warning',
+                detail: String(obj.detail ?? '').slice(0, 400),
+              };
+            })
+          : [];
+        const recommendations = Array.isArray(parsed.recommendations)
+          ? parsed.recommendations.map((r) => String(r ?? '').trim().slice(0, 300)).filter(Boolean).slice(0, 10)
+          : [];
+        return {
+          ok: true,
+          statusCode: 200,
+          data: {
+            checkedAt: new Date().toISOString(),
+            summary: String(parsed.summary ?? '').trim().slice(0, 600),
+            checks,
+            recommendations,
+          },
+        };
+      } catch {
+        return { ok: false, statusCode: 502, error: 'Respons validasi AI tidak valid.' };
+      }
+    });
+  });
+
   app.use(express.json({ limit: '128kb' }));
 
   app.post('/api/ai/assist', async (req, res) => {

@@ -31,6 +31,7 @@ import type {
   TeacherCalendarEvent,
   TeachingJournal,
   TeachingSchedule,
+  TpAtpMappingDoc,
   UserProfile,
 } from '../../types/edulog';
 import {
@@ -67,6 +68,7 @@ interface AdministrasiGuruHubProps {
   teacherCalendarEvents: TeacherCalendarEvent[];
   effectiveWeeks: EffectiveWeekPlan[];
   curriculumPlans: CurriculumPlan[];
+  tpAtpMappings: TpAtpMappingDoc[];
   lessonPlans: LessonPlan[];
   teachingSchedules: TeachingSchedule[];
   documentTemplates: DocumentTemplate[];
@@ -88,6 +90,8 @@ interface AdministrasiGuruHubProps {
   onSaveEffectiveWeekPlan: (plan: EffectiveWeekPlan, summary: string) => Promise<void>;
   onSaveCurriculumPlan: (plan: CurriculumPlan, summary: string) => Promise<void>;
   onDeleteCurriculumPlan: (id: string) => Promise<void>;
+  onSaveTpAtpMapping: (doc: TpAtpMappingDoc, summary: string) => Promise<void>;
+  onDeleteTpAtpMapping: (id: string) => Promise<void>;
   onSaveTp: (tp: LearningObjective, previousCode?: string) => Promise<void>;
   onDeleteTp: (tpId: string) => void;
   onSaveRpp: (rpp: LessonPlan, summary: string) => Promise<void>;
@@ -124,6 +128,7 @@ export function AdministrasiGuruHub({
   teacherCalendarEvents,
   effectiveWeeks,
   curriculumPlans,
+  tpAtpMappings,
   lessonPlans,
   teachingSchedules,
   documentTemplates,
@@ -139,6 +144,8 @@ export function AdministrasiGuruHub({
   onSaveEffectiveWeekPlan,
   onSaveCurriculumPlan,
   onDeleteCurriculumPlan,
+  onSaveTpAtpMapping,
+  onDeleteTpAtpMapping,
   onSaveTp,
   onDeleteTp,
   onSaveRpp,
@@ -682,8 +689,11 @@ export function AdministrasiGuruHub({
           journals={journals}
           activeCalendar={activeCalendar}
           totalEffectiveJp={totalEffectiveJp}
+          tpAtpMappings={tpAtpMappings}
           onSaveCurriculumPlan={onSaveCurriculumPlan}
           onDeleteCurriculumPlan={onDeleteCurriculumPlan}
+          onSaveTpAtpMapping={onSaveTpAtpMapping}
+          onDeleteTpAtpMapping={onDeleteTpAtpMapping}
           onSaveTp={onSaveTp}
           onDeleteTp={onDeleteTp}
           notify={notify}

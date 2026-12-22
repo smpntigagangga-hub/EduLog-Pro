@@ -496,6 +496,41 @@ service cloud.firestore {
         && isValidIsoDate(data.updatedAt);
     }
 
+    function isValidTpAtpMapping(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'schoolId', 'subject', 'phase', 'academicYear', 'semester', 'curriculumName', 'cpText', 'elements', 'tpMappings', 'mappingDiagnostics', 'atpItems', 'atpSettings', 'status', 'version', 'history', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'schoolId', 'subject', 'phase', 'classId', 'className', 'academicYear', 'semester', 'curriculumName', 'cpId', 'cpText', 'cpSourceReference', 'elements', 'tpMappings', 'mappingDiagnostics', 'atpItems', 'atpSettings', 'atpValidation', 'linkedAtpId', 'status', 'version', 'history', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isValidSchoolId(data.schoolId)
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 120
+        && data.phase is string && data.phase.size() >= 1 && data.phase.size() <= 20
+        && (!('classId' in data) || (data.classId is string && data.classId.size() <= 160))
+        && (!('className' in data) || (data.className is string && data.className.size() <= 100))
+        && data.academicYear is string && data.academicYear.size() >= 4 && data.academicYear.size() <= 20
+        && data.semester in ['Ganjil', 'Genap']
+        && data.curriculumName is string && data.curriculumName.size() <= 100
+        && (!('cpId' in data) || (data.cpId is string && data.cpId.size() <= 160))
+        && data.cpText is string && data.cpText.size() <= 8000
+        && (!('cpSourceReference' in data) || (data.cpSourceReference is string && data.cpSourceReference.size() <= 400))
+        && data.elements is list && data.elements.size() <= 20
+        && (data.elements.size() == 0 || data.elements[0] is map)
+        && data.tpMappings is list && data.tpMappings.size() <= 150
+        && (data.tpMappings.size() == 0 || data.tpMappings[0] is map)
+        && data.mappingDiagnostics is list && data.mappingDiagnostics.size() <= 80
+        && (data.mappingDiagnostics.size() == 0 || data.mappingDiagnostics[0] is map)
+        && data.atpItems is list && data.atpItems.size() <= 150
+        && (data.atpItems.size() == 0 || data.atpItems[0] is map)
+        && data.atpSettings is map
+        && (!('atpValidation' in data) || data.atpValidation is map)
+        && (!('linkedAtpId' in data) || (data.linkedAtpId is string && data.linkedAtpId.size() <= 160))
+        && data.status in ['draft', 'analyzed', 'verified', 'atp_ready', 'approved']
+        && isValidNumberRange(data.version, 1, 10000)
+        && data.history is list && data.history.size() <= 40
+        && (data.history.size() == 0 || data.history[0] is map)
+        && isValidIsoDate(data.createdAt)
+        && isValidIsoDate(data.updatedAt);
+    }
+
     function isValidLessonPlan(data) {
       return data.keys().hasAll(['id', 'ownerId', 'schoolId', 'title', 'subject', 'phase', 'academicYear', 'semester', 'planScope', 'timeAllocation', 'meetingCount', 'tpIds', 'status', 'version', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['id', 'ownerId', 'schoolId', 'title', 'subject', 'phase', 'classId', 'className', 'academicYear', 'semester', 'planScope', 'meetingNumber', 'unitName', 'timeAllocation', 'meetingCount', 'cpId', 'atpId', 'tpIds', 'initialKnowledge', 'p5Profile', 'learningModel', 'method', 'media', 'sources', 'essentialQuestions', 'openingActivity', 'coreActivity', 'closingActivity', 'differentiation', 'assessment', 'reflection', 'remedialEnrichment', 'attachments', 'notes', 'status', 'calendarVersion', 'version', 'isArchived', 'createdAt', 'updatedAt'])
@@ -816,6 +851,15 @@ service cloud.firestore {
       allow create: if isVerifiedUser() && isValidId(planId) && isValidCurriculumPlan(incoming()) && incoming().ownerId == request.auth.uid && incoming().id == planId;
       allow update: if isVerifiedUser() && isValidId(planId) && isValidCurriculumPlan(incoming()) && incoming().ownerId == existing().ownerId && incoming().schoolId == existing().schoolId && incoming().planType == existing().planType && incoming().id == existing().id && incoming().createdAt == existing().createdAt && (isOwner(existing().ownerId) || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['subject', 'phase', 'classId', 'academicYear', 'semester', 'element', 'description', 'sourceReference', 'title', 'cpId', 'tpIds', 'tpAllocations', 'calendarVersion', 'status', 'version', 'isArchived', 'updatedAt']);
       allow delete: if isVerifiedUser() && isValidId(planId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    // AI TP–ATP Mapper records (owner or admin only)
+    match /tpAtpMappings/{mappingId} {
+      allow get: if isValidId(mappingId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isValidId(mappingId) && isValidTpAtpMapping(incoming()) && incoming().ownerId == request.auth.uid && incoming().id == mappingId;
+      allow update: if isVerifiedUser() && isValidId(mappingId) && isValidTpAtpMapping(incoming()) && incoming().ownerId == existing().ownerId && incoming().schoolId == existing().schoolId && incoming().id == existing().id && incoming().createdAt == existing().createdAt && (isOwner(existing().ownerId) || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['subject', 'phase', 'classId', 'className', 'academicYear', 'semester', 'curriculumName', 'cpId', 'cpText', 'cpSourceReference', 'elements', 'tpMappings', 'mappingDiagnostics', 'atpItems', 'atpSettings', 'atpValidation', 'linkedAtpId', 'status', 'version', 'history', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(mappingId) && (isOwner(existing().ownerId) || isAdmin());
     }
 
     // Modular Lesson Plans / RPP (owner or admin only)

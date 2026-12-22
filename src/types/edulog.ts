@@ -599,6 +599,152 @@ export interface DocumentRevision {
   snapshotJson?: string;
 }
 
+// ===== AI TP–ATP Mapper Types (references existing LearningObjective IDs) =====
+export type TpMappingConfidence = 'tinggi' | 'sedang' | 'rendah';
+export type TpMappingVerificationStatus =
+  | 'unmapped'
+  | 'pending'
+  | 'approved'
+  | 'ignored'
+  | 'needs_revision';
+
+export type TpMappingIssueType =
+  | 'unmapped'
+  | 'possible_wrong_element'
+  | 'too_general'
+  | 'dual_competency'
+  | 'overlap'
+  | 'duplicate'
+  | 'weak_cp_link'
+  | 'element_empty'
+  | 'imbalanced_distribution';
+
+export interface CurriculumElementItem {
+  id: string;
+  name: string;
+  description: string;
+  cpExcerpt?: string;
+  order: number;
+}
+
+export interface TpMappingIssue {
+  type: TpMappingIssueType;
+  severity: 'info' | 'warning';
+  message: string;
+  relatedTpIds?: string[];
+}
+
+export interface TpElementMapping {
+  tpId: string; // Exact existing LearningObjective.id — NEVER mutated or replaced
+  tpCode: string;
+  tpDescription: string;
+  primaryElementId: string; // Empty string if unmapped
+  aiRecommendedElementId?: string;
+  secondaryElementIds: string[];
+  mainCompetency?: string;
+  dominantActivity?: string;
+  objectMaterial?: string;
+  expectedProduct?: string;
+  indicatorSummary?: string;
+  cpAlignment?: string;
+  rationale: string;
+  confidenceLevel: TpMappingConfidence;
+  confidenceNote?: string;
+  verificationStatus: TpMappingVerificationStatus;
+  isManualOverride: boolean;
+  teacherNote?: string;
+  issues: TpMappingIssue[];
+  analyzedAt?: string;
+}
+
+export interface MappingDiagnosticItem {
+  id: string;
+  type: TpMappingIssueType;
+  severity: 'info' | 'warning';
+  message: string;
+  elementId?: string;
+  tpIds?: string[];
+}
+
+export interface GeneratedAtpItem {
+  id: string;
+  order: number;
+  elementId: string;
+  elementName: string;
+  sourceTpIds: string[]; // Existing LearningObjective.id references
+  sourceTpCodes: string[];
+  formulation: string;
+  pedagogicalRationale?: string;
+  crossElementLink?: string;
+  estimatedJp?: number;
+  teacherNote?: string;
+  isManualEdit: boolean;
+  isLocked: boolean;
+  status: 'draft' | 'approved';
+}
+
+export interface AtpValidationCheck {
+  key: string;
+  label: string;
+  status: 'ok' | 'warning';
+  detail: string;
+}
+
+export interface AtpValidationReport {
+  checkedAt: string;
+  summary: string;
+  checks: AtpValidationCheck[];
+  recommendations: string[];
+}
+
+export interface AtpGenerationSettings {
+  scope: string; // 'all' or specific CurriculumElementItem.id
+  depthLevel: 'ringkas' | 'standar' | 'mendalam';
+  languageStyle: 'sederhana' | 'formal_akademik' | 'operasional';
+}
+
+export interface TpAtpRevisionEntry {
+  version: number;
+  summary: string;
+  at: string;
+  by: string;
+}
+
+export type TpAtpWorkflowStatus =
+  | 'draft'
+  | 'analyzed'
+  | 'verified'
+  | 'atp_ready'
+  | 'approved';
+
+export interface TpAtpMappingDoc {
+  id: string;
+  ownerId: string;
+  schoolId: string;
+  subject: string;
+  phase: string;
+  classId?: string;
+  className?: string;
+  academicYear: string;
+  semester: Semester;
+  curriculumName: string;
+  cpId?: string;
+  cpText: string;
+  cpSourceReference?: string;
+  elements: CurriculumElementItem[];
+  tpMappings: TpElementMapping[];
+  mappingDiagnostics: MappingDiagnosticItem[];
+  atpItems: GeneratedAtpItem[];
+  atpSettings: AtpGenerationSettings;
+  atpValidation?: AtpValidationReport;
+  linkedAtpId?: string;
+  status: TpAtpWorkflowStatus;
+  version: number;
+  history: TpAtpRevisionEntry[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface AppDataSnapshot {
   users: UserProfile[];
   settings: GlobalSettings;
@@ -623,6 +769,7 @@ export interface AppDataSnapshot {
   documentTemplates?: DocumentTemplate[];
   adminArchives?: AdminArchiveItem[];
   documentRevisions?: DocumentRevision[];
+  tpAtpMappings?: TpAtpMappingDoc[];
 }
 
 export type NavTab =

@@ -437,6 +437,39 @@
       },
       "required": ["id", "ownerId", "schoolId", "planType", "subject", "phase", "academicYear", "semester", "status", "version", "createdAt", "updatedAt"]
     },
+    "TpAtpMapping": {
+      "title": "TpAtpMapping",
+      "description": "AI-assisted CP element mapping and ATP sequence linked to existing LearningObjective TP IDs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phase": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "classId": { "type": "string", "maxLength": 160 },
+        "className": { "type": "string", "maxLength": 100 },
+        "academicYear": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "curriculumName": { "type": "string", "maxLength": 100 },
+        "cpId": { "type": "string", "maxLength": 160 },
+        "cpText": { "type": "string", "maxLength": 8000 },
+        "cpSourceReference": { "type": "string", "maxLength": 400 },
+        "elements": { "type": "array" },
+        "tpMappings": { "type": "array" },
+        "mappingDiagnostics": { "type": "array" },
+        "atpItems": { "type": "array" },
+        "atpSettings": { "type": "object" },
+        "atpValidation": { "type": "object" },
+        "linkedAtpId": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["draft", "analyzed", "verified", "atp_ready", "approved"] },
+        "version": { "type": "number" },
+        "history": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "schoolId", "subject", "phase", "academicYear", "semester", "curriculumName", "cpText", "elements", "tpMappings", "mappingDiagnostics", "atpItems", "atpSettings", "status", "version", "history", "createdAt", "updatedAt"]
+    },
     "LessonPlan": {
       "title": "LessonPlan",
       "description": "Modular RPP / Modul Ajar with 18 editable sections.",
@@ -635,6 +668,10 @@
     "/curriculumPlans/{planId}": {
       "schema": { "$ref": "#/entities/CurriculumPlan" },
       "description": "Teacher CP and ATP curriculum plans referencing existing LearningObjective IDs."
+    },
+    "/tpAtpMappings/{mappingId}": {
+      "schema": { "$ref": "#/entities/TpAtpMapping" },
+      "description": "AI TP–ATP Mapper records storing dynamic elements, TP element classifications, verification states, and generated ATP sequences."
     },
     "/lessonPlans/{planId}": {
       "schema": { "$ref": "#/entities/LessonPlan" },

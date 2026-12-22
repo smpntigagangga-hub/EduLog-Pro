@@ -29,6 +29,7 @@ import {
   type Semester,
   type StudentGrade,
   type TeachingJournal,
+  type TpAtpMappingDoc,
   type UserProfile,
 } from '../../types/edulog';
 import {
@@ -43,6 +44,7 @@ import {
   printDocumentWithLetterhead,
 } from '../../utils/adminExport';
 import { AiAssistantPanel, type AiAssistTask } from './AiAssistantPanel';
+import { TpAtpMapperView } from './TpAtpMapperView';
 
 interface CpTpAtpViewProps {
   user: UserProfile;
@@ -55,8 +57,11 @@ interface CpTpAtpViewProps {
   journals: TeachingJournal[];
   activeCalendar: SchoolCalendar | null;
   totalEffectiveJp: number | null;
+  tpAtpMappings: TpAtpMappingDoc[];
   onSaveCurriculumPlan: (plan: CurriculumPlan, summary: string) => Promise<void>;
   onDeleteCurriculumPlan: (id: string) => Promise<void>;
+  onSaveTpAtpMapping: (doc: TpAtpMappingDoc, summary: string) => Promise<void>;
+  onDeleteTpAtpMapping: (id: string) => Promise<void>;
   onSaveTp: (tp: LearningObjective, previousCode?: string) => Promise<void>;
   onDeleteTp: (tpId: string) => void;
   notify: (type: 'success' | 'error' | 'info' | 'warning', msg: string) => void;
@@ -73,14 +78,17 @@ export function CpTpAtpView({
   journals,
   activeCalendar,
   totalEffectiveJp,
+  tpAtpMappings,
   onSaveCurriculumPlan,
   onDeleteCurriculumPlan,
+  onSaveTpAtpMapping,
+  onDeleteTpAtpMapping,
   onSaveTp,
   onDeleteTp,
   notify,
 }: CpTpAtpViewProps) {
   const schoolId = resolveSchoolId(user);
-  const [subTab, setSubTab] = useState<'cp' | 'tp' | 'atp'>('cp');
+  const [subTab, setSubTab] = useState<'cp' | 'tp' | 'atp' | 'mapper'>('cp');
 
   const cps = useMemo(
     () => curriculumPlans.filter((p) => p.planType === 'cp' && !p.isArchived),
@@ -479,17 +487,21 @@ export function CpTpAtpView({
               { id: 'cp', label: `Capaian Pembelajaran (${cps.length})` },
               { id: 'tp', label: `Bank TP Terintegrasi (${tps.length})` },
               { id: 'atp', label: `Alur Tujuan Pembelajaran (${atps.length})` },
+              { id: 'mapper', label: `AI TP–ATP Mapper (${tpAtpMappings.length})` },
             ] as const
           ).map((t) => (
             <button
               key={t.id}
               onClick={() => setSubTab(t.id)}
-              className={`px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
                 subTab === t.id
                   ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  : t.id === 'mapper'
+                    ? 'bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-950/70'
+                    : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
               }`}
             >
+              {t.id === 'mapper' && <Sparkles className="w-3.5 h-3.5" />}
               {t.label}
             </button>
           ))}
@@ -839,6 +851,23 @@ export function CpTpAtpView({
             </div>
           )}
         </div>
+      )}
+
+      {/* AI TP–ATP MAPPER TAB */}
+      {subTab === 'mapper' && (
+        <TpAtpMapperView
+          user={user}
+          activeClass={activeClass}
+          tps={tps}
+          cps={cps}
+          activeCalendar={activeCalendar}
+          mappings={tpAtpMappings}
+          onSaveMapping={onSaveTpAtpMapping}
+          onDeleteMapping={onDeleteTpAtpMapping}
+          onSyncAtpToCurriculum={onSaveCurriculumPlan}
+          onOpenBankTp={() => setSubTab('tp')}
+          notify={notify}
+        />
       )}
 
       {/* CP Modal */}

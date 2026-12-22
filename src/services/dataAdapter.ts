@@ -46,6 +46,7 @@ import {
   type Student,
   type StudentGrade,
   type TeacherCalendarEvent,
+  type TpAtpMappingDoc,
   type TeachingJournal,
   type TeachingSchedule,
   type UserProfile,
@@ -197,6 +198,10 @@ export function loadLocalSnapshot(): AppDataSnapshot {
         }
         if (!Array.isArray(parsed.documentRevisions)) {
           parsed.documentRevisions = [];
+          needsSave = true;
+        }
+        if (!Array.isArray(parsed.tpAtpMappings)) {
+          parsed.tpAtpMappings = [];
           needsSave = true;
         }
         if (needsSave) saveLocalSnapshot(parsed);
@@ -499,6 +504,7 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
     documentTemplates,
     adminArchives,
     documentRevisions,
+    tpAtpMappings,
   ] = await Promise.all([
     fetchCloudGlobalSettings(),
     loadCollectionAll<MasterClass>('masterClasses', 100),
@@ -553,6 +559,7 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
     isBk ? Promise.resolve<DocumentTemplate[]>([]) : loadPersonalSafe<DocumentTemplate>('documentTemplates', 100),
     isBk ? Promise.resolve<AdminArchiveItem[]>([]) : loadPersonalSafe<AdminArchiveItem>('adminArchives', 200),
     isBk ? Promise.resolve<DocumentRevision[]>([]) : loadPersonalSafe<DocumentRevision>('documentRevisions', 200),
+    isBk ? Promise.resolve<TpAtpMappingDoc[]>([]) : loadPersonalSafe<TpAtpMappingDoc>('tpAtpMappings', 60),
   ]);
 
   const scheduleMap = new Map<string, TeachingSchedule>();
@@ -583,6 +590,7 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
     documentTemplates,
     adminArchives,
     documentRevisions,
+    tpAtpMappings,
   };
 }
 

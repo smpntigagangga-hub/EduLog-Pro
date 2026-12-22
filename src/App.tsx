@@ -79,6 +79,7 @@ import {
   type TeacherCalendarEvent,
   type TeachingJournal,
   type TeachingSchedule,
+  type TpAtpMappingDoc,
   type UserProfile,
   type UserRole,
 } from './types/edulog';
@@ -366,6 +367,13 @@ function EduLogApp() {
         ? (snapshot.curriculumPlans || []).filter((p) => p.ownerId === currentUser.uid)
         : [],
     [snapshot.curriculumPlans, currentUser],
+  );
+  const userTpAtpMappings = useMemo(
+    () =>
+      currentUser
+        ? (snapshot.tpAtpMappings || []).filter((m) => m.ownerId === currentUser.uid)
+        : [],
+    [snapshot.tpAtpMappings, currentUser],
   );
   const userLessonPlans = useMemo(
     () =>
@@ -1886,6 +1894,56 @@ function EduLogApp() {
     });
   };
 
+  const handleSaveTpAtpMapping = async (doc: TpAtpMappingDoc, summary: string) => {
+    const label = `${doc.subject} (Fase ${doc.phase} · ${doc.semester})`;
+    try {
+      const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+        ...prev,
+        tpAtpMappings: upsertArrayItem(prev.tpAtpMappings, doc),
+      });
+      if (mode === 'cloud') {
+        await cloudPutDoc('tpAtpMappings', doc);
+        setSnapshot(apply);
+      } else {
+        updateLocal(apply);
+      }
+      await appendRevision('atp', doc.id, doc.version, summary);
+      notify('success', `Pemetaan TP–ATP "${label}" berhasil disimpan.`);
+    } catch (err) {
+      console.error('Gagal menyimpan pemetaan TP–ATP:', err);
+      notify('error', 'Gagal menyimpan pemetaan TP–ATP. Periksa koneksi internet dan coba lagi.');
+    }
+  };
+
+  const handleDeleteTpAtpMapping = async (id: string) => {
+    const target = (snapshot.tpAtpMappings || []).find((m) => m.id === id);
+    const label = target
+      ? `${target.subject} (Fase ${target.phase} · ${target.semester})`
+      : 'dokumen pemetaan ini';
+    setConfirmState({
+      open: true,
+      title: 'Hapus Pemetaan TP–ATP?',
+      description: `Dokumen "${label}" beserta draf ATP AI di dalamnya akan dihapus permanen. Data TP di Bank TP dan nilai siswa tidak terpengaruh.`,
+      danger: true,
+      onConfirm: async () => {
+        setConfirmState((s) => ({ ...s, open: false }));
+        try {
+          if (mode === 'cloud') await cloudDeleteDoc('tpAtpMappings', id);
+          const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+            ...prev,
+            tpAtpMappings: (prev.tpAtpMappings || []).filter((m) => m.id !== id),
+          });
+          if (mode === 'cloud') setSnapshot(apply);
+          else updateLocal(apply);
+          notify('info', `Pemetaan TP–ATP "${label}" berhasil dihapus.`);
+        } catch (err) {
+          console.error('Gagal menghapus pemetaan TP–ATP:', err);
+          notify('error', 'Gagal menghapus pemetaan TP–ATP. Periksa koneksi internet dan coba lagi.');
+        }
+      },
+    });
+  };
+
   const handleSaveRpp = async (rpp: LessonPlan, summary: string) => {
     const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
       ...prev,
@@ -2326,6 +2384,7 @@ function EduLogApp() {
             teacherCalendarEvents={userPersonalEvents}
             effectiveWeeks={userEffectiveWeeks}
             curriculumPlans={userCurriculumPlans}
+            tpAtpMappings={userTpAtpMappings}
             lessonPlans={userLessonPlans}
             teachingSchedules={visibleSchedules}
             documentTemplates={visibleTemplates}
@@ -2341,6 +2400,8 @@ function EduLogApp() {
             onSaveEffectiveWeekPlan={handleSaveEffectiveWeekPlan}
             onSaveCurriculumPlan={handleSaveCurriculumPlan}
             onDeleteCurriculumPlan={handleDeleteCurriculumPlan}
+            onSaveTpAtpMapping={handleSaveTpAtpMapping}
+            onDeleteTpAtpMapping={handleDeleteTpAtpMapping}
             onSaveTp={handleSaveTp}
             onDeleteTp={handleDeleteTp}
             onSaveRpp={handleSaveRpp}
