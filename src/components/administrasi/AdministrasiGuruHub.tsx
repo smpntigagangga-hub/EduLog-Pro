@@ -73,6 +73,7 @@ interface AdministrasiGuruHubProps {
   adminArchives: AdminArchiveItem[];
   documentRevisions: DocumentRevision[];
   onSaveCalendar: (cal: SchoolCalendar, summary: string) => Promise<void>;
+  onDeleteCalendar: (cal: SchoolCalendar) => Promise<void>;
   onSaveAnalysis: (record: CalendarAnalysisRecord) => Promise<void>;
   onApproveAnalysis: (
     record: CalendarAnalysisRecord,
@@ -129,6 +130,7 @@ export function AdministrasiGuruHub({
   adminArchives,
   documentRevisions,
   onSaveCalendar,
+  onDeleteCalendar,
   onSaveAnalysis,
   onApproveAnalysis,
   onDeleteAnalysis,
@@ -647,6 +649,7 @@ export function AdministrasiGuruHub({
           personalEvents={teacherCalendarEvents}
           revisions={documentRevisions.filter((r) => r.docType === 'kalender')}
           onSaveCalendar={onSaveCalendar}
+          onDeleteCalendar={onDeleteCalendar}
           onSaveAnalysis={onSaveAnalysis}
           onApproveAnalysis={onApproveAnalysis}
           onDeleteAnalysis={onDeleteAnalysis}

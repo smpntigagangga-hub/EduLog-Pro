@@ -58,6 +58,7 @@ interface KalenderPendidikanViewProps {
   personalEvents: TeacherCalendarEvent[];
   revisions: DocumentRevision[];
   onSaveCalendar: (cal: SchoolCalendar, revisionSummary: string) => Promise<void>;
+  onDeleteCalendar: (cal: SchoolCalendar) => Promise<void>;
   onSaveAnalysis: (record: CalendarAnalysisRecord) => Promise<void>;
   onApproveAnalysis: (
     record: CalendarAnalysisRecord,
@@ -80,6 +81,7 @@ export function KalenderPendidikanView({
   personalEvents,
   revisions,
   onSaveCalendar,
+  onDeleteCalendar,
   onSaveAnalysis,
   onApproveAnalysis,
   onDeleteAnalysis,
@@ -101,6 +103,14 @@ export function KalenderPendidikanView({
   const [selectedCalId, setSelectedCalId] = useState<string>(sortedCalendars[0]?.id || '');
   const activeCalendar =
     sortedCalendars.find((c) => c.id === selectedCalId) || sortedCalendars[0] || null;
+  const ganjilCalendars = useMemo(
+    () => sortedCalendars.filter((c) => c.semester === 'Ganjil'),
+    [sortedCalendars],
+  );
+  const genapCalendars = useMemo(
+    () => sortedCalendars.filter((c) => c.semester === 'Genap'),
+    [sortedCalendars],
+  );
 
   const sortedAnalyses = useMemo(
     () => [...analyses].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
@@ -549,6 +559,82 @@ export function KalenderPendidikanView({
           </div>
         </div>
 
+        {/* Per-Semester Calendar Switcher & Delete (Ganjil / Genap) */}
+        {sortedCalendars.length > 0 && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+            {([
+              { sem: 'Ganjil' as Semester, list: ganjilCalendars },
+              { sem: 'Genap' as Semester, list: genapCalendars },
+            ]).map(({ sem, list }) => (
+              <div
+                key={sem}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-2.5 space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-slate-600 dark:text-slate-300 px-1">
+                  <span>Semester {sem}</span>
+                  <span className="font-mono text-slate-400">{list.length} kalender</span>
+                </div>
+                {list.length === 0 ? (
+                  <div className="text-[11px] text-slate-400 italic px-1 py-1">
+                    Belum ada kalender Semester {sem}.
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {list.map((c) => {
+                      const isActive = activeCalendar?.id === c.id;
+                      return (
+                        <div
+                          key={c.id}
+                          className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs transition-colors ${
+                            isActive
+                              ? 'bg-white dark:bg-slate-900 border-sky-400 dark:border-sky-500 shadow-xs'
+                              : 'bg-white/70 dark:bg-slate-900/50 border-slate-200 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-900'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setSelectedCalId(c.id)}
+                            className="flex-1 min-w-0 text-left cursor-pointer"
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-bold text-slate-900 dark:text-white truncate">
+                                TA {c.academicYear} · v{c.version}
+                              </span>
+                              <span
+                                className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${
+                                  c.status === 'published'
+                                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                    : 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                                }`}
+                              >
+                                {c.status === 'published' ? 'Resmi' : 'Draf'}
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-slate-500 truncate mt-0.5">
+                              {formatDateIndo(c.startDate)} – {formatDateIndo(c.endDate)} · {c.events.length} agenda
+                            </div>
+                          </button>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => void onDeleteCalendar(c)}
+                              className="inline-flex items-center gap-1 shrink-0 px-2 py-1.5 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950/60 text-[11px] font-semibold cursor-pointer"
+                              title={`Hapus kalender TA ${c.academicYear} Semester ${c.semester}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span className="hidden sm:inline">Hapus</span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
         {activeCalendar ? (
           <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
             <div className="flex flex-wrap items-center gap-3 text-slate-600 dark:text-slate-300">
@@ -607,6 +693,13 @@ export function KalenderPendidikanView({
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     {activeCalendar.status === 'published' ? 'Jadikan Draf' : 'Terbitkan Kalender'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void onDeleteCalendar(activeCalendar)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 dark:border-rose-900 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-950/70 text-rose-700 dark:text-rose-300 font-semibold cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Hapus Kalender
                   </button>
                 </>
               )}

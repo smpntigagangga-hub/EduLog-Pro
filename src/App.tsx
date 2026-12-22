@@ -1563,6 +1563,77 @@ function EduLogApp() {
     );
   };
 
+  const handleDeleteCalendar = async (cal: SchoolCalendar) => {
+    if (!currentUser || currentUser.role !== 'admin') {
+      notify('error', 'Hanya Admin sekolah yang dapat menghapus kalender resmi.');
+      return;
+    }
+    setConfirmState({
+      open: true,
+      title: `Hapus Kalender Semester ${cal.semester}?`,
+      description: `Kalender Pendidikan TA ${cal.academicYear} Semester ${cal.semester} (v${cal.version}) beserta ${cal.events.length} agenda resminya akan dihapus permanen. Dokumen Rincian Minggu Efektif yang sudah tersimpan tidak ikut terhapus.`,
+      danger: true,
+      onConfirm: async () => {
+        setConfirmState((s) => ({ ...s, open: false }));
+        const now = new Date().toISOString();
+        const linkedAnalyses = (snapshot.calendarAnalyses || []).filter(
+          (a) => a.linkedCalendarId === cal.id,
+        );
+        const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+          ...prev,
+          schoolCalendars: (prev.schoolCalendars || []).filter((c) => c.id !== cal.id),
+          calendarAnalyses: (prev.calendarAnalyses || []).map((a) =>
+            a.linkedCalendarId === cal.id
+              ? {
+                  ...a,
+                  linkedCalendarId: '',
+                  analysisStatus:
+                    a.analysisStatus === 'approved' ? ('needs_verification' as const) : a.analysisStatus,
+                  updatedAt: now,
+                }
+              : a,
+          ),
+        });
+        try {
+          if (mode === 'cloud') {
+            await cloudDeleteDoc('schoolCalendars', cal.id);
+            for (const linked of linkedAnalyses) {
+              await cloudPutDoc('calendarAnalyses', {
+                ...linked,
+                linkedCalendarId: '',
+                analysisStatus:
+                  linked.analysisStatus === 'approved' ? 'needs_verification' : linked.analysisStatus,
+                updatedAt: now,
+              }).catch((err) => console.warn('Gagal memperbarui tautan analisis kalender:', err));
+            }
+            setSnapshot(apply);
+            await appendCloudAuditLog(
+              currentUser,
+              'DELETE_CALENDAR',
+              cal.id,
+              `Menghapus kalender TA ${cal.academicYear} Semester ${cal.semester} (v${cal.version}).`,
+            );
+          } else {
+            updateLocal(apply);
+            addLocalAudit(
+              currentUser,
+              'DELETE_CALENDAR',
+              cal.id,
+              `Menghapus kalender TA ${cal.academicYear} Semester ${cal.semester} (v${cal.version}).`,
+            );
+          }
+          notify(
+            'info',
+            `Kalender Pendidikan TA ${cal.academicYear} Semester ${cal.semester} berhasil dihapus.`,
+          );
+        } catch (err) {
+          console.error('Gagal menghapus kalender:', err);
+          notify('error', 'Gagal menghapus kalender. Periksa koneksi atau hak akses Admin Anda.');
+        }
+      },
+    });
+  };
+
   const handleSaveCalendarAnalysis = async (record: CalendarAnalysisRecord) => {
     if (!currentUser || currentUser.role !== 'admin') {
       notify('error', 'Hanya Admin sekolah yang dapat menyimpan analisis kalender.');
@@ -2244,6 +2315,7 @@ function EduLogApp() {
             adminArchives={userArchives}
             documentRevisions={visibleRevisions}
             onSaveCalendar={handleSaveCalendar}
+            onDeleteCalendar={handleDeleteCalendar}
             onSaveAnalysis={handleSaveCalendarAnalysis}
             onApproveAnalysis={handleApproveCalendarAnalysis}
             onDeleteAnalysis={handleDeleteCalendarAnalysis}

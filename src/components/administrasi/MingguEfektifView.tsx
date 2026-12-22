@@ -14,6 +14,7 @@ import {
   type EffectiveWeekMonthOverride,
   type EffectiveWeekPlan,
   type SchoolCalendar,
+  type Semester,
   type UserProfile,
 } from '../../types/edulog';
 import {
@@ -51,9 +52,57 @@ export function MingguEfektifView({
   notify,
 }: MingguEfektifViewProps) {
   const schoolId = resolveSchoolId(user);
-  const activeCalendar =
+  const initialCalendar =
     calendars.find((c) => c.status === 'published') || calendars[0] || null;
-  const existingPlan = plans[0] || null;
+  const [selectedSemester, setSelectedSemester] = useState<Semester>(
+    initialCalendar?.semester || plans[0]?.semester || 'Ganjil',
+  );
+  const [selectedCalendarId, setSelectedCalendarId] = useState<string>(
+    initialCalendar?.id || '',
+  );
+
+  const ganjilCalendars = useMemo(
+    () =>
+      [...calendars]
+        .filter((c) => c.semester === 'Ganjil')
+        .sort((a, b) => {
+          if (a.status !== b.status) return a.status === 'published' ? -1 : 1;
+          return b.updatedAt.localeCompare(a.updatedAt);
+        }),
+    [calendars],
+  );
+  const genapCalendars = useMemo(
+    () =>
+      [...calendars]
+        .filter((c) => c.semester === 'Genap')
+        .sort((a, b) => {
+          if (a.status !== b.status) return a.status === 'published' ? -1 : 1;
+          return b.updatedAt.localeCompare(a.updatedAt);
+        }),
+    [calendars],
+  );
+
+  const semesterCalendars = selectedSemester === 'Ganjil' ? ganjilCalendars : genapCalendars;
+  const activeCalendar =
+    semesterCalendars.find((c) => c.id === selectedCalendarId) ||
+    semesterCalendars[0] ||
+    null;
+
+  const existingPlan = useMemo(() => {
+    if (activeCalendar) {
+      const exact = plans.find(
+        (p) =>
+          p.semester === activeCalendar.semester &&
+          p.academicYear === activeCalendar.academicYear,
+      );
+      if (exact) return exact;
+    }
+    return plans.find((p) => p.semester === selectedSemester) || null;
+  }, [plans, activeCalendar, selectedSemester]);
+
+  const activeSemesterLabel: Semester = activeCalendar?.semester || selectedSemester;
+  const activeAcademicYear =
+    activeCalendar?.academicYear || existingPlan?.academicYear || '2026/2027';
 
   const [subject, setSubject] = useState(existingPlan?.subject || defaultSubject || 'Matematika');
   const [gradeLevel, setGradeLevel] = useState(existingPlan?.gradeLevel || 'VIII');
@@ -69,6 +118,12 @@ export function MingguEfektifView({
   const [notes, setNotes] = useState(existingPlan?.notes || '');
   const [showExplain, setShowExplain] = useState(false);
 
+  const handleSelectSemester = (sem: Semester) => {
+    setSelectedSemester(sem);
+    const list = sem === 'Ganjil' ? ganjilCalendars : genapCalendars;
+    setSelectedCalendarId(list[0]?.id || '');
+  };
+
   useEffect(() => {
     if (existingPlan) {
       setSubject(existingPlan.subject);
@@ -79,8 +134,13 @@ export function MingguEfektifView({
       setOverrides(existingPlan.monthOverrides);
       setStatus(existingPlan.status);
       setNotes(existingPlan.notes || '');
+    } else {
+      setSchoolDays(activeCalendar?.schoolDays || [1, 2, 3, 4, 5]);
+      setOverrides([]);
+      setStatus('draft');
+      setNotes('');
     }
-  }, [existingPlan?.id]);
+  }, [selectedSemester, existingPlan?.id, activeCalendar?.id]);
 
   const calc = useMemo(
     () =>
@@ -149,8 +209,8 @@ export function MingguEfektifView({
           ...existingPlan,
           calendarId: activeCalendar?.id,
           calendarVersion: activeCalendar?.version ?? existingPlan.calendarVersion,
-          academicYear: activeCalendar?.academicYear || existingPlan.academicYear,
-          semester: activeCalendar?.semester || existingPlan.semester,
+          academicYear: activeAcademicYear,
+          semester: activeSemesterLabel,
           subject: subject.trim(),
           gradeLevel: gradeLevel.trim(),
           jpPerWeek: Math.max(0, Math.min(40, jpPerWeek)),
@@ -167,8 +227,8 @@ export function MingguEfektifView({
           schoolId,
           calendarId: activeCalendar?.id,
           calendarVersion: activeCalendar?.version ?? 0,
-          academicYear: activeCalendar?.academicYear || '2026/2027',
-          semester: activeCalendar?.semester || 'Ganjil',
+          academicYear: activeAcademicYear,
+          semester: activeSemesterLabel,
           subject: subject.trim(),
           gradeLevel: gradeLevel.trim(),
           jpPerWeek: Math.max(0, Math.min(40, jpPerWeek)),
@@ -182,7 +242,7 @@ export function MingguEfektifView({
         };
     await onSavePlan(
       payload,
-      `Menyimpan Rincian Minggu Efektif ${payload.subject} (berdasarkan kalender v${payload.calendarVersion})`,
+      `Menyimpan Rincian Minggu Efektif ${payload.subject} Semester ${payload.semester} (kalender v${payload.calendarVersion})`,
     );
   };
 
@@ -203,8 +263,8 @@ export function MingguEfektifView({
       .join('');
     printDocumentWithLetterhead({
       user,
-      title: 'RINCIAN MINGGU EFEKTIF',
-      subtitle: `Mapel: ${subject} · Kelas/Tingkat: ${gradeLevel} · TA ${activeCalendar?.academicYear || '2026/2027'} · Semester ${activeCalendar?.semester || 'Ganjil'} · ${jpPerWeek} JP/Minggu`,
+      title: `RINCIAN MINGGU EFEKTIF SEMESTER ${activeSemesterLabel.toUpperCase()}`,
+      subtitle: `Mapel: ${subject} · Kelas/Tingkat: ${gradeLevel} · TA ${activeAcademicYear} · Semester ${activeSemesterLabel} · ${jpPerWeek} JP/Minggu`,
       bodyHtml: `<table>
         <thead>
           <tr>
@@ -288,7 +348,10 @@ export function MingguEfektifView({
               Rincian Minggu Efektif
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Dihitung otomatis dari Kalender Pendidikan {activeCalendar ? `(${activeCalendar.academicYear} · ${activeCalendar.semester} · v${activeCalendar.version})` : '(belum tersedia)'}.
+              Dihitung otomatis dari Kalender Pendidikan{' '}
+              {activeCalendar
+                ? `(${activeCalendar.academicYear} · Semester ${activeCalendar.semester} · v${activeCalendar.version})`
+                : `(belum ada kalender Semester ${selectedSemester})`}.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -304,8 +367,8 @@ export function MingguEfektifView({
                   schoolName: user.schoolName,
                   teacherName: user.fullName,
                   subject,
-                  academicYear: activeCalendar?.academicYear || '2026/2027',
-                  semester: activeCalendar?.semester || 'Ganjil',
+                  academicYear: activeAcademicYear,
+                  semester: activeSemesterLabel,
                   jpPerWeek,
                   calc,
                 })
@@ -329,6 +392,63 @@ export function MingguEfektifView({
               <Save className="w-3.5 h-3.5" /> Simpan Rincian
             </button>
           </div>
+        </div>
+
+        {/* Semester Switcher */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500 mr-1">
+              Pilih Semester:
+            </span>
+            {([
+              { sem: 'Ganjil' as Semester, count: ganjilCalendars.length },
+              { sem: 'Genap' as Semester, count: genapCalendars.length },
+            ]).map(({ sem, count }) => {
+              const active = selectedSemester === sem;
+              return (
+                <button
+                  key={sem}
+                  type="button"
+                  onClick={() => handleSelectSemester(sem)}
+                  className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                      : 'bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <span>Semester {sem}</span>
+                  <span
+                    className={`text-[10px] px-1.5 py-0.5 rounded-full font-semibold ${
+                      active
+                        ? 'bg-white/20 text-white'
+                        : count > 0
+                          ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                          : 'bg-slate-200/80 text-slate-500 dark:bg-slate-700 dark:text-slate-400'
+                    }`}
+                  >
+                    {count > 0 ? `${count} kalender` : 'Kosong'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {semesterCalendars.length > 1 && (
+            <div className="flex items-center gap-2 text-xs">
+              <span className="text-[11px] font-semibold text-slate-500">Tahun Ajaran:</span>
+              <select
+                value={activeCalendar?.id || ''}
+                onChange={(e) => setSelectedCalendarId(e.target.value)}
+                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold"
+              >
+                {semesterCalendars.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    TA {c.academicYear} · {c.status === 'published' ? 'Resmi' : 'Draf'} (v{c.version})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
         {showExplain && (
@@ -446,7 +566,7 @@ export function MingguEfektifView({
               {calc.rows.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="py-10 text-center text-slate-500">
-                    Belum ada kalender pendidikan. Buat atau terbitkan kalender terlebih dahulu di modul Kalender Pendidikan.
+                    Belum ada kalender pendidikan untuk <strong>Semester {selectedSemester}</strong>. Buat atau terbitkan kalender Semester {selectedSemester} terlebih dahulu di modul Kalender Pendidikan, atau pilih semester lainnya di atas.
                   </td>
                 </tr>
               ) : (
