@@ -517,7 +517,7 @@ service cloud.firestore {
 
     function isValidTpAtpMapping(data) {
       return data.keys().hasAll(['id', 'ownerId', 'schoolId', 'subject', 'phase', 'academicYear', 'semester', 'curriculumName', 'cpText', 'elements', 'tpMappings', 'mappingDiagnostics', 'atpItems', 'atpSettings', 'status', 'version', 'history', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'schoolId', 'subject', 'phase', 'classId', 'className', 'academicYear', 'semester', 'curriculumName', 'materialId', 'materialName', 'materialDescription', 'cpId', 'cpText', 'cpSourceReference', 'elements', 'tpMappings', 'mappingDiagnostics', 'atpItems', 'atpSettings', 'atpValidation', 'linkedAtpId', 'status', 'version', 'history', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'schoolId', 'subject', 'phase', 'classId', 'className', 'academicYear', 'semester', 'curriculumName', 'materialId', 'materialName', 'materialDescription', 'cpId', 'cpText', 'cpSourceReference', 'elements', 'tpMappings', 'mappingDiagnostics', 'atpItems', 'atpSettings', 'atpValidation', 'matrixRows', 'linkedAtpId', 'status', 'version', 'history', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.ownerId)
         && isValidSchoolId(data.schoolId)
@@ -544,6 +544,7 @@ service cloud.firestore {
         && (data.atpItems.size() == 0 || data.atpItems[0] is map)
         && data.atpSettings is map
         && (!('atpValidation' in data) || data.atpValidation is map)
+        && (!('matrixRows' in data) || (data.matrixRows is list && data.matrixRows.size() <= 40 && (data.matrixRows.size() == 0 || data.matrixRows[0] is map)))
         && (!('linkedAtpId' in data) || (data.linkedAtpId is string && data.linkedAtpId.size() <= 160))
         && data.status in ['draft', 'analyzed', 'verified', 'atp_ready', 'approved']
         && isValidNumberRange(data.version, 1, 10000)

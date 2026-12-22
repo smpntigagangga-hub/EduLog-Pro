@@ -730,3 +730,132 @@ export function computeMaterialDashboardStats(
   };
 }
 
+export function createEmptyMatrixRow(partial?: {
+  element?: string;
+  cpText?: string;
+  materialIds?: string[];
+  materialNames?: string[];
+}): {
+  id: string;
+  element: string;
+  cpText: string;
+  materialIds: string[];
+  materialNames: string[];
+  selectedTpIds: string[];
+  excludedTpIds: string[];
+  atpSteps: string[];
+  updatedAt: string;
+} {
+  return {
+    id: createSafeId('mrow'),
+    element: partial?.element ?? '',
+    cpText: partial?.cpText ?? '',
+    materialIds: partial?.materialIds ?? [],
+    materialNames: partial?.materialNames ?? [],
+    selectedTpIds: [],
+    excludedTpIds: [],
+    atpSteps: [],
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function createEmptyMatrixDoc(params: {
+  ownerId: string;
+  schoolId: string;
+  subject: string;
+  phase: string;
+  classId?: string;
+  className?: string;
+  academicYear: string;
+  semester: Semester;
+}): TpAtpMappingDoc {
+  const now = new Date().toISOString();
+  const initialRow = createEmptyMatrixRow();
+  return {
+    id: createSafeId('tpatp'),
+    ownerId: params.ownerId,
+    schoolId: params.schoolId,
+    subject: params.subject || 'Bahasa Indonesia',
+    phase: params.phase || 'D',
+    ...(params.classId ? { classId: params.classId } : {}),
+    ...(params.className ? { className: params.className } : {}),
+    academicYear: params.academicYear || '2026/2027',
+    semester: params.semester || 'Ganjil',
+    curriculumName: 'Kurikulum Merdeka',
+    cpText: '',
+    cpSourceReference: '',
+    elements: [],
+    tpMappings: [],
+    mappingDiagnostics: [],
+    atpItems: [],
+    atpSettings: {
+      scope: 'all',
+      depthLevel: 'standar',
+      languageStyle: 'operasional',
+    },
+    matrixRows: [initialRow],
+    status: 'draft',
+    version: 1,
+    history: [
+      {
+        version: 1,
+        summary: 'Membuat tabel matriks CP–TP–ATP baru',
+        at: now,
+        by: 'Sistem',
+      },
+    ],
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+/**
+ * Resolves all unique LearningObjectives linked to the given materialIds via `tp.materialIds`.
+ * Preserves exact original TP objects/IDs without duplicating or mutating them.
+ */
+export function getLinkedTpsForMaterials(
+  materialIds: string[],
+  tps: LearningObjective[],
+): LearningObjective[] {
+  if (!materialIds || materialIds.length === 0) return [];
+  const matSet = new Set(materialIds);
+  const seen = new Set<string>();
+  const out: LearningObjective[] = [];
+  for (const tp of tps) {
+    if (seen.has(tp.id)) continue;
+    if (Array.isArray(tp.materialIds) && tp.materialIds.some((id) => matSet.has(id))) {
+      seen.add(tp.id);
+      out.push(tp);
+    }
+  }
+  return out;
+}
+
+/**
+ * Returns the active (included) TPs for a matrix row, respecting teacher exclusions while
+ * automatically including any newly linked TPs by default.
+ */
+export function getActiveTpsForMatrixRow(
+  row: { materialIds: string[]; excludedTpIds?: string[] },
+  tps: LearningObjective[],
+): LearningObjective[] {
+  const linked = getLinkedTpsForMaterials(row.materialIds, tps);
+  const excluded = new Set(row.excludedTpIds || []);
+  return linked.filter((tp) => !excluded.has(tp.id));
+}
+
+export function stripUndefinedForFirestore<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedForFirestore(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedForFirestore(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}

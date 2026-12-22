@@ -17,6 +17,7 @@ import {
   Sparkles,
   BookMarked,
   Link2,
+  Table2,
 } from 'lucide-react';
 import {
   createSafeId,
@@ -46,6 +47,7 @@ import {
   printDocumentWithLetterhead,
 } from '../../utils/adminExport';
 import { AiAssistantPanel, type AiAssistTask } from './AiAssistantPanel';
+import { CpTpAtpMatrixView } from './CpTpAtpMatrixView';
 import { TpAtpMapperView } from './TpAtpMapperView';
 
 interface CpTpAtpViewProps {
@@ -96,7 +98,7 @@ export function CpTpAtpView({
   notify,
 }: CpTpAtpViewProps) {
   const schoolId = resolveSchoolId(user);
-  const [subTab, setSubTab] = useState<'cp' | 'tp' | 'atp' | 'mapper'>('mapper');
+  const [subTab, setSubTab] = useState<'matrix' | 'cp' | 'tp' | 'atp' | 'mapper'>('matrix');
   const [tpMaterialFilter, setTpMaterialFilter] = useState<string>('all');
 
   const materialMap = useMemo(() => new Map(materials.map((m) => [m.id, m])), [materials]);
@@ -518,7 +520,8 @@ export function CpTpAtpView({
         <div className="flex flex-wrap items-center gap-2">
           {(
             [
-              { id: 'mapper', label: `Alur Materi → CP → TP → ATP (${materials.length})` },
+              { id: 'matrix', label: 'Tabel CP–TP–ATP (Siap Cetak)' },
+              { id: 'mapper', label: `Alur AI Bertahap (${materials.length})` },
               { id: 'cp', label: `Capaian Pembelajaran (${cps.length})` },
               { id: 'tp', label: `Bank TP Terintegrasi (${tps.length})` },
               { id: 'atp', label: `Daftar ATP Resmi (${atps.length})` },
@@ -530,11 +533,12 @@ export function CpTpAtpView({
               className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
                 subTab === t.id
                   ? 'bg-indigo-600 text-white shadow-sm'
-                  : t.id === 'mapper'
+                  : t.id === 'matrix'
                     ? 'bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-950/70'
                     : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
               }`}
             >
+              {t.id === 'matrix' && <Table2 className="w-3.5 h-3.5" />}
               {t.id === 'mapper' && <Sparkles className="w-3.5 h-3.5" />}
               {t.label}
             </button>
@@ -915,6 +919,22 @@ export function CpTpAtpView({
             </div>
           )}
         </div>
+      )}
+
+      {/* 5-COLUMN BORDERED MATRIX TABLE TAB */}
+      {subTab === 'matrix' && (
+        <CpTpAtpMatrixView
+          user={user}
+          activeClass={activeClass}
+          tps={tps}
+          materials={materials}
+          activeCalendar={activeCalendar}
+          mappings={tpAtpMappings}
+          onSaveMapping={onSaveTpAtpMapping}
+          onDeleteMapping={onDeleteTpAtpMapping}
+          onOpenBankTp={() => setSubTab('tp')}
+          notify={notify}
+        />
       )}
 
       {/* AI TP–ATP MAPPER TAB */}

@@ -465,6 +465,7 @@
         "atpItems": { "type": "array" },
         "atpSettings": { "type": "object" },
         "atpValidation": { "type": "object" },
+        "matrixRows": { "type": "array", "description": "Row-by-row 5-column CP–TP–ATP matrix rows (max 40)." },
         "linkedAtpId": { "type": "string", "maxLength": 160 },
         "status": { "type": "string", "enum": ["draft", "analyzed", "verified", "atp_ready", "approved"] },
         "version": { "type": "number" },

@@ -735,6 +735,21 @@ export type TpAtpWorkflowStatus =
   | 'atp_ready'
   | 'approved';
 
+export interface CpTpAtpMatrixRow {
+  id: string;
+  element: string;
+  cpText: string;
+  materialIds: string[];
+  materialNames?: string[];
+  /** Existing LearningObjective.id values included in this row (never duplicated/mutated). */
+  selectedTpIds: string[];
+  /** Manual exclusion IDs so auto-sync keeps newly linked TPs checked by default while remembering teacher unchecks. */
+  excludedTpIds?: string[];
+  /** Natural, process-oriented ATP steps (without leading numbering). */
+  atpSteps: string[];
+  updatedAt: string;
+}
+
 export interface TpAtpMappingDoc {
   id: string;
   ownerId: string;
@@ -758,6 +773,8 @@ export interface TpAtpMappingDoc {
   atpItems: GeneratedAtpItem[];
   atpSettings: AtpGenerationSettings;
   atpValidation?: AtpValidationReport;
+  /** Row-by-row 5-column CP–TP–ATP matrix table (ELEMEN | CP | MATERI ESENSIAL | TP | ATP). */
+  matrixRows?: CpTpAtpMatrixRow[];
   linkedAtpId?: string;
   status: TpAtpWorkflowStatus;
   version: number;

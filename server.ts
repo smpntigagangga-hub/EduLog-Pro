@@ -758,6 +758,19 @@ async function startServer() {
     required: ['summary', 'checks', 'recommendations'],
   };
 
+  const MATRIX_ATP_SCHEMA = {
+    type: 'object',
+    properties: {
+      steps: {
+        type: 'array',
+        description:
+          'Daftar 3 sampai 6 langkah ATP berurutan yang lugas, alami, berorientasi proses, diawali kata kerja operasional aktif (tanpa nomor urut di awal kalimat dan tanpa frasa "Peserta didik mampu").',
+        items: { type: 'string' },
+      },
+    },
+    required: ['steps'],
+  };
+
   const TP_ATP_JOBS = new Map<string, CalendarJobRecord>();
   const pruneTpAtpJobs = () => {
     const now = Date.now();
@@ -1302,6 +1315,114 @@ async function startServer() {
       } catch {
         return { ok: false, statusCode: 502, error: 'Respons validasi AI tidak valid.' };
       }
+    });
+  });
+
+  app.post('/api/tp-atp/generate-matrix-atp/start', express.json({ limit: '512kb' }), (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const subject = String(body.subject ?? 'Umum').trim().slice(0, 120);
+    const phase = String(body.phase ?? '').trim().slice(0, 20);
+    const className = String(body.className ?? '').trim().slice(0, 80);
+    const element = String(body.element ?? '').trim().slice(0, 160);
+    const cpText = String(body.cpText ?? '').trim().slice(0, 4000);
+    const materialNames = Array.isArray(body.materialNames)
+      ? body.materialNames.map((m) => String(m ?? '').trim().slice(0, 200)).filter(Boolean).slice(0, 20)
+      : [];
+    const materialDescriptions = Array.isArray(body.materialDescriptions)
+      ? body.materialDescriptions.map((m) => String(m ?? '').trim().slice(0, 800)).filter(Boolean).slice(0, 10)
+      : [];
+    const rawTps = Array.isArray(body.tps) ? body.tps : [];
+    const tps = rawTps
+      .slice(0, 40)
+      .map((t) => {
+        const obj = (t || {}) as Record<string, unknown>;
+        return {
+          code: String(obj.code ?? '').trim().slice(0, 40),
+          description: String(obj.description ?? '').trim().slice(0, 600),
+        };
+      })
+      .filter((t) => t.description.length > 0);
+    const desiredCountRaw = Number(body.desiredCount);
+    const desiredCount = Number.isFinite(desiredCountRaw)
+      ? Math.max(2, Math.min(8, Math.round(desiredCountRaw)))
+      : 4;
+
+    if (!element && !cpText && materialNames.length === 0 && tps.length === 0) {
+      res.status(400).json({ error: 'Isi Elemen, CP, Materi Esensial, atau TP terlebih dahulu sebelum menghasilkan ATP.' });
+      return;
+    }
+
+    startTpAtpJob(res, async (ai) => {
+      const systemInstruction = [
+        'Anda adalah pakar penyusunan Alur Tujuan Pembelajaran (ATP) Kurikulum Merdeka untuk aplikasi EduLog Pro.',
+        'Tugas Anda: menyusun langkah-langkah ATP ringkas, alami, berurutan, dan berorientasi PROSES untuk SATU baris tabel CP–TP–ATP (Elemen | CP | Materi Esensial | TP | ATP).',
+        'ATURAN GAYA WAJIB:',
+        `1. Hasilkan sekitar ${desiredCount} langkah berurutan (rentang 3–6 langkah sesuai keluasan materi dan TP).`,
+        '2. Setiap langkah diawali LANGSUNG dengan kata kerja operasional aktif Bahasa Indonesia (contoh: Menjelaskan..., Mengidentifikasi..., Menganalisis..., Membandingkan..., Menyimpulkan..., Menyusun..., Mempresentasikan..., Mengevaluasi...).',
+        '3. DILARANG mengawali kalimat dengan "Peserta didik mampu", "Siswa dapat", atau nomor urut (1., 2., -, •).',
+        '4. DILARANG menyalin kalimat TP mentah atau sekadar mengganti sinonim dari TP. Olah substansi Elemen, CP, Materi Esensial, dan TP menjadi alur tahapan PROSES belajar yang nyata, mengalir, dan progresif (dari pemahaman konsep dasar → identifikasi → analisis mendalam → sintesis/penyimpulan/penerapan sesuai elemen).',
+        '5. Sesuaikan fokus langkah dengan ELEMEN pada baris ini (misal jika elemen "Menyimak", fokuskan proses pada menyimak/teks aural; jika "Menulis", fokuskan pada merancang, menyusun, menyunting tulisan; jika "Berbicara dan Mempresentasikan", fokuskan pada diskusi/presentasi lisan).',
+        '6. Jaga kalimat tetap padat, lugas, dan mudah dibaca dalam kolom tabel cetak (sekitar 8–18 kata per langkah, diakhiri tanda titik).',
+        '7. Jangan menambahkan kompetensi yang tidak relevan dengan Elemen, CP, Materi Esensial, dan TP pada baris ini.',
+        'CONTOH MUTU YANG DIHARAPKAN (Elemen: Menyimak, Materi: Teks diskusi):',
+        '- Menjelaskan konsep dasar, tujuan, struktur, dan kaidah kebahasaan teks diskusi.',
+        '- Mengidentifikasi isu utama dan gagasan penting dari teks diskusi yang didengar.',
+        '- Menganalisis pandangan pro/kontra serta argumen pendukung dalam simakan.',
+        '- Menyimpulkan pesan dan amanat tersirat dari teks diskusi yang disimak.',
+      ].join('\n');
+
+      const prompt = JSON.stringify({
+        mataPelajaran: subject,
+        fase: phase || undefined,
+        kelas: className || undefined,
+        elemen: element || '(Belum diisi)',
+        cp: cpText || '(Belum diisi)',
+        materiEsensial: materialNames,
+        deskripsiMateri: materialDescriptions.length > 0 ? materialDescriptions : undefined,
+        tpTerkait: tps,
+      });
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-3.5-flash-lite',
+        system_instruction: systemInstruction,
+        input: `Susun langkah ATP yang alami, berorientasi proses, dan sesuai urutan belajar untuk satu baris tabel berikut:\n${prompt}`,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: MATRIX_ATP_SCHEMA,
+        },
+      });
+
+      const rawJson = (interaction.output_text || '').trim();
+      if (!rawJson) {
+        return { ok: false, statusCode: 502, error: 'AI tidak mengembalikan langkah ATP.' };
+      }
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(rawJson) as Record<string, unknown>;
+      } catch {
+        return { ok: false, statusCode: 502, error: 'Respons langkah ATP dari AI tidak valid. Silakan coba lagi.' };
+      }
+
+      const rawSteps = Array.isArray(parsed.steps) ? parsed.steps : [];
+      const steps = rawSteps
+        .map((s) =>
+          String(s ?? '')
+            .trim()
+            .replace(/^(?:\d+[.)]\s*|[-•*]\s*)/, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 400),
+        )
+        .filter((s) => s.length >= 4)
+        .slice(0, 10);
+
+      if (steps.length === 0) {
+        return { ok: false, statusCode: 502, error: 'AI belum menghasilkan langkah ATP yang valid. Silakan coba lagi.' };
+      }
+
+      return { ok: true, statusCode: 200, data: { steps } };
     });
   });
 
