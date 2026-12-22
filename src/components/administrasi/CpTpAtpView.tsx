@@ -665,20 +665,30 @@ export function CpTpAtpView({
                 </select>
               )}
               {activeAtp && (
-                <button
-                  onClick={() => {
-                    setEditingAtp(activeAtp);
-                    setAtpTitle(activeAtp.title || activeAtp.subject);
-                    setAtpSubject(activeAtp.subject);
-                    setAtpPhase(activeAtp.phase);
-                    setAtpCpId(activeAtp.cpId || '');
-                    setAtpStatus(activeAtp.status);
-                    setAtpModalOpen(true);
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold cursor-pointer"
-                >
-                  <Pencil className="w-3.5 h-3.5" /> Info ATP
-                </button>
+                <>
+                  <button
+                    onClick={() => {
+                      setEditingAtp(activeAtp);
+                      setAtpTitle(activeAtp.title || activeAtp.subject);
+                      setAtpSubject(activeAtp.subject);
+                      setAtpPhase(activeAtp.phase);
+                      setAtpCpId(activeAtp.cpId || '');
+                      setAtpStatus(activeAtp.status);
+                      setAtpModalOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5" /> Info ATP
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void onDeleteCurriculumPlan(activeAtp.id)}
+                    className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-950/70 text-rose-700 dark:text-rose-300 text-xs font-semibold cursor-pointer"
+                    title={`Hapus ATP ${activeAtp.title || activeAtp.subject}`}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Hapus ATP
+                  </button>
+                </>
               )}
             </div>
             <div className="flex flex-wrap items-center gap-2">

@@ -1850,21 +1850,38 @@ function EduLogApp() {
   };
 
   const handleDeleteCurriculumPlan = async (id: string) => {
+    const target = (snapshot.curriculumPlans || []).find((p) => p.id === id);
+    const label = target?.planType === 'atp' ? 'ATP' : 'CP';
+    const docName = target ? (target.title || target.element || target.subject) : 'dokumen ini';
+    const linkedRppCount =
+      target?.planType === 'atp'
+        ? (snapshot.lessonPlans || []).filter((r) => r.atpId === id).length
+        : 0;
+    const rppNote =
+      linkedRppCount > 0
+        ? ` (${linkedRppCount} RPP yang merujuk ATP ini tetap tersimpan.)`
+        : '';
+
     setConfirmState({
       open: true,
-      title: 'Hapus Dokumen Kurikulum?',
-      description: 'CP/ATP yang dihapus tidak dapat dipulihkan. TP pada Bank TP Nilai tidak ikut terhapus.',
+      title: `Hapus ${label}?`,
+      description: `${label} "${docName}"${target ? ` (TA ${target.academicYear} · Semester ${target.semester})` : ''} akan dihapus permanen. TP pada Bank TP Nilai tidak ikut terhapus.${rppNote}`,
       danger: true,
       onConfirm: async () => {
         setConfirmState((s) => ({ ...s, open: false }));
-        if (mode === 'cloud') await cloudDeleteDoc('curriculumPlans', id);
-        const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
-          ...prev,
-          curriculumPlans: (prev.curriculumPlans || []).filter((p) => p.id !== id),
-        });
-        if (mode === 'cloud') setSnapshot(apply);
-        else updateLocal(apply);
-        notify('info', 'Dokumen kurikulum dihapus.');
+        try {
+          if (mode === 'cloud') await cloudDeleteDoc('curriculumPlans', id);
+          const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+            ...prev,
+            curriculumPlans: (prev.curriculumPlans || []).filter((p) => p.id !== id),
+          });
+          if (mode === 'cloud') setSnapshot(apply);
+          else updateLocal(apply);
+          notify('info', `${label} "${docName}" berhasil dihapus.`);
+        } catch (err) {
+          console.error('Gagal menghapus dokumen kurikulum:', err);
+          notify('error', `Gagal menghapus ${label}. Periksa koneksi internet dan coba lagi.`);
+        }
       },
     });
   };
