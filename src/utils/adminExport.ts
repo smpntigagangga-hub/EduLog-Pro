@@ -62,8 +62,9 @@ function renderHtmlLines(text?: string): string {
 }
 
 /**
- * Opens an isolated print preview iframe (no window.open / popup blocker issues!)
- * using the teacher's configured Kop Surat from LetterheadSettingsView.
+ * Opens an in-page A4 Print Preview modal (sibling of #root) powered by direct window.print().
+ * Replaces the old hidden-iframe approach whose onload often failed to fire after document.close()
+ * and could be blocked inside nested iframes (e.g. AI Studio preview).
  */
 export function printDocumentWithLetterhead(options: {
   user: UserProfile;
@@ -73,142 +74,314 @@ export function printDocumentWithLetterhead(options: {
   bodyHtml: string;
   showSignatures?: boolean;
 }) {
+  const existingOverlay = document.getElementById('edulog-admin-print-overlay');
+  if (existingOverlay) existingOverlay.remove();
+  const existingStyle = document.getElementById('edulog-admin-print-style');
+  if (existingStyle) existingStyle.remove();
+
   const kop = getLetterhead(options.user);
-  const orientation = options.orientation || 'portrait';
+  let orientation: 'portrait' | 'landscape' = options.orientation || 'portrait';
   const showSig = options.showSignatures !== false;
   const logoHtml = kop.logoDataUrl
-    ? `<img src="${escapeHtml(kop.logoDataUrl)}" alt="Logo" style="width:68px;height:68px;object-fit:contain;" />`
+    ? `<img src="${escapeHtml(kop.logoDataUrl)}" alt="Logo" class="adm-kop-logo" />`
     : '';
 
-  const html = `<!doctype html>
-<html lang="id">
-<head>
-  <meta charset="utf-8" />
-  <title>${escapeHtml(options.title)}</title>
-  <style>
-    @page { size: A4 ${orientation}; margin: 14mm 15mm; }
-    * { box-sizing: border-box; }
-    body {
-      font-family: "Times New Roman", Times, Georgia, serif;
-      font-size: 11pt;
-      color: #0f172a;
-      line-height: 1.45;
-      margin: 0;
-      padding: 0;
-    }
-    .kop {
-      display: flex;
-      align-items: center;
-      gap: 14px;
-      border-bottom: 3px double #0f172a;
-      padding-bottom: 10px;
-      margin-bottom: 16px;
-    }
-    .kop-text { flex: 1; text-align: center; }
-    .kop-agency { font-size: 11pt; font-weight: bold; letter-spacing: 0.4px; text-transform: uppercase; }
-    .kop-school { font-size: 15pt; font-weight: bold; text-transform: uppercase; margin: 2px 0; }
-    .kop-addr { font-size: 9.5pt; color: #334155; }
-    .doc-title { text-align: center; margin-bottom: 14px; }
-    .doc-title h1 { font-size: 13pt; margin: 0; text-transform: uppercase; letter-spacing: 0.4px; }
-    .doc-title p { font-size: 10pt; margin: 3px 0 0; color: #334155; }
-    table { width: 100%; border-collapse: collapse; margin: 10px 0 14px; font-size: 10pt; }
-    th, td { border: 1px solid #334155; padding: 6px 8px; vertical-align: top; }
-    th { background: #e2e8f0; font-weight: bold; text-align: center; }
-    .meta-table td { border: none; padding: 2px 6px 2px 0; font-size: 10.5pt; }
-    .section-title {
-      font-size: 11pt;
-      font-weight: bold;
-      background: #f1f5f9;
-      padding: 5px 8px;
-      border-left: 4px solid #3730a3;
-      margin: 14px 0 6px;
-    }
-    .signatures {
-      display: flex;
-      justify-content: space-between;
-      margin-top: 28px;
-      page-break-inside: avoid;
-      font-size: 10.5pt;
-    }
-    .sig-box { width: 42%; text-align: center; }
-    .sig-space { height: 60px; }
-    .page-break { page-break-before: always; }
-    .text-center { text-align: center; }
-    .text-right { text-align: right; }
-  </style>
-</head>
-<body>
-  <div class="kop">
-    ${logoHtml}
-    <div class="kop-text">
-      <div class="kop-agency">${escapeHtml(kop.agencyName)}</div>
-      <div class="kop-school">${escapeHtml(kop.schoolName)}</div>
-      <div class="kop-addr">${escapeHtml(kop.address)}${kop.phone ? ` · Telp. ${escapeHtml(kop.phone)}` : ''}${kop.email ? ` · ${escapeHtml(kop.email)}` : ''}</div>
-    </div>
-  </div>
-  <div class="doc-title">
-    <h1>${escapeHtml(options.title)}</h1>
-    ${options.subtitle ? `<p>${escapeHtml(options.subtitle)}</p>` : ''}
-  </div>
-  ${options.bodyHtml}
-  ${
-    showSig
-      ? `<div class="signatures">
-          <div class="sig-box">
-            <div>Mengetahui,</div>
-            <div>Kepala Sekolah</div>
-            <div class="sig-space"></div>
-            <div><strong><u>${escapeHtml(kop.headmasterName)}</u></strong></div>
-            <div>NIP. ${escapeHtml(kop.headmasterNip || '-')}</div>
-          </div>
-          <div class="sig-box">
-            <div>${escapeHtml(kop.city)}, ${formatDateIndo(new Date().toISOString().slice(0, 10))}</div>
-            <div>Guru Mata Pelajaran</div>
-            <div class="sig-space"></div>
-            <div><strong><u>${escapeHtml(kop.teacherName || options.user.fullName)}</u></strong></div>
-            <div>NIP. ${escapeHtml(kop.teacherNip || options.user.nip || '-')}</div>
-          </div>
-        </div>`
-      : ''
-  }
-</body>
-</html>`;
-
-  const iframe = document.createElement('iframe');
-  iframe.style.position = 'fixed';
-  iframe.style.right = '0';
-  iframe.style.bottom = '0';
-  iframe.style.width = '0';
-  iframe.style.height = '0';
-  iframe.style.border = '0';
-  iframe.setAttribute('aria-hidden', 'true');
-  document.body.appendChild(iframe);
-
-  const frameDoc = iframe.contentDocument || iframe.contentWindow?.document;
-  if (!frameDoc) {
-    document.body.removeChild(iframe);
-    return;
-  }
-  frameDoc.open();
-  frameDoc.write(html);
-  frameDoc.close();
-
-  const cleanup = () => {
-    window.setTimeout(() => {
-      if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
-    }, 1000);
-  };
-
-  iframe.onload = () => {
-    window.setTimeout(() => {
-      try {
-        iframe.contentWindow?.focus();
-        iframe.contentWindow?.print();
-      } finally {
-        cleanup();
+  const styleEl = document.createElement('style');
+  styleEl.id = 'edulog-admin-print-style';
+  const updatePrintStyle = (orient: 'portrait' | 'landscape') => {
+    styleEl.textContent = `
+      #edulog-admin-print-overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        background: rgba(15, 23, 42, 0.72);
+        backdrop-filter: blur(3px);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
       }
-    }, 200);
+      .adm-print-toolbar {
+        background: #0f172a;
+        color: #f8fafc;
+        padding: 10px 16px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        font-family: "DM Sans", system-ui, sans-serif;
+        font-size: 13px;
+        border-bottom: 1px solid #334155;
+        flex-shrink: 0;
+      }
+      .adm-print-toolbar-title {
+        font-weight: 700;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 45vw;
+      }
+      .adm-print-toolbar-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+      .adm-print-btn {
+        appearance: none;
+        border: 1px solid #475569;
+        background: #1e293b;
+        color: #f8fafc;
+        padding: 7px 12px;
+        border-radius: 10px;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .adm-print-btn:hover { background: #334155; }
+      .adm-print-btn-primary {
+        background: #4f46e5;
+        border-color: #6366f1;
+        color: #ffffff;
+      }
+      .adm-print-btn-primary:hover { background: #4338ca; }
+      .adm-print-scroll {
+        flex: 1;
+        overflow: auto;
+        padding: 20px 12px 36px;
+        display: flex;
+        justify-content: center;
+        align-items: flex-start;
+      }
+      #edulog-admin-print-sheet {
+        background: #ffffff;
+        color: #0f172a;
+        width: ${orient === 'landscape' ? '297mm' : '210mm'};
+        max-width: 100%;
+        min-height: ${orient === 'landscape' ? '210mm' : '297mm'};
+        padding: 14mm 15mm;
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+        border-radius: 6px;
+        font-family: "Times New Roman", Times, Georgia, serif;
+        font-size: 11pt;
+        line-height: 1.45;
+        box-sizing: border-box;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+      #edulog-admin-print-sheet * { box-sizing: border-box; }
+      #edulog-admin-print-sheet .kop {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        border-bottom: 3px double #0f172a;
+        padding-bottom: 10px;
+        margin-bottom: 16px;
+      }
+      #edulog-admin-print-sheet .adm-kop-logo {
+        width: 68px;
+        height: 68px;
+        object-fit: contain;
+        flex-shrink: 0;
+      }
+      #edulog-admin-print-sheet .kop-text { flex: 1; text-align: center; }
+      #edulog-admin-print-sheet .kop-agency { font-size: 11pt; font-weight: bold; letter-spacing: 0.4px; text-transform: uppercase; }
+      #edulog-admin-print-sheet .kop-school { font-size: 15pt; font-weight: bold; text-transform: uppercase; margin: 2px 0; }
+      #edulog-admin-print-sheet .kop-addr { font-size: 9.5pt; color: #334155; }
+      #edulog-admin-print-sheet .doc-title { text-align: center; margin-bottom: 14px; }
+      #edulog-admin-print-sheet .doc-title h1 { font-size: 13pt; margin: 0; text-transform: uppercase; letter-spacing: 0.4px; font-family: "Times New Roman", Times, Georgia, serif; }
+      #edulog-admin-print-sheet .doc-title p { font-size: 10pt; margin: 3px 0 0; color: #334155; }
+      #edulog-admin-print-sheet table { width: 100%; border-collapse: collapse; margin: 10px 0 14px; font-size: 9.5pt; }
+      #edulog-admin-print-sheet th,
+      #edulog-admin-print-sheet td { border: 1px solid #334155; padding: 5px 7px; vertical-align: top; color: #0f172a; }
+      #edulog-admin-print-sheet th { background: #e2e8f0; font-weight: bold; text-align: center; }
+      #edulog-admin-print-sheet .meta-table td { border: none; padding: 2px 6px 2px 0; font-size: 10.5pt; }
+      #edulog-admin-print-sheet .section-title {
+        font-size: 11pt;
+        font-weight: bold;
+        background: #f1f5f9;
+        padding: 5px 8px;
+        border-left: 4px solid #3730a3;
+        margin: 14px 0 6px;
+      }
+      #edulog-admin-print-sheet .signatures {
+        display: flex;
+        justify-content: space-between;
+        margin-top: 28px;
+        page-break-inside: avoid;
+        break-inside: avoid;
+        font-size: 10.5pt;
+      }
+      #edulog-admin-print-sheet .sig-box { width: 42%; text-align: center; }
+      #edulog-admin-print-sheet .sig-space { height: 60px; }
+      #edulog-admin-print-sheet .page-break { page-break-before: always; break-before: page; }
+      #edulog-admin-print-sheet .text-center { text-align: center; }
+      #edulog-admin-print-sheet .text-right { text-align: right; }
+
+      @media print {
+        @page {
+          size: A4 ${orient};
+          margin: 12mm 14mm;
+        }
+        html, body {
+          background: #ffffff !important;
+          margin: 0 !important;
+          padding: 0 !important;
+          height: auto !important;
+          overflow: visible !important;
+          -webkit-print-color-adjust: exact !important;
+          print-color-adjust: exact !important;
+        }
+        body > #root {
+          display: none !important;
+        }
+        #edulog-admin-print-overlay {
+          position: static !important;
+          inset: auto !important;
+          background: #ffffff !important;
+          backdrop-filter: none !important;
+          display: block !important;
+          overflow: visible !important;
+        }
+        .adm-print-toolbar {
+          display: none !important;
+        }
+        .adm-print-scroll {
+          display: block !important;
+          padding: 0 !important;
+          overflow: visible !important;
+        }
+        #edulog-admin-print-sheet {
+          width: 100% !important;
+          max-width: none !important;
+          min-height: 0 !important;
+          padding: 0 !important;
+          box-shadow: none !important;
+          border-radius: 0 !important;
+        }
+      }
+    `;
   };
+  updatePrintStyle(orientation);
+  document.head.appendChild(styleEl);
+
+  const overlay = document.createElement('div');
+  overlay.id = 'edulog-admin-print-overlay';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', options.title);
+
+  const toolbar = document.createElement('div');
+  toolbar.className = 'adm-print-toolbar';
+
+  const titleDiv = document.createElement('div');
+  titleDiv.className = 'adm-print-toolbar-title';
+  titleDiv.textContent = `Pratinjau Cetak — ${options.title}`;
+
+  const actions = document.createElement('div');
+  actions.className = 'adm-print-toolbar-actions';
+
+  const orientBtn = document.createElement('button');
+  orientBtn.type = 'button';
+  orientBtn.className = 'adm-print-btn';
+  orientBtn.textContent = orientation === 'landscape' ? 'Ubah ke Potret' : 'Ubah ke Lanskap';
+
+  const printBtn = document.createElement('button');
+  printBtn.type = 'button';
+  printBtn.className = 'adm-print-btn adm-print-btn-primary';
+  printBtn.textContent = 'Cetak / Simpan PDF';
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'adm-print-btn';
+  closeBtn.textContent = 'Tutup';
+
+  actions.appendChild(orientBtn);
+  actions.appendChild(printBtn);
+  actions.appendChild(closeBtn);
+  toolbar.appendChild(titleDiv);
+  toolbar.appendChild(actions);
+
+  const scrollWrap = document.createElement('div');
+  scrollWrap.className = 'adm-print-scroll';
+
+  const sheet = document.createElement('div');
+  sheet.id = 'edulog-admin-print-sheet';
+  sheet.innerHTML = `
+    <div class="kop">
+      ${logoHtml}
+      <div class="kop-text">
+        <div class="kop-agency">${escapeHtml(kop.agencyName)}</div>
+        <div class="kop-school">${escapeHtml(kop.schoolName)}</div>
+        <div class="kop-addr">${escapeHtml(kop.address)}${kop.phone ? ` · Telp. ${escapeHtml(kop.phone)}` : ''}${kop.email ? ` · ${escapeHtml(kop.email)}` : ''}</div>
+      </div>
+    </div>
+    <div class="doc-title">
+      <h1>${escapeHtml(options.title)}</h1>
+      ${options.subtitle ? `<p>${escapeHtml(options.subtitle)}</p>` : ''}
+    </div>
+    ${options.bodyHtml}
+    ${
+      showSig
+        ? `<div class="signatures">
+            <div class="sig-box">
+              <div>Mengetahui,</div>
+              <div>Kepala Sekolah</div>
+              <div class="sig-space"></div>
+              <div><strong><u>${escapeHtml(kop.headmasterName)}</u></strong></div>
+              <div>NIP. ${escapeHtml(kop.headmasterNip || '-')}</div>
+            </div>
+            <div class="sig-box">
+              <div>${escapeHtml(kop.city)}, ${formatDateIndo(new Date().toISOString().slice(0, 10))}</div>
+              <div>Guru Mata Pelajaran</div>
+              <div class="sig-space"></div>
+              <div><strong><u>${escapeHtml(kop.teacherName || options.user.fullName)}</u></strong></div>
+              <div>NIP. ${escapeHtml(kop.teacherNip || options.user.nip || '-')}</div>
+            </div>
+          </div>`
+        : ''
+    }
+  `;
+
+  scrollWrap.appendChild(sheet);
+  overlay.appendChild(toolbar);
+  overlay.appendChild(scrollWrap);
+  document.body.appendChild(overlay);
+
+  const prevOverflow = document.body.style.overflow;
+  document.body.style.overflow = 'hidden';
+
+  const closeOverlay = () => {
+    window.removeEventListener('keydown', onKeyDown);
+    document.body.style.overflow = prevOverflow;
+    overlay.remove();
+    styleEl.remove();
+  };
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') closeOverlay();
+  };
+
+  orientBtn.addEventListener('click', () => {
+    orientation = orientation === 'landscape' ? 'portrait' : 'landscape';
+    orientBtn.textContent = orientation === 'landscape' ? 'Ubah ke Potret' : 'Ubah ke Lanskap';
+    updatePrintStyle(orientation);
+  });
+
+  printBtn.addEventListener('click', () => {
+    window.print();
+  });
+
+  closeBtn.addEventListener('click', closeOverlay);
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay || e.target === scrollWrap) {
+      closeOverlay();
+    }
+  });
+  window.addEventListener('keydown', onKeyDown);
 }
 
 export async function exportEffectiveWeeksExcel(params: {

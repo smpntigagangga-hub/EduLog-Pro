@@ -615,6 +615,24 @@ export async function seedCloudMasterData(): Promise<{
   return { masterClasses, masterStudents };
 }
 
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
 export async function cloudPutDoc<T extends { id: string }>(
   colName: string,
   payload: T,
@@ -622,7 +640,7 @@ export async function cloudPutDoc<T extends { id: string }>(
 ): Promise<void> {
   const path = `${colName}/${payload.id}`;
   try {
-    await setDoc(doc(db, colName, payload.id), payload);
+    await setDoc(doc(db, colName, payload.id), stripUndefinedDeep(payload));
   } catch (error) {
     handleFirestoreError(error, operation, path);
   }

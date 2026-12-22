@@ -101,6 +101,7 @@ export function CalendarAnalyzerModal({
   const [semesterHint, setSemesterHint] = useState<'Ganjil' | 'Genap' | 'Tahunan'>('Ganjil');
 
   const [isProcessing, setIsProcessing] = useState(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [processError, setProcessError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
 
@@ -314,6 +315,7 @@ export function CalendarAnalyzerModal({
   const runAiAnalysis = async () => {
     if (!record) return;
     setIsProcessing(true);
+    setElapsedSeconds(0);
     setProcessError('');
     setRecord((prev) => (prev ? { ...prev, analysisStatus: 'processing' } : prev));
 
@@ -334,25 +336,67 @@ export function CalendarAnalyzerModal({
       }
 
       const fileBase64 = await fileToBase64(blob);
-      const res = await fetch('/api/calendar/analyze', {
+      const startRes = await fetch('/api/calendar/analyze/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           fileName: record.fileName,
           mimeType: record.mimeType,
-          fileBase64,
+          base64Data: fileBase64,
           academicYearHint,
           semesterHint,
         }),
       });
 
-      const payload = await res.json().catch(() => null);
-      if (!res.ok) {
+      const startPayload = await startRes.json().catch(() => null);
+      if (!startRes.ok) {
+        if (startRes.status === 405) {
+          throw new Error(
+            'Endpoint backend AI (/api/calendar/analyze) tidak tersedia pada hosting statis ini (HTTP 405 Method Not Allowed). Pastikan Anda membuka EduLog Pro dari URL aplikasi AI Studio / server Node.js (bukan GitHub Pages statis), atau publikasikan ulang aplikasi jika membuka tautan Shared App. Anda tetap dapat melanjutkan secara manual atau memakai tombol "Impor Excel/CSV".',
+          );
+        }
         const serverMsg =
-          payload?.error ||
-          payload?.message ||
-          `Server mengembalikan status HTTP ${res.status}.`;
+          startPayload?.error ||
+          startPayload?.message ||
+          `Server mengembalikan status HTTP ${startRes.status}.`;
         throw new Error(serverMsg);
+      }
+
+      const jobId = typeof startPayload?.jobId === 'string' ? startPayload.jobId : '';
+      let payload: Record<string, unknown> | null = null;
+
+      if (jobId) {
+        const maxWaitMs = 180000; // 3 minutes ceiling
+        const startedAt = Date.now();
+        while (Date.now() - startedAt < maxWaitMs) {
+          await new Promise((r) => window.setTimeout(r, 2000));
+          setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
+
+          const pollRes = await fetch(`/api/calendar/analyze/status/${encodeURIComponent(jobId)}`);
+          const pollData = await pollRes.json().catch(() => null);
+          if (!pollRes.ok) {
+            throw new Error(
+              pollData?.error ||
+                `Gagal memeriksa status analisis (HTTP ${pollRes.status}).`,
+            );
+          }
+          if (pollData?.status === 'done' && pollData.result) {
+            payload = pollData.result as Record<string, unknown>;
+            break;
+          }
+          if (pollData?.status === 'error') {
+            throw new Error(
+              pollData?.error || 'Analisis dokumen gagal pada server AI.',
+            );
+          }
+        }
+        if (!payload) {
+          throw new Error(
+            'Waktu tunggu analisis melebihi 3 menit. Coba unggah dokumen yang lebih ringkas (misalnya per semester atau gambar resolusi sedang) atau lanjutkan input manual.',
+          );
+        }
+      } else {
+        payload = startPayload as Record<string, unknown>;
       }
 
       const extractedEvents: CalendarExtractedEvent[] = Array.isArray(payload?.events)
@@ -400,22 +444,25 @@ export function CalendarAnalyzerModal({
           }))
         : [];
 
-      const spans: CalendarSemesterSpan[] = Array.isArray(payload?.semesterSpans)
-        ? payload.semesterSpans
-            .filter(
-              (s: Record<string, unknown>) =>
-                (s.semester === 'Ganjil' || s.semester === 'Genap') &&
-                typeof s.startDate === 'string' &&
-                typeof s.endDate === 'string' &&
-                s.startDate &&
-                s.endDate,
-            )
-            .map((s: Record<string, unknown>) => ({
-              semester: s.semester as Semester,
-              startDate: s.startDate as string,
-              endDate: s.endDate as string,
-            }))
-        : [];
+      const rawSpans = Array.isArray(payload?.semesters)
+        ? payload.semesters
+        : Array.isArray(payload?.semesterSpans)
+          ? payload.semesterSpans
+          : [];
+      const spans: CalendarSemesterSpan[] = rawSpans
+        .filter(
+          (s: Record<string, unknown>) =>
+            (s.semester === 'Ganjil' || s.semester === 'Genap') &&
+            typeof s.startDate === 'string' &&
+            typeof s.endDate === 'string' &&
+            s.startDate &&
+            s.endDate,
+        )
+        .map((s: Record<string, unknown>) => ({
+          semester: s.semester as Semester,
+          startDate: s.startDate as string,
+          endDate: s.endDate as string,
+        }));
 
       const hasVerificationFlag =
         conflicts.length > 0 ||
@@ -896,6 +943,11 @@ export function CalendarAnalyzerModal({
                   Ganti File
                 </button>
               </div>
+              {isProcessing && (
+                <p className="text-center text-[11px] text-slate-500 tabular-nums">
+                  Mohon tunggu ({elapsedSeconds} dtk) — analisis berjalan di latar belakang server sehingga tidak terkena batas timeout HTTP 504.
+                </p>
+              )}
             </div>
           )}
 
