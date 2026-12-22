@@ -511,6 +511,30 @@ async function startServer() {
   const app = express();
   const port = Number(process.env.PORT) || 3000;
 
+  // Explicit CORS allowlist for cross-origin static frontend (e.g. GitHub Pages)
+  const extraOrigins = String(process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  const allowedOrigins = new Set<string>([
+    'https://smpntigagangga-hub.github.io',
+    ...extraOrigins,
+  ]);
+  app.use('/api', (req, res, next) => {
+    const origin = String(req.headers.origin || '').replace(/\/+$/, '');
+    if (origin && allowedOrigins.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   // Async background job start (prevents HTTP 504 on large/scanned PDFs behind reverse proxies)
   app.post(
     '/api/calendar/analyze/start',

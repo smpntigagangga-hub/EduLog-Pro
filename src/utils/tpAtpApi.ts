@@ -29,11 +29,18 @@ function getCurrentHost(): string {
 }
 
 function friendlyHttpError(status: number, fallback: string): string {
+  const configuredBase =
+    typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL
+      ? String(import.meta.env.VITE_API_BASE_URL).trim()
+      : '';
   if (status === 405) {
     const host = getCurrentHost();
     const hostLabel = host ? ` (${host})` : '';
+    if (configuredBase) {
+      return `Alamat backend AI (${configuredBase}) menolak permintaan POST (HTTP 405). Pastikan VITE_API_BASE_URL mengarah ke URL server Node.js EduLog Pro (server.ts) yang aktif, bukan ke hosting statis.`;
+    }
     if (host.endsWith('.github.io')) {
-      return `Hosting statis GitHub Pages${hostLabel} tidak menjalankan server backend Node.js untuk permintaan POST AI (HTTP 405). Buka EduLog Pro melalui URL server AI Studio/Node.js yang aktif untuk memakai fitur AI, atau lanjutkan pemetaan TP dan penyusunan ATP secara manual.`;
+      return `Hosting statis GitHub Pages${hostLabel} tidak menjalankan server backend Node.js untuk permintaan POST AI (HTTP 405). Buka EduLog Pro melalui URL server AI Studio/Node.js yang aktif, atau atur variabel VITE_API_BASE_URL di GitHub Actions agar mengarah ke server backend EduLog Pro yang aktif.`;
     }
     if (host.includes('ais-pre-')) {
       return `Endpoint AI belum aktif pada tautan Shared App ini${hostLabel} (HTTP 405). Klik tombol Publish ulang di AI Studio agar server backend terbaru berjalan, atau buka melalui pratinjau editor AI Studio. Seluruh fitur manual tetap berfungsi penuh.`;
