@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calculator,
   Save,
@@ -34,12 +34,18 @@ import {
   runDeterministicCalendarCalculation,
 } from '../../utils/calendarAnalyzerEngine';
 
+import { AutoSaveIndicator, type AutoSaveStatus } from '../AutoSaveIndicator';
+
 interface MingguEfektifViewProps {
   user: UserProfile;
   calendars: SchoolCalendar[];
   plans: EffectiveWeekPlan[];
   defaultSubject: string;
-  onSavePlan: (plan: EffectiveWeekPlan, summary: string) => Promise<void>;
+  onSavePlan: (
+    plan: EffectiveWeekPlan,
+    summary: string,
+    options?: { silent?: boolean; skipRevision?: boolean },
+  ) => Promise<boolean | void>;
   notify: (type: 'success' | 'error' | 'info' | 'warning', msg: string) => void;
 }
 
@@ -117,6 +123,26 @@ export function MingguEfektifView({
   const [status, setStatus] = useState<AdminDocStatus>(existingPlan?.status || 'draft');
   const [notes, setNotes] = useState(existingPlan?.notes || '');
   const [showExplain, setShowExplain] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<AutoSaveStatus>('idle');
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(existingPlan?.updatedAt || null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastSavedSigRef = useRef<string>('');
+  const readyRef = useRef(false);
+
+  const formSignature = useMemo(
+    () =>
+      JSON.stringify({
+        subject: subject.trim(),
+        gradeLevel: gradeLevel.trim(),
+        jpPerWeek,
+        meetingsPerWeek,
+        schoolDays: [...schoolDays].sort((a, b) => a - b),
+        overrides,
+        status,
+        notes: notes.trim(),
+      }),
+    [subject, gradeLevel, jpPerWeek, meetingsPerWeek, schoolDays, overrides, status, notes],
+  );
 
   const handleSelectSemester = (sem: Semester) => {
     setSelectedSemester(sem);
@@ -125,7 +151,12 @@ export function MingguEfektifView({
   };
 
   useEffect(() => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
     if (existingPlan) {
+      const nextDays = [...existingPlan.schoolDays].sort((a, b) => a - b);
       setSubject(existingPlan.subject);
       setGradeLevel(existingPlan.gradeLevel || 'VIII');
       setJpPerWeek(existingPlan.jpPerWeek);
@@ -134,12 +165,37 @@ export function MingguEfektifView({
       setOverrides(existingPlan.monthOverrides);
       setStatus(existingPlan.status);
       setNotes(existingPlan.notes || '');
+      setLastSavedAt(existingPlan.updatedAt || null);
+      lastSavedSigRef.current = JSON.stringify({
+        subject: existingPlan.subject.trim(),
+        gradeLevel: (existingPlan.gradeLevel || 'VIII').trim(),
+        jpPerWeek: existingPlan.jpPerWeek,
+        meetingsPerWeek: existingPlan.meetingsPerWeek,
+        schoolDays: nextDays,
+        overrides: existingPlan.monthOverrides,
+        status: existingPlan.status,
+        notes: (existingPlan.notes || '').trim(),
+      });
     } else {
-      setSchoolDays(activeCalendar?.schoolDays || [1, 2, 3, 4, 5]);
+      const nextDays = [...(activeCalendar?.schoolDays || [1, 2, 3, 4, 5])].sort((a, b) => a - b);
+      setSchoolDays(nextDays);
       setOverrides([]);
       setStatus('draft');
       setNotes('');
+      setLastSavedAt(null);
+      lastSavedSigRef.current = JSON.stringify({
+        subject: subject.trim(),
+        gradeLevel: gradeLevel.trim(),
+        jpPerWeek,
+        meetingsPerWeek,
+        schoolDays: nextDays,
+        overrides: [],
+        status: 'draft',
+        notes: '',
+      });
     }
+    setSaveStatus('idle');
+    readyRef.current = true;
   }, [selectedSemester, existingPlan?.id, activeCalendar?.id]);
 
   const calc = useMemo(
@@ -198,13 +254,9 @@ export function MingguEfektifView({
     setOverrides((prev) => prev.filter((o) => o.monthKey !== monthKey));
   };
 
-  const handleSave = async () => {
-    if (!subject.trim()) {
-      notify('warning', 'Mata pelajaran wajib diisi.');
-      return;
-    }
+  const buildPlanPayload = useCallback((): EffectiveWeekPlan => {
     const now = new Date().toISOString();
-    const payload: EffectiveWeekPlan = existingPlan
+    return existingPlan
       ? {
           ...existingPlan,
           calendarId: activeCalendar?.id,
@@ -240,11 +292,74 @@ export function MingguEfektifView({
           createdAt: now,
           updatedAt: now,
         };
-    await onSavePlan(
+  }, [
+    activeAcademicYear,
+    activeCalendar,
+    activeSemesterLabel,
+    existingPlan,
+    gradeLevel,
+    jpPerWeek,
+    meetingsPerWeek,
+    notes,
+    overrides,
+    schoolDays,
+    schoolId,
+    status,
+    subject,
+    user.uid,
+  ]);
+
+  const handleSave = async () => {
+    if (!subject.trim()) {
+      notify('warning', 'Mata pelajaran wajib diisi.');
+      return;
+    }
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setSaveStatus('saving');
+    const payload = buildPlanPayload();
+    const res = await onSavePlan(
       payload,
       `Menyimpan Rincian Minggu Efektif ${payload.subject} Semester ${payload.semester} (kalender v${payload.calendarVersion})`,
     );
+    if (res !== false) {
+      lastSavedSigRef.current = formSignature;
+      setLastSavedAt(payload.updatedAt);
+      setSaveStatus('saved');
+    } else {
+      setSaveStatus('error');
+    }
   };
+
+  useEffect(() => {
+    if (!readyRef.current || !subject.trim()) return;
+    if (formSignature === lastSavedSigRef.current) return;
+    setSaveStatus('pending');
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      void (async () => {
+        setSaveStatus('saving');
+        const payload = buildPlanPayload();
+        const res = await onSavePlan(
+          payload,
+          `Simpan otomatis Rincian Minggu Efektif ${payload.subject}`,
+          { silent: true, skipRevision: true },
+        );
+        if (res !== false) {
+          lastSavedSigRef.current = formSignature;
+          setLastSavedAt(payload.updatedAt);
+          setSaveStatus('saved');
+        } else {
+          setSaveStatus('error');
+        }
+      })();
+    }, 1200);
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, [formSignature, buildPlanPayload, onSavePlan, subject]);
 
   const handlePrint = () => {
     const bodyRows = calc.rows
@@ -343,9 +458,10 @@ export function MingguEfektifView({
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
-            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white flex flex-wrap items-center gap-2">
               <Calculator className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
               Rincian Minggu Efektif
+              <AutoSaveIndicator status={saveStatus} lastSavedAt={lastSavedAt} />
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Dihitung otomatis dari Kalender Pendidikan{' '}

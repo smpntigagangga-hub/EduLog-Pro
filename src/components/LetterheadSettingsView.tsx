@@ -1,4 +1,4 @@
-import { useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Save, Upload, Download, RotateCcw, Trash2 } from 'lucide-react';
 import { downloadJsonFile } from '../utils/calculations';
 import {
@@ -8,11 +8,16 @@ import {
   type UserProfile,
 } from '../types/edulog';
 
+import { AutoSaveIndicator, type AutoSaveStatus } from './AutoSaveIndicator';
+
 interface LetterheadSettingsViewProps {
   user: UserProfile;
   mode: 'cloud' | 'demo';
   snapshot: AppDataSnapshot;
-  onSaveProfile: (patch: Partial<UserProfile>) => Promise<void>;
+  onSaveProfile: (
+    patch: Partial<UserProfile>,
+    options?: { silent?: boolean; skipRevision?: boolean },
+  ) => Promise<boolean | void>;
   onResetDemo?: () => void;
   notify: (type: 'success' | 'error' | 'info' | 'warning', msg: string) => void;
 }
@@ -34,6 +39,12 @@ export function LetterheadSettingsView({
   };
   const [form, setForm] = useState<LetterheadConfig>(initial);
   const [saving, setSaving] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<AutoSaveStatus>('idle');
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
+  const lastSavedJsonRef = useRef<string>(JSON.stringify(initial));
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onSaveRef = useRef(onSaveProfile);
+  onSaveRef.current = onSaveProfile;
 
   const handleLogoUpload = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -56,7 +67,7 @@ export function LetterheadSettingsView({
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
           const dataUrl = canvas.toDataURL('image/png');
           setForm((prev) => ({ ...prev, logoDataUrl: dataUrl }));
-          notify('success', 'Logo sekolah dimuat. Klik Simpan Kop Surat untuk menerapkan.');
+          notify('success', 'Logo sekolah dimuat dan akan tersimpan otomatis.');
         }
       };
       img.src = String(reader.result);
@@ -65,11 +76,46 @@ export function LetterheadSettingsView({
     e.target.value = '';
   };
 
+  useEffect(() => {
+    const serialized = JSON.stringify(form);
+    if (serialized === lastSavedJsonRef.current) return;
+    setSaveStatus('pending');
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      void (async () => {
+        setSaveStatus('saving');
+        const res = await onSaveRef.current({ letterhead: form }, { silent: true });
+        if (res !== false) {
+          lastSavedJsonRef.current = serialized;
+          setLastSavedAt(new Date().toISOString());
+          setSaveStatus('saved');
+        } else {
+          setSaveStatus('error');
+        }
+      })();
+    }, 1500);
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, [form]);
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
     setSaving(true);
+    setSaveStatus('saving');
     try {
-      await onSaveProfile({ letterhead: form });
+      const res = await onSaveProfile({ letterhead: form });
+      if (res !== false) {
+        lastSavedJsonRef.current = JSON.stringify(form);
+        setLastSavedAt(new Date().toISOString());
+        setSaveStatus('saved');
+      } else {
+        setSaveStatus('error');
+      }
     } finally {
       setSaving(false);
     }
@@ -226,14 +272,17 @@ export function LetterheadSettingsView({
           </div>
         </div>
 
-        <button
-          type="submit"
-          disabled={saving}
-          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
-        >
-          <Save className="w-4 h-4" />
-          {saving ? 'Menyimpan...' : 'Simpan Kop Surat'}
-        </button>
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="submit"
+            disabled={saving}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
+          >
+            <Save className="w-4 h-4" />
+            {saving ? 'Menyimpan...' : 'Simpan Kop Surat'}
+          </button>
+          <AutoSaveIndicator status={saveStatus} lastSavedAt={lastSavedAt} />
+        </div>
       </form>
 
       {/* Live Mini Preview + Backup */}

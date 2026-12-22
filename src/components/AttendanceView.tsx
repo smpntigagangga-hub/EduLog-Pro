@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCheck,
   Save,
@@ -22,12 +22,17 @@ import {
   type UserProfile,
 } from '../types/edulog';
 
+import { AutoSaveIndicator, type AutoSaveStatus } from './AutoSaveIndicator';
+
 interface AttendanceViewProps {
   user: UserProfile;
   activeClass: SchoolClass | null;
   students: Student[];
   attendanceSheets: AttendanceSheet[];
-  onSaveAttendance: (sheet: AttendanceSheet) => Promise<void>;
+  onSaveAttendance: (
+    sheet: AttendanceSheet,
+    options?: { silent?: boolean; skipRevision?: boolean },
+  ) => Promise<boolean | void>;
   onOpenPrint: () => void;
   notify: (type: 'success' | 'error' | 'info' | 'warning', msg: string) => void;
 }
@@ -55,7 +60,11 @@ export function AttendanceView({
   const [rangeStart, setRangeStart] = useState('2026-12-01');
   const [rangeEnd, setRangeEnd] = useState('2026-12-31');
   const [saving, setSaving] = useState(false);
-
+  const [saveStatus, setSaveStatus] = useState<AutoSaveStatus>('idle');
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
+  const [editTick, setEditTick] = useState(0);
+  const userTouchedRef = useRef(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const classSheets = useMemo(
     () =>
       attendanceSheets
@@ -64,13 +73,25 @@ export function AttendanceView({
     [attendanceSheets, activeClass?.id],
   );
 
+  const latestRef = useRef({ activeClass, date, records, notes, classSheets, user });
+  latestRef.current = { activeClass, date, records, notes, classSheets, user };
+  const onSaveRef = useRef(onSaveAttendance);
+  onSaveRef.current = onSaveAttendance;
+
   // Sync draft state when class or date changes
   useEffect(() => {
     if (!activeClass) return;
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    userTouchedRef.current = false;
+    setSaveStatus('idle');
     const existing = classSheets.find((a) => a.date === date);
     if (existing) {
       setRecords({ ...existing.records });
       setNotes({ ...existing.notes });
+      setLastSavedAt(existing.updatedAt || null);
     } else {
       const initial: Record<string, AttendanceCode> = {};
       students.forEach((s) => {
@@ -78,8 +99,58 @@ export function AttendanceView({
       });
       setRecords(initial);
       setNotes({});
+      setLastSavedAt(null);
     }
-  }, [activeClass?.id, date, classSheets, students]);
+  }, [activeClass?.id, date]);
+
+  const markAttendanceEdited = () => {
+    userTouchedRef.current = true;
+    setSaveStatus('pending');
+    setEditTick((t) => t + 1);
+  };
+
+  const commitSheet = useCallback(async (silent: boolean) => {
+    const { activeClass: cls, date: d, records: recs, notes: nts, classSheets: sheets, user: u } =
+      latestRef.current;
+    if (!cls) return false;
+    const id = `${cls.id}_${d}`;
+    const existing = sheets.find((a) => a.id === id);
+    const now = new Date().toISOString();
+    const res = await onSaveRef.current(
+      {
+        id,
+        ownerId: u.uid,
+        classId: cls.id,
+        date: d,
+        records: recs,
+        notes: nts,
+        createdAt: existing?.createdAt || now,
+        updatedAt: now,
+      },
+      silent ? { silent: true } : undefined,
+    );
+    const ok = res !== false;
+    if (ok) {
+      setLastSavedAt(now);
+      setSaveStatus('saved');
+      userTouchedRef.current = false;
+    } else {
+      setSaveStatus('error');
+    }
+    return ok;
+  }, []);
+
+  useEffect(() => {
+    if (!userTouchedRef.current || editTick === 0 || !activeClass) return;
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      setSaveStatus('saving');
+      void commitSheet(true);
+    }, 1000);
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, [editTick, activeClass?.id, commitSheet]);
 
   const filteredSheets = useMemo(
     () => classSheets.filter((a) => a.date >= rangeStart && a.date <= rangeEnd),
@@ -97,26 +168,20 @@ export function AttendanceView({
       next[s.id] = 'H';
     });
     setRecords(next);
-    notify('info', 'Seluruh siswa ditandai Hadir. Silakan sesuaikan yang Sakit/Izin/Alpa.');
+    markAttendanceEdited();
+    notify('info', 'Seluruh siswa ditandai Hadir. Perubahan tersimpan otomatis.');
   };
 
   const handleSave = async () => {
     if (!activeClass) return;
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
     setSaving(true);
+    setSaveStatus('saving');
     try {
-      const id = `${activeClass.id}_${date}`;
-      const existing = classSheets.find((a) => a.id === id);
-      const now = new Date().toISOString();
-      await onSaveAttendance({
-        id,
-        ownerId: user.uid,
-        classId: activeClass.id,
-        date,
-        records,
-        notes,
-        createdAt: existing?.createdAt || now,
-        updatedAt: now,
-      });
+      await commitSheet(false);
     } finally {
       setSaving(false);
     }
@@ -222,6 +287,7 @@ export function AttendanceView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <AutoSaveIndicator status={saveStatus} lastSavedAt={lastSavedAt} />
               <button
                 onClick={handleMarkAllPresent}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-xs font-semibold cursor-pointer"
@@ -295,9 +361,10 @@ export function AttendanceView({
                         {CODE_OPTIONS.map((opt) => (
                           <button
                             key={opt.code}
-                            onClick={() =>
-                              setRecords((prev) => ({ ...prev, [stu.id]: opt.code }))
-                            }
+                            onClick={() => {
+                              setRecords((prev) => ({ ...prev, [stu.id]: opt.code }));
+                              markAttendanceEdited();
+                            }}
                             className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer min-w-[42px] ${
                               current === opt.code
                                 ? opt.activeCls
@@ -311,9 +378,10 @@ export function AttendanceView({
                       </div>
                       <input
                         value={notes[stu.id] || ''}
-                        onChange={(e) =>
-                          setNotes((prev) => ({ ...prev, [stu.id]: e.target.value }))
-                        }
+                        onChange={(e) => {
+                          setNotes((prev) => ({ ...prev, [stu.id]: e.target.value }));
+                          markAttendanceEdited();
+                        }}
                         placeholder="Catatan alasan (opsional)"
                         className="w-full sm:w-56 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
                       />

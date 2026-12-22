@@ -63,6 +63,40 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export interface SaveOptions {
+  silent?: boolean;
+  skipRevision?: boolean;
+}
+
+export function formatSaveErrorMessage(error: unknown, fallback: string): string {
+  let raw = error instanceof Error ? error.message : String(error ?? '');
+  try {
+    const parsed = JSON.parse(raw) as Partial<FirestoreErrorInfo>;
+    if (parsed && typeof parsed.error === 'string') {
+      raw = parsed.error;
+    }
+  } catch {
+    // plain error message
+  }
+
+  if (/permission-denied|Missing or insufficient permissions/i.test(raw)) {
+    return 'Gagal menyimpan karena aturan izin database menolak perubahan ini. Muat ulang halaman atau hubungi Admin.';
+  }
+  if (/resource-exhausted|Quota exceeded/i.test(raw)) {
+    return 'Kuota harian penyimpanan database sudah penuh. Silakan coba kembali besok.';
+  }
+  if (/unauthenticated|requires authentication/i.test(raw)) {
+    return 'Sesi login Anda berakhir. Silakan login kembali lalu simpan ulang.';
+  }
+  if (/invalid-argument|exceeds the maximum|too large/i.test(raw)) {
+    return 'Data terlalu besar atau formatnya melewati batas penyimpanan database.';
+  }
+  if (/offline|unavailable|network|Failed to fetch|ERR_INTERNET/i.test(raw)) {
+    return 'Koneksi internet terputus. Pastikan perangkat terhubung lalu coba simpan ulang.';
+  }
+  return fallback;
+}
+
 export async function testConnection(): Promise<boolean> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));

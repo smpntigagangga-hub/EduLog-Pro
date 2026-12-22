@@ -65,7 +65,11 @@ interface CpTpAtpViewProps {
   tpAtpMappings: TpAtpMappingDoc[];
   onSaveCurriculumPlan: (plan: CurriculumPlan, summary: string) => Promise<void>;
   onDeleteCurriculumPlan: (id: string) => Promise<void>;
-  onSaveTpAtpMapping: (doc: TpAtpMappingDoc, summary: string) => Promise<void>;
+  onSaveTpAtpMapping: (
+    doc: TpAtpMappingDoc,
+    summary: string,
+    options?: { silent?: boolean; skipRevision?: boolean },
+  ) => Promise<boolean | void>;
   onDeleteTpAtpMapping: (id: string) => Promise<void>;
   onSaveTp: (tp: LearningObjective, previousCode?: string) => Promise<void>;
   onDeleteTp: (tpId: string) => void;

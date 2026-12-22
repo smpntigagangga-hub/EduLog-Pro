@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Trash2,
@@ -47,6 +47,8 @@ import {
   stripUndefinedForFirestore,
 } from '../../utils/tpAtpPresets';
 
+import { AutoSaveIndicator, type AutoSaveStatus } from '../AutoSaveIndicator';
+
 interface CpTpAtpMatrixViewProps {
   user: UserProfile;
   activeClass: SchoolClass | null;
@@ -54,7 +56,11 @@ interface CpTpAtpMatrixViewProps {
   materials: LearningMaterial[];
   activeCalendar: SchoolCalendar | null;
   mappings: TpAtpMappingDoc[];
-  onSaveMapping: (doc: TpAtpMappingDoc, summary: string) => Promise<void>;
+  onSaveMapping: (
+    doc: TpAtpMappingDoc,
+    summary: string,
+    options?: { silent?: boolean; skipRevision?: boolean },
+  ) => Promise<boolean | void>;
   onDeleteMapping: (id: string) => Promise<void>;
   onOpenBankTp: () => void;
   notify: (type: 'success' | 'error' | 'info' | 'warning', msg: string) => void;
@@ -121,7 +127,9 @@ export function CpTpAtpMatrixView({
   const [doc, setDoc] = useState<TpAtpMappingDoc>(() =>
     matrixDocs[0] ? normalizeDocForMatrix(matrixDocs[0]) : buildFreshDoc(),
   );
-  const [isDirty, setIsDirty] = useState(false);
+  const [editSeq, setEditSeq] = useState(0);
+  const [saveStatus, setSaveStatus] = useState<AutoSaveStatus>('idle');
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [generatingRowId, setGeneratingRowId] = useState<string | null>(null);
   const [filteringRowId, setFilteringRowId] = useState<string | null>(null);
@@ -136,19 +144,38 @@ export function CpTpAtpMatrixView({
   const abortRef = useRef<AbortController | null>(null);
   const filterAbortRef = useRef<AbortController | null>(null);
 
+  // Refs for race-safe debounced auto-save
+  const docRef = useRef(doc);
+  docRef.current = doc;
+  const tpsRef = useRef(tps);
+  tpsRef.current = tps;
+  const materialMapRef = useRef(materialMap);
+  materialMapRef.current = materialMap;
+  const matrixDocsRef = useRef(matrixDocs);
+  matrixDocsRef.current = matrixDocs;
+  const onSaveMappingRef = useRef(onSaveMapping);
+  onSaveMappingRef.current = onSaveMapping;
+
+  const editSeqRef = useRef(0);
+  const savedSeqRef = useRef(0);
+  const savingInFlightRef = useRef(false);
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const markEdited = useCallback(() => {
+    editSeqRef.current += 1;
+    setEditSeq(editSeqRef.current);
+    setSaveStatus('pending');
+  }, []);
+
   // Sync initial loaded doc from Firestore if we started with an empty unsaved doc
   const hydratedOnceRef = useRef(matrixDocs.length > 0);
   useEffect(() => {
-    if (!hydratedOnceRef.current && !isDirty && matrixDocs.length > 0) {
+    if (!hydratedOnceRef.current && editSeqRef.current === 0 && matrixDocs.length > 0) {
       hydratedOnceRef.current = true;
       setDoc(normalizeDocForMatrix(matrixDocs[0]));
+      setLastSavedAt(matrixDocs[0].updatedAt || null);
     }
-  }, [matrixDocs, isDirty]);
-
-  useEffect(() => () => {
-    abortRef.current?.abort();
-    filterAbortRef.current?.abort();
-  }, []);
+  }, [matrixDocs]);
 
   const rows = doc.matrixRows || [];
   const docExistsSaved = matrixDocs.some((d) => d.id === doc.id);
@@ -170,7 +197,7 @@ export function CpTpAtpMatrixView({
       ...patch,
       updatedAt: new Date().toISOString(),
     }));
-    setIsDirty(true);
+    markEdited();
   };
 
   const updateRow = (rowId: string, updater: (row: CpTpAtpMatrixRow) => CpTpAtpMatrixRow) => {
@@ -181,24 +208,34 @@ export function CpTpAtpMatrixView({
       ),
       updatedAt: new Date().toISOString(),
     }));
-    setIsDirty(true);
+    markEdited();
   };
 
   const handleSelectDocument = (id: string) => {
     const target = matrixDocs.find((d) => d.id === id);
     if (!target) return;
+    if (editSeqRef.current > savedSeqRef.current) {
+      void flushAutoSave();
+    }
     setDoc(normalizeDocForMatrix(target));
-    setIsDirty(false);
+    savedSeqRef.current = editSeqRef.current;
+    setSaveStatus('idle');
+    setLastSavedAt(target.updatedAt || null);
     setOpenTpFilterRowId(null);
     setAiErrorBanner(null);
   };
 
   const handleNewDocument = () => {
+    if (editSeqRef.current > savedSeqRef.current) {
+      void flushAutoSave();
+    }
     setDoc(buildFreshDoc());
-    setIsDirty(true);
+    savedSeqRef.current = editSeqRef.current;
+    setSaveStatus('idle');
+    setLastSavedAt(null);
     setOpenTpFilterRowId(null);
     setAiErrorBanner(null);
-    notify('info', 'Lembar tabel CP–TP–ATP baru siap diisi.');
+    notify('info', 'Lembar tabel CP–TP–ATP baru siap diisi. Setiap perubahan tersimpan otomatis.');
   };
 
   const handleAddRow = () => {
@@ -208,7 +245,7 @@ export function CpTpAtpMatrixView({
       matrixRows: [...(prev.matrixRows || []), newRow],
       updatedAt: new Date().toISOString(),
     }));
-    setIsDirty(true);
+    markEdited();
   };
 
   const handleDuplicateRow = (row: CpTpAtpMatrixRow) => {
@@ -229,7 +266,7 @@ export function CpTpAtpMatrixView({
       next.splice(idx + 1, 0, copy);
       return { ...prev, matrixRows: next, updatedAt: new Date().toISOString() };
     });
-    setIsDirty(true);
+    markEdited();
   };
 
   const handleMoveRow = (rowId: string, dir: -1 | 1) => {
@@ -242,7 +279,7 @@ export function CpTpAtpMatrixView({
       list.splice(target, 0, item);
       return { ...prev, matrixRows: list, updatedAt: new Date().toISOString() };
     });
-    setIsDirty(true);
+    markEdited();
   };
 
   const handleDeleteRow = (rowId: string) => {
@@ -254,7 +291,7 @@ export function CpTpAtpMatrixView({
         updatedAt: new Date().toISOString(),
       };
     });
-    setIsDirty(true);
+    markEdited();
   };
 
   const handleAddMaterialToRow = (rowId: string, materialId: string) => {
@@ -346,69 +383,179 @@ export function CpTpAtpMatrixView({
     });
   };
 
-  const buildPersistableDoc = (sourceDoc: TpAtpMappingDoc): TpAtpMappingDoc => {
-    const now = new Date().toISOString();
-    const cleanedRows: CpTpAtpMatrixRow[] = (sourceDoc.matrixRows || []).slice(0, 40).map((r) => {
-      const activeTps = getActiveTpsForMatrixRow(r, tps);
-      const matNames = r.materialIds
-        .map((id, idx) => materialMap.get(id)?.name || r.materialNames?.[idx] || '')
-        .filter(Boolean);
-      return {
-        id: r.id || createSafeId('mrow'),
-        element: (r.element || '').trim(),
-        cpText: (r.cpText || '').trim(),
-        materialIds: r.materialIds,
-        materialNames: matNames,
-        selectedTpIds: activeTps.map((tp) => tp.id),
-        excludedTpIds: (r.excludedTpIds || []).slice(0, 100),
-        atpSteps: (r.atpSteps || []).map((s) => s.trim()).filter(Boolean).slice(0, 12),
-        ...(r.aiFilteredAt ? { aiFilteredAt: r.aiFilteredAt } : {}),
-        ...(r.aiFilterSummary ? { aiFilterSummary: r.aiFilterSummary } : {}),
-        ...(r.aiTpReasons && Object.keys(r.aiTpReasons).length > 0 ? { aiTpReasons: r.aiTpReasons } : {}),
-        updatedAt: r.updatedAt || now,
-      };
-    });
+  const buildPersistableDoc = useCallback(
+    (sourceDoc: TpAtpMappingDoc, opts?: { bumpVersion?: boolean }): TpAtpMappingDoc => {
+      const now = new Date().toISOString();
+      const bumpVersion = opts?.bumpVersion ?? true;
+      const curTps = tpsRef.current;
+      const curMatMap = materialMapRef.current;
+      const existsAlready = matrixDocsRef.current.some((d) => d.id === sourceDoc.id);
 
-    const nextVersion = docExistsSaved ? sourceDoc.version + 1 : sourceDoc.version || 1;
-    const history = [
-      ...(sourceDoc.history || []).slice(-38),
-      {
+      const cleanedRows: CpTpAtpMatrixRow[] = (sourceDoc.matrixRows || []).slice(0, 40).map((r) => {
+        const activeTps = getActiveTpsForMatrixRow(r, curTps);
+        const matNames = r.materialIds
+          .map((id, idx) => curMatMap.get(id)?.name || r.materialNames?.[idx] || '')
+          .filter(Boolean);
+        return {
+          id: r.id || createSafeId('mrow'),
+          element: (r.element || '').trim(),
+          cpText: (r.cpText || '').trim(),
+          materialIds: r.materialIds,
+          materialNames: matNames,
+          selectedTpIds: activeTps.map((tp) => tp.id),
+          excludedTpIds: (r.excludedTpIds || []).slice(0, 100),
+          atpSteps: (r.atpSteps || []).map((s) => s.trim()).filter(Boolean).slice(0, 12),
+          ...(r.aiFilteredAt ? { aiFilteredAt: r.aiFilteredAt } : {}),
+          ...(r.aiFilterSummary ? { aiFilterSummary: r.aiFilterSummary } : {}),
+          ...(r.aiTpReasons && Object.keys(r.aiTpReasons).length > 0 ? { aiTpReasons: r.aiTpReasons } : {}),
+          updatedAt: r.updatedAt || now,
+        };
+      });
+
+      const nextVersion = bumpVersion
+        ? existsAlready
+          ? (sourceDoc.version || 1) + 1
+          : sourceDoc.version || 1
+        : Math.max(1, sourceDoc.version || 1);
+
+      const history = bumpVersion
+        ? [
+            ...(sourceDoc.history || []).slice(-38),
+            {
+              version: nextVersion,
+              summary: `Menyimpan tabel CP–TP–ATP (${cleanedRows.length} baris)`,
+              at: now,
+              by: user.fullName || 'Guru',
+            },
+          ]
+        : (sourceDoc.history || []).slice(-39);
+
+      const merged: TpAtpMappingDoc = {
+        ...sourceDoc,
+        ownerId: sourceDoc.ownerId || user.uid,
+        schoolId: sourceDoc.schoolId || schoolId,
+        subject: sourceDoc.subject.trim() || 'Mata Pelajaran',
+        phase: sourceDoc.phase.trim() || 'D',
+        academicYear: sourceDoc.academicYear.trim() || '2026/2027',
+        curriculumName: 'Kurikulum Merdeka',
+        cpText: cleanedRows
+          .map((r) => (r.element ? `${r.element}: ${r.cpText}` : r.cpText))
+          .filter(Boolean)
+          .join('\n\n')
+          .slice(0, 7800),
+        matrixRows: cleanedRows,
+        status: cleanedRows.some((r) => r.atpSteps.length > 0) ? 'atp_ready' : 'draft',
         version: nextVersion,
-        summary: `Menyimpan tabel CP–TP–ATP (${cleanedRows.length} baris)`,
-        at: now,
-        by: user.fullName || 'Guru',
-      },
-    ];
+        history,
+        updatedAt: now,
+      };
+      return stripUndefinedForFirestore(merged);
+    },
+    [schoolId, user.fullName, user.uid],
+  );
 
-    const merged: TpAtpMappingDoc = {
-      ...sourceDoc,
-      ownerId: sourceDoc.ownerId || user.uid,
-      schoolId: sourceDoc.schoolId || schoolId,
-      subject: sourceDoc.subject.trim() || 'Mata Pelajaran',
-      phase: sourceDoc.phase.trim() || 'D',
-      academicYear: sourceDoc.academicYear.trim() || '2026/2027',
-      curriculumName: 'Kurikulum Merdeka',
-      cpText: cleanedRows
-        .map((r) => (r.element ? `${r.element}: ${r.cpText}` : r.cpText))
-        .filter(Boolean)
-        .join('\n\n')
-        .slice(0, 7800),
-      matrixRows: cleanedRows,
-      status: cleanedRows.some((r) => r.atpSteps.length > 0) ? 'atp_ready' : 'draft',
-      version: nextVersion,
-      history,
-      updatedAt: now,
-    };
-    return stripUndefinedForFirestore(merged);
+  const hasMeaningfulContent = (sourceDoc: TpAtpMappingDoc) => {
+    if (matrixDocsRef.current.some((d) => d.id === sourceDoc.id)) return true;
+    return (sourceDoc.matrixRows || []).some(
+      (r) =>
+        r.element.trim().length > 0 ||
+        r.cpText.trim().length > 0 ||
+        r.materialIds.length > 0 ||
+        r.atpSteps.some((s) => s.trim().length > 0),
+    );
   };
 
+  const flushAutoSave = useCallback(async () => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    if (savingInFlightRef.current) return;
+    const seqAtStart = editSeqRef.current;
+    if (seqAtStart <= savedSeqRef.current) return;
+
+    const currentDoc = docRef.current;
+    if (!hasMeaningfulContent(currentDoc)) return;
+
+    savingInFlightRef.current = true;
+    setSaveStatus('saving');
+    const payload = buildPersistableDoc(currentDoc, { bumpVersion: false });
+    const res = await onSaveMappingRef.current(
+      payload,
+      `Simpan otomatis tabel CP–TP–ATP ${payload.subject}`,
+      { silent: true, skipRevision: true },
+    );
+    savingInFlightRef.current = false;
+
+    const ok = res !== false;
+    if (ok) {
+      if (seqAtStart > savedSeqRef.current) {
+        savedSeqRef.current = seqAtStart;
+      }
+      setLastSavedAt(payload.updatedAt);
+      if (editSeqRef.current === seqAtStart) {
+        setSaveStatus('saved');
+      } else {
+        setSaveStatus('pending');
+        autoSaveTimerRef.current = setTimeout(() => {
+          void flushAutoSave();
+        }, 800);
+      }
+    } else {
+      setSaveStatus('error');
+    }
+  }, [buildPersistableDoc]);
+
+  // Debounced auto-save 1.2s after any user or AI change
+  useEffect(() => {
+    if (editSeq === 0 || editSeq <= savedSeqRef.current) return;
+    if (!hasMeaningfulContent(docRef.current)) return;
+    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    autoSaveTimerRef.current = setTimeout(() => {
+      void flushAutoSave();
+    }, 1200);
+    return () => {
+      if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    };
+  }, [editSeq, flushAutoSave]);
+
+  // Flush pending auto-save and abort active AI jobs on unmount
+  useEffect(
+    () => () => {
+      abortRef.current?.abort();
+      filterAbortRef.current?.abort();
+      if (editSeqRef.current > savedSeqRef.current) {
+        void flushAutoSave();
+      }
+    },
+    [flushAutoSave],
+  );
+
   const handleSave = async () => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
     setIsSaving(true);
+    setSaveStatus('saving');
+    const seqAtStart = editSeqRef.current;
     try {
-      const payload = buildPersistableDoc(doc);
-      await onSaveMapping(payload, `Menyimpan tabel matriks CP–TP–ATP ${payload.subject}`);
-      setDoc(payload);
-      setIsDirty(false);
+      const payload = buildPersistableDoc(docRef.current, { bumpVersion: true });
+      const res = await onSaveMapping(
+        payload,
+        `Menyimpan tabel matriks CP–TP–ATP ${payload.subject}`,
+      );
+      if (res !== false) {
+        savedSeqRef.current = Math.max(savedSeqRef.current, seqAtStart);
+        setLastSavedAt(payload.updatedAt);
+        setSaveStatus('saved');
+        // Only sync doc version/history when no newer keystrokes happened during save
+        if (editSeqRef.current === seqAtStart) {
+          setDoc((prev) => ({ ...prev, version: payload.version, history: payload.history }));
+        }
+      } else {
+        setSaveStatus('error');
+      }
     } finally {
       setIsSaving(false);
     }
@@ -416,12 +563,18 @@ export function CpTpAtpMatrixView({
 
   const handleDeleteDoc = async () => {
     setConfirmDeleteDoc(false);
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
     if (docExistsSaved) {
       await onDeleteMapping(doc.id);
     }
     const remaining = matrixDocs.filter((d) => d.id !== doc.id);
     setDoc(remaining[0] ? normalizeDocForMatrix(remaining[0]) : buildFreshDoc());
-    setIsDirty(false);
+    savedSeqRef.current = editSeqRef.current;
+    setSaveStatus('idle');
+    setLastSavedAt(remaining[0]?.updatedAt || null);
   };
 
   const requestGenerateRowAtp = (row: CpTpAtpMatrixRow) => {
@@ -709,14 +862,10 @@ export function CpTpAtpMatrixView({
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-4 shadow-sm">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="space-y-0.5">
-            <h3 className="font-display text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+            <h3 className="font-display text-base font-bold text-slate-900 dark:text-white flex flex-wrap items-center gap-2">
               <BookOpen className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
               Tabel CP–TP–ATP (Per Baris Elemen)
-              {isDirty && (
-                <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-900 px-2 py-0.5 rounded-full">
-                  Belum disimpan
-                </span>
-              )}
+              <AutoSaveIndicator status={saveStatus} lastSavedAt={lastSavedAt} />
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Elemen & CP diisi manual → Materi Esensial dipilih dari Kelola Materi Pembelajaran → TP otomatis disaring AI sesuai elemen → ATP dihasilkan AI yang alami & berorientasi proses.

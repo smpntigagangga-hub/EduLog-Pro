@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
-import { auth, logOutFirebase, signInWithGoogle, testConnection } from './lib/firebase';
+import {
+  auth,
+  formatSaveErrorMessage,
+  logOutFirebase,
+  signInWithGoogle,
+  testConnection,
+  type SaveOptions,
+} from './lib/firebase';
 import {
   appendCloudAuditLog,
   buildDefaultUserProfile,
@@ -916,24 +923,41 @@ function EduLogApp() {
     });
   };
 
-  const handleSaveAttendance = async (sheet: AttendanceSheet) => {
-    if (mode === 'cloud') {
-      await cloudPutDoc('attendance', sheet);
-      setSnapshot((prev) => ({
-        ...prev,
-        attendance: prev.attendance.some((a) => a.id === sheet.id)
-          ? prev.attendance.map((a) => (a.id === sheet.id ? sheet : a))
-          : [...prev.attendance, sheet],
-      }));
-    } else {
-      updateLocal((prev) => ({
-        ...prev,
-        attendance: prev.attendance.some((a) => a.id === sheet.id)
-          ? prev.attendance.map((a) => (a.id === sheet.id ? sheet : a))
-          : [...prev.attendance, sheet],
-      }));
+  const handleSaveAttendance = async (
+    sheet: AttendanceSheet,
+    options?: SaveOptions,
+  ): Promise<boolean> => {
+    try {
+      if (mode === 'cloud') {
+        await cloudPutDoc('attendance', sheet);
+        setSnapshot((prev) => ({
+          ...prev,
+          attendance: prev.attendance.some((a) => a.id === sheet.id)
+            ? prev.attendance.map((a) => (a.id === sheet.id ? sheet : a))
+            : [...prev.attendance, sheet],
+        }));
+      } else {
+        updateLocal((prev) => ({
+          ...prev,
+          attendance: prev.attendance.some((a) => a.id === sheet.id)
+            ? prev.attendance.map((a) => (a.id === sheet.id ? sheet : a))
+            : [...prev.attendance, sheet],
+        }));
+      }
+      if (!options?.silent) {
+        notify('success', `Kehadiran tanggal ${sheet.date} berhasil disimpan.`);
+      }
+      return true;
+    } catch (err) {
+      console.error('Gagal menyimpan kehadiran:', err);
+      if (!options?.silent) {
+        notify(
+          'error',
+          formatSaveErrorMessage(err, 'Gagal menyimpan kehadiran. Silakan coba lagi.'),
+        );
+      }
+      return false;
     }
-    notify('success', `Kehadiran tanggal ${sheet.date} berhasil disimpan.`);
   };
 
   const handleSaveTp = async (tp: LearningObjective, previousCode?: string) => {
@@ -1144,23 +1168,40 @@ function EduLogApp() {
     });
   };
 
-  const handleSaveProfile = async (patch: Partial<UserProfile>) => {
-    if (!currentUser) return;
-    const updated: UserProfile = { ...currentUser, ...patch, updatedAt: new Date().toISOString() };
-    if (mode === 'cloud') {
-      await updateCloudUserProfile(currentUser.uid, patch);
-      setSnapshot((prev) => ({
-        ...prev,
-        users: prev.users.map((u) => (u.uid === updated.uid ? updated : u)),
-      }));
-    } else {
-      updateLocal((prev) => ({
-        ...prev,
-        users: prev.users.map((u) => (u.uid === updated.uid ? updated : u)),
-      }));
+  const handleSaveProfile = async (
+    patch: Partial<UserProfile>,
+    options?: SaveOptions,
+  ): Promise<boolean> => {
+    if (!currentUser) return false;
+    try {
+      const updated: UserProfile = { ...currentUser, ...patch, updatedAt: new Date().toISOString() };
+      if (mode === 'cloud') {
+        await updateCloudUserProfile(currentUser.uid, patch);
+        setSnapshot((prev) => ({
+          ...prev,
+          users: prev.users.map((u) => (u.uid === updated.uid ? updated : u)),
+        }));
+      } else {
+        updateLocal((prev) => ({
+          ...prev,
+          users: prev.users.map((u) => (u.uid === updated.uid ? updated : u)),
+        }));
+      }
+      setCurrentUser(updated);
+      if (!options?.silent) {
+        notify('success', 'Pengaturan kop surat & profil berhasil disimpan.');
+      }
+      return true;
+    } catch (err) {
+      console.error('Gagal menyimpan profil:', err);
+      if (!options?.silent) {
+        notify(
+          'error',
+          formatSaveErrorMessage(err, 'Gagal menyimpan pengaturan kop surat & profil.'),
+        );
+      }
+      return false;
     }
-    setCurrentUser(updated);
-    notify('success', 'Pengaturan kop surat & profil berhasil disimpan.');
   };
 
   // Admin actions
@@ -1837,19 +1878,39 @@ function EduLogApp() {
     notify('info', 'Agenda pribadi dihapus.');
   };
 
-  const handleSaveEffectiveWeekPlan = async (plan: EffectiveWeekPlan, summary: string) => {
-    const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
-      ...prev,
-      effectiveWeeks: upsertArrayItem(prev.effectiveWeeks, plan),
-    });
-    if (mode === 'cloud') {
-      await cloudPutDoc('effectiveWeeks', plan);
-      setSnapshot(apply);
-    } else {
-      updateLocal(apply);
+  const handleSaveEffectiveWeekPlan = async (
+    plan: EffectiveWeekPlan,
+    summary: string,
+    options?: SaveOptions,
+  ): Promise<boolean> => {
+    try {
+      const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+        ...prev,
+        effectiveWeeks: upsertArrayItem(prev.effectiveWeeks, plan),
+      });
+      if (mode === 'cloud') {
+        await cloudPutDoc('effectiveWeeks', plan);
+        setSnapshot(apply);
+      } else {
+        updateLocal(apply);
+      }
+      if (!options?.skipRevision) {
+        await appendRevision('minggu_efektif', plan.id, plan.calendarVersion || 1, summary);
+      }
+      if (!options?.silent) {
+        notify('success', 'Rincian Minggu Efektif berhasil disimpan.');
+      }
+      return true;
+    } catch (err) {
+      console.error('Gagal menyimpan rincian minggu efektif:', err);
+      if (!options?.silent) {
+        notify(
+          'error',
+          formatSaveErrorMessage(err, 'Gagal menyimpan Rincian Minggu Efektif.'),
+        );
+      }
+      return false;
     }
-    await appendRevision('minggu_efektif', plan.id, plan.calendarVersion || 1, summary);
-    notify('success', 'Rincian Minggu Efektif berhasil disimpan.');
   };
 
   const handleSaveCurriculumPlan = async (plan: CurriculumPlan, summary: string) => {
@@ -1904,7 +1965,11 @@ function EduLogApp() {
     });
   };
 
-  const handleSaveTpAtpMapping = async (doc: TpAtpMappingDoc, summary: string) => {
+  const handleSaveTpAtpMapping = async (
+    doc: TpAtpMappingDoc,
+    summary: string,
+    options?: SaveOptions,
+  ): Promise<boolean> => {
     const label = `${doc.subject} (Fase ${doc.phase} · ${doc.semester})`;
     try {
       const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
@@ -1917,11 +1982,22 @@ function EduLogApp() {
       } else {
         updateLocal(apply);
       }
-      await appendRevision('atp', doc.id, doc.version, summary);
-      notify('success', `Pemetaan TP–ATP "${label}" berhasil disimpan.`);
+      if (!options?.skipRevision) {
+        await appendRevision('atp', doc.id, doc.version, summary);
+      }
+      if (!options?.silent) {
+        notify('success', `Pemetaan TP–ATP "${label}" berhasil disimpan.`);
+      }
+      return true;
     } catch (err) {
       console.error('Gagal menyimpan pemetaan TP–ATP:', err);
-      notify('error', 'Gagal menyimpan pemetaan TP–ATP. Periksa koneksi internet dan coba lagi.');
+      if (!options?.silent) {
+        notify(
+          'error',
+          formatSaveErrorMessage(err, 'Gagal menyimpan pemetaan TP–ATP. Silakan coba lagi.'),
+        );
+      }
+      return false;
     }
   };
 

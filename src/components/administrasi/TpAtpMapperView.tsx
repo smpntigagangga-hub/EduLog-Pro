@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Sparkles,
   Plus,
@@ -70,6 +70,8 @@ import {
   printTpMappingWithLetterhead,
 } from '../../utils/tpAtpExport';
 
+import { AutoSaveIndicator, type AutoSaveStatus } from '../AutoSaveIndicator';
+
 interface TpAtpMapperViewProps {
   user: UserProfile;
   activeClass: SchoolClass | null;
@@ -78,7 +80,11 @@ interface TpAtpMapperViewProps {
   cps: CurriculumPlan[];
   activeCalendar: SchoolCalendar | null;
   mappings: TpAtpMappingDoc[];
-  onSaveMapping: (doc: TpAtpMappingDoc, summary: string) => Promise<void>;
+  onSaveMapping: (
+    doc: TpAtpMappingDoc,
+    summary: string,
+    options?: { silent?: boolean; skipRevision?: boolean },
+  ) => Promise<boolean | void>;
   onDeleteMapping: (id: string) => Promise<void>;
   onSyncAtpToCurriculum: (plan: CurriculumPlan, summary: string) => Promise<void>;
   onSaveMaterial?: (material: LearningMaterial) => Promise<void>;
@@ -185,6 +191,40 @@ export function TpAtpMapperView({
   const [regenConfirmOpen, setRegenConfirmOpen] = useState(false);
   const [editingAtpId, setEditingAtpId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<AutoSaveStatus>('idle');
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastSavedSigRef = useRef<string>('');
+  const savingInFlightRef = useRef(false);
+  const onSaveMappingRef = useRef(onSaveMapping);
+  onSaveMappingRef.current = onSaveMapping;
+
+  const getDraftSignature = useCallback((d: TpAtpMappingDoc) => {
+    return JSON.stringify({
+      id: d.id,
+      subject: d.subject,
+      phase: d.phase,
+      classId: d.classId || '',
+      className: d.className || '',
+      academicYear: d.academicYear,
+      semester: d.semester,
+      materialId: d.materialId || '',
+      materialName: d.materialName || '',
+      cpText: d.cpText,
+      cpSourceReference: d.cpSourceReference || '',
+      elements: d.elements,
+      tpMappings: d.tpMappings,
+      atpItems: d.atpItems,
+      atpSettings: d.atpSettings,
+      status: d.status,
+    });
+  }, []);
+
+  // Initialize saved signature on first render so initial mount does not auto-write
+  useEffect(() => {
+    lastSavedSigRef.current = getDraftSignature(draft);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Element editor inline state
   const [newElName, setNewElName] = useState('');
@@ -244,14 +284,18 @@ export function TpAtpMapperView({
 
     const existing = sortedMappings.find((m) => m.materialId === mat.id);
     if (existing) {
-      setActiveDocId(existing.id);
-      setDraft({
+      const nextDraft = {
         ...existing,
         materialId: mat.id,
         materialName: mat.name,
         materialDescription: mat.description || '',
         tpMappings: syncTpListIntoMappings(existing.tpMappings, linkedTps),
-      });
+      };
+      setActiveDocId(existing.id);
+      setDraft(nextDraft);
+      lastSavedSigRef.current = getDraftSignature(nextDraft);
+      setLastSavedAt(existing.updatedAt || null);
+      setSaveStatus('idle');
     } else {
       const fresh = createEmptyTpAtpMapping({
         ownerId: user.uid,
@@ -270,6 +314,9 @@ export function TpAtpMapperView({
       });
       setActiveDocId(fresh.id);
       setDraft(fresh);
+      lastSavedSigRef.current = getDraftSignature(fresh);
+      setLastSavedAt(null);
+      setSaveStatus('idle');
     }
     if (jumpStage) setStage(jumpStage);
     else if (linkedTps.length > 0) setStage(2);
@@ -282,10 +329,14 @@ export function TpAtpMapperView({
     setActiveDocId(found.id);
     if (found.materialId) setSelectedMaterialId(found.materialId);
     const scopedTps = found.materialId ? getTpsForMaterial(found.materialId, tps) : tps;
-    setDraft({
+    const nextDraft = {
       ...found,
       tpMappings: syncTpListIntoMappings(found.tpMappings, scopedTps),
-    });
+    };
+    setDraft(nextDraft);
+    lastSavedSigRef.current = getDraftSignature(nextDraft);
+    setLastSavedAt(found.updatedAt || null);
+    setSaveStatus('idle');
     setSelectedTpIds(scopedTps.map((t) => t.id));
     setAiError(null);
   };
@@ -309,6 +360,9 @@ export function TpAtpMapperView({
     });
     setActiveDocId(fresh.id);
     setDraft(fresh);
+    lastSavedSigRef.current = getDraftSignature(fresh);
+    setLastSavedAt(null);
+    setSaveStatus('idle');
     setStage(activeMaterial ? 2 : 1);
     setAiError(null);
     notify('info', 'Lembar kerja penyusunan CP–TP–ATP baru siap digunakan.');
@@ -373,11 +427,20 @@ export function TpAtpMapperView({
         m.verificationStatus === 'ignored',
     );
 
-  const persistDoc = async (next: TpAtpMappingDoc, summary: string) => {
-    setSaving(true);
+  const persistDoc = async (
+    next: TpAtpMappingDoc,
+    summary: string,
+    opts?: { silent?: boolean },
+  ) => {
+    const isSilent = Boolean(opts?.silent);
+    if (!isSilent) setSaving(true);
+    setSaveStatus('saving');
     try {
       const now = new Date().toISOString();
-      const nextVersion = next.version + (activeDocId === next.id && sortedMappings.some((x) => x.id === next.id) ? 1 : 0);
+      const alreadySaved = sortedMappings.some((x) => x.id === next.id);
+      const nextVersion = isSilent
+        ? Math.max(1, next.version || 1)
+        : next.version + (activeDocId === next.id && alreadySaved ? 1 : 0);
       const record: TpAtpMappingDoc = {
         ...next,
         mappingDiagnostics: computeLocalMappingDiagnostics(
@@ -386,24 +449,69 @@ export function TpAtpMapperView({
           next.mappingDiagnostics.filter((d) => d.id.startsWith('diag_ai_')),
         ),
         version: Math.max(1, nextVersion),
-        history: [
-          {
-            version: Math.max(1, nextVersion),
-            summary: summary.slice(0, 200),
-            at: now,
-            by: user.fullName,
-          },
-          ...next.history,
-        ].slice(0, 35),
+        history: isSilent
+          ? next.history.slice(0, 35)
+          : [
+              {
+                version: Math.max(1, nextVersion),
+                summary: summary.slice(0, 200),
+                at: now,
+                by: user.fullName,
+              },
+              ...next.history,
+            ].slice(0, 35),
         updatedAt: now,
       };
-      setDraft(record);
-      setActiveDocId(record.id);
-      await onSaveMapping(record, summary);
+      if (!isSilent) {
+        setDraft(record);
+        setActiveDocId(record.id);
+      }
+      const res = await onSaveMappingRef.current(
+        record,
+        summary,
+        isSilent ? { silent: true, skipRevision: true } : undefined,
+      );
+      if (res !== false) {
+        lastSavedSigRef.current = getDraftSignature(record);
+        setLastSavedAt(now);
+        setSaveStatus('saved');
+      } else {
+        setSaveStatus('error');
+      }
     } finally {
-      setSaving(false);
+      if (!isSilent) setSaving(false);
     }
   };
+
+  // Debounced auto-save 1.5s after any edit to mapper draft
+  useEffect(() => {
+    if (!lastSavedSigRef.current) return;
+    const sig = getDraftSignature(draft);
+    if (sig === lastSavedSigRef.current) return;
+    const alreadySaved = sortedMappings.some((m) => m.id === draft.id);
+    const hasMeaningful =
+      alreadySaved ||
+      draft.elements.length > 0 ||
+      draft.cpText.trim().length > 0 ||
+      draft.atpItems.length > 0;
+    if (!hasMeaningful) return;
+
+    setSaveStatus('pending');
+    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    autoSaveTimerRef.current = setTimeout(() => {
+      if (savingInFlightRef.current) return;
+      savingInFlightRef.current = true;
+      void persistDoc(draft, `Simpan otomatis progres (${STAGES[stage - 1].short})`, {
+        silent: true,
+      }).finally(() => {
+        savingInFlightRef.current = false;
+      });
+    }, 1500);
+    return () => {
+      if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, getDraftSignature]);
 
   // ===== Stage 1: Element CRUD =====
   const handleLoadPreset = (presetKey: string) => {
@@ -1104,6 +1212,7 @@ export function TpAtpMapperView({
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
             )}
+            <AutoSaveIndicator status={saveStatus} lastSavedAt={lastSavedAt} />
             <button
               type="button"
               disabled={saving}
