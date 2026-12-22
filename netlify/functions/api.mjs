@@ -56,6 +56,27 @@ const ELEMENT_TP_GENERATE_SCHEMA = {
   required: ['summary', 'generatedTps'],
 };
 
+const LEFTOVER_TP_ASSIGN_SCHEMA = {
+  type: 'object',
+  properties: {
+    summary: { type: 'string' },
+    assignments: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          tpId: { type: 'string' },
+          targetRowId: { type: 'string' },
+          confidence: { type: 'string', enum: ['tinggi', 'sedang', 'rendah'] },
+          reason: { type: 'string' },
+        },
+        required: ['tpId', 'targetRowId', 'confidence', 'reason'],
+      },
+    },
+  },
+  required: ['summary', 'assignments'],
+};
+
 const TP_ANALYZE_SCHEMA = {
   type: 'object',
   properties: {
@@ -400,6 +421,101 @@ export default async (req) => {
             String(parsed.summary ?? '').trim().slice(0, 300) ||
             `AI merumuskan ${generatedTps.length} TP baru sesuai elemen "${element || 'target'}".`,
           generatedTps,
+        },
+      });
+    }
+
+    // 1c. Analyze leftover TPs and match each to the closest matrix element row
+    if (pathname === '/api/tp-atp/assign-leftover-tps/start') {
+      const subject = String(body.subject ?? 'Umum').trim().slice(0, 120);
+      const phase = String(body.phase ?? '').trim().slice(0, 20);
+      const className = String(body.className ?? '').trim().slice(0, 80);
+      const rows = (Array.isArray(body.rows) ? body.rows : [])
+        .slice(0, 40)
+        .map((r) => ({
+          rowId: String(r?.rowId ?? '').trim().slice(0, 120),
+          element: String(r?.element ?? '').trim().slice(0, 160),
+          cpText: String(r?.cpText ?? '').trim().slice(0, 2000),
+          materialNames: Array.isArray(r?.materialNames)
+            ? r.materialNames.map((m) => String(m ?? '').trim().slice(0, 180)).filter(Boolean).slice(0, 15)
+            : [],
+        }))
+        .filter((r) => r.rowId && (r.element || r.cpText));
+      const leftoverTps = (Array.isArray(body.leftoverTps) ? body.leftoverTps : [])
+        .slice(0, 60)
+        .map((t) => ({
+          id: String(t?.id ?? '').trim().slice(0, 120),
+          code: String(t?.code ?? '').trim().slice(0, 40),
+          description: String(t?.description ?? '').trim().slice(0, 600),
+          indicators: String(t?.indicators ?? '').trim().slice(0, 600),
+          materialNames: Array.isArray(t?.materialNames)
+            ? t.materialNames.map((m) => String(m ?? '').trim().slice(0, 160)).filter(Boolean).slice(0, 10)
+            : [],
+          rejectedReasons: Array.isArray(t?.rejectedReasons)
+            ? t.rejectedReasons.map((x) => String(x ?? '').trim().slice(0, 240)).filter(Boolean).slice(0, 8)
+            : [],
+        }))
+        .filter((t) => t.id && t.description);
+
+      if (rows.length === 0 || leftoverTps.length === 0) {
+        return jsonResponse(req, { error: 'Baris elemen atau Sisa TP tidak boleh kosong.' }, 400);
+      }
+
+      const validRowIds = new Set(rows.map((r) => r.rowId));
+      const validTpIds = new Set(leftoverTps.map((t) => t.id));
+      const systemInstruction = [
+        'Anda adalah pakar kurikulum Kurikulum Merdeka untuk EduLog Pro.',
+        'Analisis secara mendalam setiap TP di `sisaTp` (KKO utama, aktivitas siswa, modalitas/media, materi, indikator) lalu rekomendasikan SATU `targetRowId` dari `daftarBarisElemen` yang paling mendekati.',
+        'Tulis `reason` pedagogis yang spesifik (1–2 kalimat Bahasa Indonesia) serta `confidence` (tinggi|sedang|rendah).',
+      ].join('\n');
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-3.5-flash-lite',
+        system_instruction: systemInstruction,
+        input: `Analisis dan tempatkan setiap Sisa TP ke baris elemen yang paling mendekati:\n${JSON.stringify({
+          mataPelajaran: subject,
+          fase: phase || undefined,
+          kelas: className || undefined,
+          daftarBarisElemen: rows,
+          sisaTp: leftoverTps,
+        })}`,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: LEFTOVER_TP_ASSIGN_SCHEMA,
+        },
+      });
+
+      const parsed = JSON.parse((interaction.output_text || '').trim());
+      const seenTp = new Set();
+      const assignments = (Array.isArray(parsed.assignments) ? parsed.assignments : [])
+        .map((item) => {
+          const tpId = String(item?.tpId ?? '').trim();
+          const targetRowId = String(item?.targetRowId ?? '').trim();
+          if (!validTpIds.has(tpId) || !validRowIds.has(targetRowId) || seenTp.has(tpId)) return null;
+          seenTp.add(tpId);
+          const conf = String(item?.confidence ?? '').toLowerCase();
+          return {
+            tpId,
+            targetRowId,
+            confidence: conf === 'tinggi' ? 'tinggi' : conf === 'rendah' ? 'rendah' : 'sedang',
+            reason: String(item?.reason ?? '').trim().slice(0, 320) || 'Paling mendekati fokus elemen tujuan.',
+          };
+        })
+        .filter(Boolean);
+
+      if (assignments.length === 0) {
+        return jsonResponse(req, { error: 'AI belum berhasil memetakan Sisa TP.' }, 502);
+      }
+
+      return jsonResponse(req, {
+        status: 'done',
+        result: {
+          summary:
+            String(parsed.summary ?? '').trim().slice(0, 320) ||
+            `AI merekomendasikan elemen terdekat untuk ${assignments.length} Sisa TP.`,
+          assignments,
         },
       });
     }

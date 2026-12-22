@@ -858,6 +858,44 @@ async function startServer() {
     required: ['summary', 'generatedTps'],
   };
 
+  const LEFTOVER_TP_ASSIGN_SCHEMA = {
+    type: 'object',
+    properties: {
+      summary: {
+        type: 'string',
+        description: 'Ringkasan singkat (1 kalimat) hasil analisis penempatan sisa TP ke elemen yang paling mendekati.',
+      },
+      assignments: {
+        type: 'array',
+        description: 'Rekomendasi elemen paling mendekati untuk setiap TP sisa yang dianalisis.',
+        items: {
+          type: 'object',
+          properties: {
+            tpId: {
+              type: 'string',
+              description: 'Salin persis `id` TP sisa dari input.',
+            },
+            targetRowId: {
+              type: 'string',
+              description: 'Salin persis `rowId` baris tabel elemen yang paling mendekati kompetensi TP ini.',
+            },
+            confidence: {
+              type: 'string',
+              enum: ['tinggi', 'sedang', 'rendah'],
+              description: 'Tingkat kedekatan kompetensi TP dengan elemen tujuan.',
+            },
+            reason: {
+              type: 'string',
+              description: 'Alasan pedagogis mendalam dan spesifik (1–2 kalimat, Bahasa Indonesia) mengapa TP ini paling mendekati elemen dan CP tersebut.',
+            },
+          },
+          required: ['tpId', 'targetRowId', 'confidence', 'reason'],
+        },
+      },
+    },
+    required: ['summary', 'assignments'],
+  };
+
   const TP_ATP_JOBS = new Map<string, CalendarJobRecord>();
   const pruneTpAtpJobs = () => {
     const now = Date.now();
@@ -1755,6 +1793,144 @@ async function startServer() {
         `AI merumuskan ${generatedTps.length} TP baru yang sesuai elemen "${element || 'target'}".`;
 
       return { ok: true, statusCode: 200, data: { summary, generatedTps } };
+    });
+  });
+
+  app.post('/api/tp-atp/assign-leftover-tps/start', express.json({ limit: '512kb' }), (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const subject = String(body.subject ?? 'Umum').trim().slice(0, 120);
+    const phase = String(body.phase ?? '').trim().slice(0, 20);
+    const className = String(body.className ?? '').trim().slice(0, 80);
+    const rows = (Array.isArray(body.rows) ? body.rows : [])
+      .slice(0, 40)
+      .map((r) => {
+        const obj = (r || {}) as Record<string, unknown>;
+        return {
+          rowId: String(obj.rowId ?? '').trim().slice(0, 120),
+          element: String(obj.element ?? '').trim().slice(0, 160),
+          cpText: String(obj.cpText ?? '').trim().slice(0, 2000),
+          materialNames: Array.isArray(obj.materialNames)
+            ? obj.materialNames.map((m) => String(m ?? '').trim().slice(0, 180)).filter(Boolean).slice(0, 15)
+            : [],
+        };
+      })
+      .filter((r) => r.rowId && (r.element || r.cpText));
+
+    const leftoverTps = (Array.isArray(body.leftoverTps) ? body.leftoverTps : [])
+      .slice(0, 60)
+      .map((t) => {
+        const obj = (t || {}) as Record<string, unknown>;
+        return {
+          id: String(obj.id ?? '').trim().slice(0, 120),
+          code: String(obj.code ?? '').trim().slice(0, 40),
+          description: String(obj.description ?? '').trim().slice(0, 600),
+          indicators: String(obj.indicators ?? '').trim().slice(0, 600),
+          materialNames: Array.isArray(obj.materialNames)
+            ? obj.materialNames.map((m) => String(m ?? '').trim().slice(0, 160)).filter(Boolean).slice(0, 10)
+            : [],
+          rejectedReasons: Array.isArray(obj.rejectedReasons)
+            ? obj.rejectedReasons.map((x) => String(x ?? '').trim().slice(0, 240)).filter(Boolean).slice(0, 8)
+            : [],
+        };
+      })
+      .filter((t) => t.id && t.description);
+
+    if (rows.length === 0) {
+      res.status(400).json({ error: 'Belum ada baris elemen/CP pada Tabel CP–TP–ATP sebagai tujuan penempatan.' });
+      return;
+    }
+    if (leftoverTps.length === 0) {
+      res.status(400).json({ error: 'Tidak ada Sisa TP untuk dianalisis.' });
+      return;
+    }
+
+    startTpAtpJob(res, async (ai) => {
+      const validRowIds = new Set(rows.map((r) => r.rowId));
+      const validTpIds = new Set(leftoverTps.map((t) => t.id));
+      const systemInstruction = [
+        'Anda adalah pakar kurikulum & pedagogi Kurikulum Merdeka untuk aplikasi EduLog Pro.',
+        'KONDISI: Terdapat beberapa Tujuan Pembelajaran (TP) di daftar `sisaTp` yang sebelumnya TIDAK masuk ke dalam baris tabel CP–TP–ATP karena tidak cocok secara ketat atau belum terhubung.',
+        'TUGAS: Analisis secara mendalam setiap TP sisa (kata kerja operasional/KKO, aktivitas utama siswa, modalitas/media belajar, lingkup materi, dan indikator), lalu rekomendasikan SATU `targetRowId` dari `daftarBarisElemen` yang PALING MENDEKATI secara substansi dan pedagogis.',
+        'ATURAN ANALISIS MENDALAM:',
+        '1. Setiap TP sisa di `sisaTp` WAJIB mendapatkan tepat 1 rekomendasi `targetRowId` yang PERSIS sama dengan salah satu `rowId` di `daftarBarisElemen`.',
+        '2. Prioritaskan AKTIVITAS UTAMA/KOMPETENSI INTI siswa (KKO utama), bukan sekadar kesamaan nama materi:',
+        '   - Bahasa Indonesia: teks aural/didengar/dibacakan -> Menyimak; teks tulis/grafis/visual/video/memirsa -> Membaca dan Memirsa; lisan/diskusi/presentasi/berargumentasi -> Berbicara dan Mempresentasikan; merancang/menulis/menyunting/merevisi teks -> Menulis.',
+        '   - Mata pelajaran lain: cocokan dengan fokus konsep/keterampilan pada `element` dan `cpText` masing-masing baris.',
+        '3. Jika sebuah TP bersifat lintas-elemen atau ambigu, pilih elemen dengan dominasi KKO dan tujuan akhir yang paling dekat, lalu beri `confidence`:',
+        '   - "tinggi": KKO & fokus sangat selaras dengan elemen tujuan.',
+        '   - "sedang": ada keterkaitan substansi yang kuat namun bisa berkaitan dengan >1 elemen atau perlu sedikit penyesuaian redaksi.',
+        '   - "rendah": kedekatan paling memungkinkan dari opsi yang ada, namun guru perlu meninjau kembali.',
+        '4. Tulis `reason` secara mendalam, konkret, dan jelas (1–2 kalimat Bahasa Indonesia) yang menyebut KKO/aktivitas inti TP tersebut serta bagaimana ia terhubung ke elemen & CP tujuan.',
+      ].join('\n');
+
+      const prompt = JSON.stringify({
+        mataPelajaran: subject,
+        fase: phase || undefined,
+        kelas: className || undefined,
+        daftarBarisElemen: rows,
+        sisaTp: leftoverTps,
+      });
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-3.5-flash-lite',
+        system_instruction: systemInstruction,
+        input: `Analisis secara mendalam dan tempatkan setiap Sisa TP ke baris elemen yang paling mendekati:\n${prompt}`,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: LEFTOVER_TP_ASSIGN_SCHEMA,
+        },
+      });
+
+      const rawJson = (interaction.output_text || '').trim();
+      if (!rawJson) {
+        return { ok: false, statusCode: 502, error: 'AI tidak mengembalikan hasil analisis Sisa TP.' };
+      }
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(rawJson) as Record<string, unknown>;
+      } catch {
+        return { ok: false, statusCode: 502, error: 'Respons analisis Sisa TP dari AI tidak valid. Silakan coba lagi.' };
+      }
+
+      const rawList = Array.isArray(parsed.assignments) ? parsed.assignments : [];
+      const seenTp = new Set<string>();
+      const assignments: Array<{
+        tpId: string;
+        targetRowId: string;
+        confidence: 'tinggi' | 'sedang' | 'rendah';
+        reason: string;
+      }> = [];
+
+      for (const item of rawList) {
+        const obj = (item || {}) as Record<string, unknown>;
+        const tpId = String(obj.tpId ?? '').trim();
+        const targetRowId = String(obj.targetRowId ?? '').trim();
+        if (!validTpIds.has(tpId) || !validRowIds.has(targetRowId) || seenTp.has(tpId)) continue;
+        seenTp.add(tpId);
+        const confRaw = String(obj.confidence ?? '').toLowerCase();
+        const confidence: 'tinggi' | 'sedang' | 'rendah' =
+          confRaw === 'tinggi' ? 'tinggi' : confRaw === 'rendah' ? 'rendah' : 'sedang';
+        assignments.push({
+          tpId,
+          targetRowId,
+          confidence,
+          reason:
+            String(obj.reason ?? '').trim().slice(0, 320) ||
+            'Paling mendekati fokus kompetensi dan CP pada elemen tujuan.',
+        });
+      }
+
+      if (assignments.length === 0) {
+        return { ok: false, statusCode: 502, error: 'AI belum berhasil memetakan Sisa TP ke baris elemen yang tersedia.' };
+      }
+
+      const summary =
+        String(parsed.summary ?? '').trim().slice(0, 320) ||
+        `AI merekomendasikan elemen terdekat untuk ${assignments.length} dari ${leftoverTps.length} Sisa TP.`;
+
+      return { ok: true, statusCode: 200, data: { summary, assignments } };
     });
   });
 

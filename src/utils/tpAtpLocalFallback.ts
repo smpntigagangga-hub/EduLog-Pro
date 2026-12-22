@@ -612,3 +612,119 @@ export function generateElementTpsLocally(params: {
     generatedTps: [item],
   };
 }
+
+export interface LeftoverTpAssignment {
+  tpId: string;
+  targetRowId: string;
+  confidence: 'tinggi' | 'sedang' | 'rendah';
+  reason: string;
+}
+
+/**
+ * Matches leftover (unplaced/excluded) TPs to the closest matrix element row locally
+ * when backend AI is unreachable (e.g., static GitHub Pages host).
+ */
+export function assignLeftoverTpsLocally(params: {
+  rows: Array<{
+    rowId: string;
+    element: string;
+    cpText: string;
+    materialNames: string[];
+  }>;
+  leftoverTps: Array<{
+    id: string;
+    code: string;
+    description: string;
+    indicators?: string;
+    materialNames?: string[];
+  }>;
+}): { summary: string; assignments: LeftoverTpAssignment[] } {
+  const validRows = params.rows.filter((r) => r.rowId);
+  if (validRows.length === 0 || params.leftoverTps.length === 0) {
+    return {
+      summary: 'Belum ada baris elemen atau Sisa TP untuk dipetakan.',
+      assignments: [],
+    };
+  }
+
+  const rowMeta = validRows.map((row) => ({
+    row,
+    biKey: detectBiElementKey(row.element),
+    tokens: tokenize(`${row.element} ${row.cpText} ${row.materialNames.join(' ')}`),
+    elTokens: tokenize(row.element),
+  }));
+
+  const assignments: LeftoverTpAssignment[] = params.leftoverTps.map((tp) => {
+    const fullText = `${tp.description} ${tp.indicators || ''}`;
+    const leadAction = fullText
+      .toLowerCase()
+      .replace(/^.*?\b(?:mampu|dapat)\s+/, '')
+      .slice(0, 60);
+    const tpTokens = tokenize(
+      `${tp.description} ${tp.indicators || ''} ${(tp.materialNames || []).join(' ')}`,
+    );
+
+    let best = rowMeta[0];
+    let bestScore = -1;
+    let bestModeReason = '';
+
+    for (const candidate of rowMeta) {
+      let score = 0;
+      let biBonus = 0;
+      if (candidate.biKey) {
+        const rule = BI_ELEMENT_RULES[candidate.biKey];
+        rule.strongPatterns.forEach((re) => {
+          if (re.test(leadAction)) {
+            score += 4;
+            biBonus += 4;
+          }
+          if (re.test(fullText)) {
+            score += 3;
+            biBonus += 3;
+          }
+        });
+        rule.mediumPatterns.forEach((re) => {
+          if (re.test(fullText)) {
+            score += 1;
+            biBonus += 1;
+          }
+        });
+      }
+
+      let tokenHits = 0;
+      let elHits = 0;
+      tpTokens.forEach((tok) => {
+        if (candidate.tokens.has(tok)) tokenHits += 1;
+        if (candidate.elTokens.has(tok)) elHits += 1;
+      });
+      score += tokenHits * 1.0 + elHits * 2.5;
+
+      if (score > bestScore) {
+        bestScore = score;
+        best = candidate;
+        if (biBonus >= 3 && candidate.biKey) {
+          bestModeReason = `Mode lokal: kata kerja dan aktivitas inti TP paling dekat dengan elemen ${BI_ELEMENT_RULES[candidate.biKey].label}.`;
+        } else if (tokenHits > 0 || elHits > 0) {
+          bestModeReason = `Mode lokal: memiliki kedekatan kata kunci/konsep tertinggi dengan elemen "${candidate.row.element || 'baris tujuan'}".`;
+        } else {
+          bestModeReason = `Mode lokal: dipilih sebagai opsi elemen terdekat yang tersedia ("${candidate.row.element || 'baris tujuan'}"); disarankan tinjau ulang manual.`;
+        }
+      }
+    }
+
+    const confidence: 'tinggi' | 'sedang' | 'rendah' =
+      bestScore >= 6 ? 'tinggi' : bestScore >= 2.5 ? 'sedang' : 'rendah';
+
+    return {
+      tpId: tp.id,
+      targetRowId: best.row.rowId,
+      confidence,
+      reason: bestModeReason,
+    };
+  });
+
+  return {
+    summary: `Mode lokal merekomendasikan elemen terdekat untuk ${assignments.length} Sisa TP.`,
+    assignments,
+  };
+}
