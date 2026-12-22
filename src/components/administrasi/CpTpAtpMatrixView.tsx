@@ -30,11 +30,15 @@ import {
   type UserProfile,
 } from '../../types/edulog';
 import { resolveSchoolId } from '../../utils/adminCalc';
-import { runTpAtpAsyncJob } from '../../utils/tpAtpApi';
+import { isStaticHostWithoutBackend, runTpAtpAsyncJob } from '../../utils/tpAtpApi';
 import {
   exportCpTpAtpMatrixExcel,
   printCpTpAtpMatrixWithLetterhead,
 } from '../../utils/tpAtpExport';
+import {
+  filterMatrixTpsLocally,
+  generateMatrixAtpLocally,
+} from '../../utils/tpAtpLocalFallback';
 import {
   createEmptyMatrixDoc,
   createEmptyMatrixRow,
@@ -128,6 +132,7 @@ export function CpTpAtpMatrixView({
   const [confirmDeleteDoc, setConfirmDeleteDoc] = useState(false);
   const [confirmRegenRowId, setConfirmRegenRowId] = useState<string | null>(null);
   const [aiErrorBanner, setAiErrorBanner] = useState<string | null>(null);
+  const [usingLocalMode, setUsingLocalMode] = useState<boolean>(() => isStaticHostWithoutBackend());
   const abortRef = useRef<AbortController | null>(null);
   const filterAbortRef = useRef<AbortController | null>(null);
 
@@ -437,20 +442,85 @@ export function CpTpAtpMatrixView({
     void runGenerateRowAtp(row);
   };
 
+  const applyLocalAtpFallback = (row: CpTpAtpMatrixRow, matNames: string[], activeTps: LearningObjective[]) => {
+    const steps = generateMatrixAtpLocally({
+      element: row.element,
+      cpText: row.cpText,
+      materialNames: matNames,
+      tps: activeTps.map((tp) => ({ code: tp.code, description: tp.description })),
+    });
+    updateRow(row.id, (r) => ({ ...r, atpSteps: steps }));
+    setUsingLocalMode(true);
+    setAiErrorBanner(null);
+    notify(
+      'success',
+      `Mode Lokal (Gratis): menyusun ${steps.length} langkah ATP untuk elemen "${row.element || 'baris ini'}". Silakan tinjau atau sesuaikan bila perlu.`,
+    );
+    return true;
+  };
+
+  const applyLocalTpFilterFallback = (row: CpTpAtpMatrixRow, linkedTps: LearningObjective[]) => {
+    const localRes = filterMatrixTpsLocally({
+      element: row.element,
+      cpText: row.cpText,
+      tps: linkedTps.map((tp) => ({
+        id: tp.id,
+        code: tp.code,
+        description: tp.description,
+        indicators: tp.indicators || '',
+      })),
+    });
+    const matchedSet = new Set(localRes.matchedIds);
+    const reasonsMap: Record<string, string> = {};
+    localRes.evaluations.forEach((ev) => {
+      reasonsMap[ev.tpId] = ev.reason;
+    });
+    const nextExcluded = linkedTps.filter((tp) => !matchedSet.has(tp.id)).map((tp) => tp.id);
+    const matchedIdsClean = linkedTps.filter((tp) => matchedSet.has(tp.id)).map((tp) => tp.id);
+    updateRow(row.id, (r) => ({
+      ...r,
+      excludedTpIds: nextExcluded,
+      selectedTpIds: matchedIdsClean,
+      aiFilteredAt: new Date().toISOString(),
+      aiFilterSummary: localRes.summary,
+      aiTpReasons: reasonsMap,
+    }));
+    setUsingLocalMode(true);
+    setAiErrorBanner(null);
+    if (matchedIdsClean.length === 0) {
+      notify(
+        'info',
+        `Mode Lokal (Gratis): dari ${linkedTps.length} TP, belum ada yang cocok dengan elemen "${row.element || 'baris ini'}". Klik "Pilih TP" untuk meninjau atau memilih manual.`,
+      );
+    } else {
+      notify(
+        'success',
+        `Mode Lokal (Gratis): menampilkan ${matchedIdsClean.length} dari ${linkedTps.length} TP sesuai elemen "${row.element || 'baris ini'}".`,
+      );
+    }
+    return true;
+  };
+
   const runGenerateRowAtp = async (row: CpTpAtpMatrixRow): Promise<boolean> => {
     setConfirmRegenRowId(null);
     setAiErrorBanner(null);
-    setGeneratingRowId(row.id);
-    setGenProgressText('Menghubungi layanan AI...');
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
 
     const matObjs = row.materialIds.map((id) => materialMap.get(id)).filter((m): m is LearningMaterial => Boolean(m));
     const matNames = row.materialIds
       .map((id, idx) => materialMap.get(id)?.name || row.materialNames?.[idx] || '')
       .filter(Boolean);
     const activeTps = getActiveTpsForMatrixRow(row, tps);
+
+    // Skip doomed HTTP 405 POST on unconfigured GitHub Pages and run free local engine directly
+    if (isStaticHostWithoutBackend()) {
+      return applyLocalAtpFallback(row, matNames, activeTps);
+    }
+
+    setGeneratingRowId(row.id);
+    setGenProgressText('Menghubungi layanan AI...');
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     const res = await runTpAtpAsyncJob<{ steps: string[] }>(
       '/api/tp-atp/generate-matrix-atp/start',
@@ -473,6 +543,9 @@ export function CpTpAtpMatrixView({
     setGenProgressText('');
 
     if (!res.ok) {
+      if (/HTTP 405|Tidak dapat menghubungi|belum dikonfigurasi/i.test(res.error)) {
+        return applyLocalAtpFallback(row, matNames, activeTps);
+      }
       setAiErrorBanner(res.error);
       notify('warning', res.error);
       return false;
@@ -480,10 +553,10 @@ export function CpTpAtpMatrixView({
 
     const steps = (res.data.steps || []).map((s) => String(s).trim()).filter(Boolean);
     if (steps.length === 0) {
-      notify('warning', 'AI tidak mengembalikan langkah ATP. Silakan tulis secara manual.');
-      return false;
+      return applyLocalAtpFallback(row, matNames, activeTps);
     }
 
+    setUsingLocalMode(false);
     updateRow(row.id, (r) => ({ ...r, atpSteps: steps }));
     notify('success', `Berhasil menyusun ${steps.length} langkah ATP untuk elemen "${row.element || 'baris ini'}".`);
     return true;
@@ -501,6 +574,12 @@ export function CpTpAtpMatrixView({
     }
 
     setAiErrorBanner(null);
+
+    // Skip doomed HTTP 405 POST on unconfigured GitHub Pages and run free local engine directly
+    if (isStaticHostWithoutBackend()) {
+      return applyLocalTpFilterFallback(row, linkedTps);
+    }
+
     setFilteringRowId(row.id);
     setFilterProgressText('AI menganalisis kesesuaian TP dengan elemen...');
     filterAbortRef.current?.abort();
@@ -539,11 +618,15 @@ export function CpTpAtpMatrixView({
     setFilterProgressText('');
 
     if (!res.ok) {
+      if (/HTTP 405|Tidak dapat menghubungi|belum dikonfigurasi/i.test(res.error)) {
+        return applyLocalTpFilterFallback(row, linkedTps);
+      }
       setAiErrorBanner(res.error);
       notify('warning', res.error);
       return false;
     }
 
+    setUsingLocalMode(false);
     const matchedSet = new Set(res.data.matchedIds || []);
     const reasonsMap: Record<string, string> = {};
     (res.data.evaluations || []).forEach((ev) => {
@@ -751,7 +834,17 @@ export function CpTpAtpMatrixView({
         </div>
       </div>
 
-      {/* Warning banner when AI service fails (e.g., static hosting HTTP 405) */}
+      {/* Calm info badge when running in free local browser mode (GitHub Pages) */}
+      {usingLocalMode && !aiErrorBanner && (
+        <div className="flex items-start gap-2.5 p-3 rounded-xl bg-sky-50 dark:bg-sky-950/35 border border-sky-200 dark:border-sky-900 text-xs text-sky-900 dark:text-sky-200">
+          <Sparkles className="w-4 h-4 shrink-0 mt-0.5 text-sky-600 dark:text-sky-400" />
+          <div className="leading-relaxed">
+            <strong>Mode Lokal (Gratis) aktif:</strong> penyaringan TP per elemen dan penyusunan draf ATP berjalan langsung di browser tanpa server berbayar atau error HTTP 405. Seluruh hasil tetap dapat ditinjau lewat <strong>Pilih TP</strong>, diedit manual, dicetak, dan diekspor ke Excel.
+          </div>
+        </div>
+      )}
+
+      {/* Warning banner when server AI returns an unexpected non-405 error */}
       {aiErrorBanner && (
         <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />

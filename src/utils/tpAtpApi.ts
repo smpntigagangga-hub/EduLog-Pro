@@ -28,6 +28,15 @@ function getCurrentHost(): string {
   }
 }
 
+export function isStaticHostWithoutBackend(): boolean {
+  const configuredBase =
+    typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL
+      ? String(import.meta.env.VITE_API_BASE_URL).trim()
+      : '';
+  if (configuredBase) return false;
+  return getCurrentHost().endsWith('.github.io');
+}
+
 function friendlyHttpError(status: number, fallback: string): string {
   const configuredBase =
     typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL
@@ -86,7 +95,26 @@ export async function runTpAtpAsyncJob<T>(
     if (!startCt.includes('application/json')) {
       return { ok: false, error: friendlyHttpError(405, '') };
     }
-    const { jobId } = (await startRes.json()) as { jobId?: string };
+    const startData = (await startRes.json()) as {
+      jobId?: string;
+      status?: 'processing' | 'done' | 'error';
+      result?: T;
+      error?: string;
+    };
+    if (startData.status === 'done' && startData.result) {
+      return {
+        ok: true,
+        data: startData.result,
+        elapsedMs: Date.now() - startedAt,
+      };
+    }
+    if (startData.status === 'error') {
+      return {
+        ok: false,
+        error: startData.error || 'Proses AI gagal. Silakan coba lagi atau lanjutkan secara manual.',
+      };
+    }
+    const { jobId } = startData;
     if (!jobId) {
       return { ok: false, error: 'Server tidak mengembalikan ID sesi analisis AI.' };
     }
