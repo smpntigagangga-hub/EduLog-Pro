@@ -71,7 +71,11 @@ interface CpTpAtpViewProps {
     options?: { silent?: boolean; skipRevision?: boolean },
   ) => Promise<boolean | void>;
   onDeleteTpAtpMapping: (id: string) => Promise<void>;
-  onSaveTp: (tp: LearningObjective, previousCode?: string) => Promise<void>;
+  onSaveTp: (
+    tp: LearningObjective,
+    previousCode?: string,
+    options?: { silent?: boolean; skipRevision?: boolean },
+  ) => Promise<boolean | void>;
   onDeleteTp: (tpId: string) => void;
   onSaveMaterial?: (material: LearningMaterial) => Promise<void>;
   onDeleteMaterial?: (materialId: string) => void;
@@ -930,12 +934,14 @@ export function CpTpAtpView({
         <CpTpAtpMatrixView
           user={user}
           activeClass={activeClass}
+          userClasses={userClasses}
           tps={tps}
           materials={materials}
           activeCalendar={activeCalendar}
           mappings={tpAtpMappings}
           onSaveMapping={onSaveTpAtpMapping}
           onDeleteMapping={onDeleteTpAtpMapping}
+          onSaveTp={onSaveTp}
           onOpenBankTp={() => setSubTab('tp')}
           notify={notify}
         />

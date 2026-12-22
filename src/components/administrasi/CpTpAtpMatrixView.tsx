@@ -17,6 +17,7 @@ import {
   BookOpen,
   AlertCircle,
   ExternalLink,
+  RefreshCw,
 } from 'lucide-react';
 import {
   createSafeId,
@@ -37,7 +38,9 @@ import {
 } from '../../utils/tpAtpExport';
 import {
   filterMatrixTpsLocally,
+  generateElementTpsLocally,
   generateMatrixAtpLocally,
+  type GeneratedElementTp,
 } from '../../utils/tpAtpLocalFallback';
 import {
   createEmptyMatrixDoc,
@@ -52,6 +55,7 @@ import { AutoSaveIndicator, type AutoSaveStatus } from '../AutoSaveIndicator';
 interface CpTpAtpMatrixViewProps {
   user: UserProfile;
   activeClass: SchoolClass | null;
+  userClasses: SchoolClass[];
   tps: LearningObjective[];
   materials: LearningMaterial[];
   activeCalendar: SchoolCalendar | null;
@@ -62,8 +66,29 @@ interface CpTpAtpMatrixViewProps {
     options?: { silent?: boolean; skipRevision?: boolean },
   ) => Promise<boolean | void>;
   onDeleteMapping: (id: string) => Promise<void>;
+  onSaveTp: (
+    tp: LearningObjective,
+    previousCode?: string,
+    options?: { silent?: boolean; skipRevision?: boolean },
+  ) => Promise<boolean | void>;
   onOpenBankTp: () => void;
   notify: (type: 'success' | 'error' | 'info' | 'warning', msg: string) => void;
+}
+
+function getNextTpCode(allTps: LearningObjective[]): string {
+  let maxNum = 0;
+  let usesHyphen = false;
+  for (const tp of allTps) {
+    const code = (tp.code || '').trim();
+    const match = code.match(/TP([\s-]*)(\d+)/i);
+    if (match) {
+      if (match[1].includes('-')) usesHyphen = true;
+      const n = parseInt(match[2], 10);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  }
+  const next = maxNum > 0 ? maxNum + 1 : allTps.length + 1;
+  return usesHyphen ? `TP-${next}` : `TP ${next}`;
 }
 
 function normalizeDocForMatrix(doc: TpAtpMappingDoc): TpAtpMappingDoc {
@@ -91,12 +116,14 @@ function normalizeDocForMatrix(doc: TpAtpMappingDoc): TpAtpMappingDoc {
 export function CpTpAtpMatrixView({
   user,
   activeClass,
+  userClasses,
   tps,
   materials,
   activeCalendar,
   mappings,
   onSaveMapping,
   onDeleteMapping,
+  onSaveTp,
   onOpenBankTp,
   notify,
 }: CpTpAtpMatrixViewProps) {
@@ -134,17 +161,23 @@ export function CpTpAtpMatrixView({
   const [generatingRowId, setGeneratingRowId] = useState<string | null>(null);
   const [filteringRowId, setFilteringRowId] = useState<string | null>(null);
   const [filterProgressText, setFilterProgressText] = useState('');
+  const [creatingTpRowId, setCreatingTpRowId] = useState<string | null>(null);
+  const [creatingTpText, setCreatingTpText] = useState('');
   const [generatingAll, setGeneratingAll] = useState(false);
   const [genProgressText, setGenProgressText] = useState('');
   const [openTpFilterRowId, setOpenTpFilterRowId] = useState<string | null>(null);
+  const [replaceModalRowId, setReplaceModalRowId] = useState<string | null>(null);
+  const [replaceTargetTpId, setReplaceTargetTpId] = useState('');
+  const [isReplacingTp, setIsReplacingTp] = useState(false);
   const [confirmDeleteDoc, setConfirmDeleteDoc] = useState(false);
   const [confirmRegenRowId, setConfirmRegenRowId] = useState<string | null>(null);
   const [aiErrorBanner, setAiErrorBanner] = useState<string | null>(null);
   const [usingLocalMode, setUsingLocalMode] = useState<boolean>(() => isStaticHostWithoutBackend());
   const abortRef = useRef<AbortController | null>(null);
   const filterAbortRef = useRef<AbortController | null>(null);
+  const createTpAbortRef = useRef<AbortController | null>(null);
 
-  // Refs for race-safe debounced auto-save
+  // Refs for race-safe debounced auto-save and async AI chains
   const docRef = useRef(doc);
   docRef.current = doc;
   const tpsRef = useRef(tps);
@@ -155,6 +188,12 @@ export function CpTpAtpMatrixView({
   matrixDocsRef.current = matrixDocs;
   const onSaveMappingRef = useRef(onSaveMapping);
   onSaveMappingRef.current = onSaveMapping;
+  const onSaveTpRef = useRef(onSaveTp);
+  onSaveTpRef.current = onSaveTp;
+  const activeClassRef = useRef(activeClass);
+  activeClassRef.current = activeClass;
+  const userClassesRef = useRef(userClasses);
+  userClassesRef.current = userClasses;
 
   const editSeqRef = useRef(0);
   const savedSeqRef = useRef(0);
@@ -524,6 +563,7 @@ export function CpTpAtpMatrixView({
     () => () => {
       abortRef.current?.abort();
       filterAbortRef.current?.abort();
+      createTpAbortRef.current?.abort();
       if (editSeqRef.current > savedSeqRef.current) {
         void flushAutoSave();
       }
@@ -616,6 +656,316 @@ export function CpTpAtpMatrixView({
     return true;
   };
 
+  const saveGeneratedElementTps = async (
+    row: CpTpAtpMatrixRow,
+    existingLinkedTps: LearningObjective[],
+    generatedTps: GeneratedElementTp[],
+    summaryLabel: string,
+    sourceLabel: string,
+  ): Promise<boolean> => {
+    const cleanItems = generatedTps
+      .map((item) => ({
+        description: (item.description || '').trim().slice(0, 580),
+        indicators: (item.indicators || '').trim().slice(0, 950),
+        rationale: (item.rationale || '').trim(),
+      }))
+      .filter((item) => item.description.length >= 10);
+
+    if (cleanItems.length === 0) {
+      notify('warning', `Belum berhasil menyusun TP baru untuk elemen "${row.element || 'baris ini'}".`);
+      return false;
+    }
+
+    const targetClassId =
+      activeClassRef.current?.id || userClassesRef.current[0]?.id || tpsRef.current[0]?.classId;
+    if (!targetClassId) {
+      notify(
+        'warning',
+        'Buat atau pilih minimal satu kelas terlebih dahulu agar TP baru dapat disimpan otomatis ke Kelola TP.',
+      );
+      return false;
+    }
+
+    const curDoc = docRef.current;
+    const matNames = row.materialIds
+      .map((id, idx) => materialMapRef.current.get(id)?.name || row.materialNames?.[idx] || '')
+      .filter(Boolean);
+    const matLabel = matNames.join(', ').slice(0, 300);
+    const maxSeq = tpsRef.current.reduce((max, t) => Math.max(max, t.sequence ?? 0), tpsRef.current.length);
+    const now = new Date().toISOString();
+
+    const poolForCode = [...tpsRef.current];
+    const savedTps: LearningObjective[] = [];
+    const savedReasons: Record<string, string> = {};
+
+    for (let i = 0; i < cleanItems.length; i += 1) {
+      const item = cleanItems[i];
+      const nextCode = getNextTpCode(poolForCode);
+      const newTp: LearningObjective = stripUndefinedForFirestore({
+        id: createSafeId('tp'),
+        ownerId: user.uid,
+        classId: targetClassId,
+        code: nextCode.slice(0, 40),
+        description: item.description,
+        weight: 100,
+        formativeColumns: ['F1', 'F2'],
+        summativeColumns: ['S1'],
+        subject: (curDoc.subject || activeClassRef.current?.subject || user.subject || 'Umum').trim().slice(0, 100),
+        phase: (curDoc.phase || 'D').trim().slice(0, 20),
+        academicYear: (curDoc.academicYear || '2026/2027').trim().slice(0, 30),
+        semester: curDoc.semester,
+        materialIds: row.materialIds.slice(0, 20),
+        material: matLabel,
+        indicators: item.indicators,
+        timeAllocation: 4,
+        sequence: maxSeq + i + 1,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      const ok = await onSaveTpRef.current(newTp, undefined, { silent: true });
+      if (ok === false) {
+        continue;
+      }
+      poolForCode.push(newTp);
+      savedTps.push(newTp);
+      savedReasons[newTp.id] =
+        item.rationale ||
+        `${sourceLabel}: dibuat otomatis untuk mengisi elemen "${row.element || 'baris ini'}".`;
+    }
+
+    if (savedTps.length === 0) {
+      notify('error', `Gagal menyimpan TP baru ke Kelola TP. Periksa koneksi internet Anda lalu coba lagi.`);
+      return false;
+    }
+
+    const savedIds = savedTps.map((t) => t.id);
+    const savedIdSet = new Set(savedIds);
+    const previousUnmatchedIds = existingLinkedTps
+      .filter((tp) => !savedIdSet.has(tp.id))
+      .map((tp) => tp.id);
+
+    updateRow(row.id, (r) => ({
+      ...r,
+      excludedTpIds: previousUnmatchedIds,
+      selectedTpIds: savedIds,
+      aiFilteredAt: now,
+      aiFilterSummary: summaryLabel,
+      aiTpReasons: {
+        ...(r.aiTpReasons || {}),
+        ...savedReasons,
+      },
+    }));
+
+    const codes = savedTps.map((t) => t.code).join(', ');
+    notify(
+      'success',
+      `${sourceLabel} otomatis membuat ${codes} sesuai elemen "${row.element || 'baris ini'}" dan menyimpannya ke Kelola TP. TP lama tetap aman.`,
+    );
+    return true;
+  };
+
+  const runGenerateMissingElementTp = async (
+    row: CpTpAtpMatrixRow,
+    existingLinkedTps: LearningObjective[],
+  ): Promise<boolean> => {
+    if (!row.element.trim() && !row.cpText.trim()) {
+      notify('warning', 'Isi kolom Elemen atau CP terlebih dahulu agar AI dapat membuat TP yang sesuai.');
+      return false;
+    }
+    if (row.materialIds.length === 0) {
+      notify('warning', 'Pilih Materi Esensial pada baris ini terlebih dahulu.');
+      return false;
+    }
+
+    const matObjs = row.materialIds
+      .map((id) => materialMapRef.current.get(id))
+      .filter((m): m is LearningMaterial => Boolean(m));
+    const matNames = row.materialIds
+      .map((id, idx) => materialMapRef.current.get(id)?.name || row.materialNames?.[idx] || '')
+      .filter(Boolean);
+
+    setCreatingTpRowId(row.id);
+    setCreatingTpText(`Membuat & menyimpan TP baru untuk elemen "${row.element || 'baris ini'}"...`);
+
+    try {
+      if (isStaticHostWithoutBackend()) {
+        const localGen = generateElementTpsLocally({
+          element: row.element,
+          cpText: row.cpText,
+          materialNames: matNames,
+          subject: docRef.current.subject,
+        });
+        setUsingLocalMode(true);
+        setAiErrorBanner(null);
+        return await saveGeneratedElementTps(
+          row,
+          existingLinkedTps,
+          localGen.generatedTps,
+          localGen.summary,
+          'Mode Lokal (Gratis)',
+        );
+      }
+
+      createTpAbortRef.current?.abort();
+      const controller = new AbortController();
+      createTpAbortRef.current = controller;
+
+      const res = await runTpAtpAsyncJob<{
+        summary: string;
+        generatedTps: GeneratedElementTp[];
+      }>(
+        '/api/tp-atp/generate-element-tp/start',
+        {
+          subject: docRef.current.subject,
+          phase: docRef.current.phase,
+          className: docRef.current.className || '',
+          element: row.element,
+          cpText: row.cpText,
+          materialNames: matNames,
+          materialDescriptions: matObjs.map((m) => m.description || '').filter(Boolean),
+          existingTps: existingLinkedTps.map((tp) => ({
+            code: tp.code,
+            description: tp.description,
+            indicators: tp.indicators || '',
+          })),
+          desiredCount: 1,
+        },
+        (sec) =>
+          setCreatingTpText(
+            `AI merumuskan TP mendalam untuk elemen "${row.element || 'baris ini'}"... (${sec} dtk)`,
+          ),
+        controller.signal,
+      );
+
+      if (!res.ok) {
+        if (/HTTP 405|Tidak dapat menghubungi|belum dikonfigurasi/i.test(res.error)) {
+          const localGen = generateElementTpsLocally({
+            element: row.element,
+            cpText: row.cpText,
+            materialNames: matNames,
+            subject: docRef.current.subject,
+          });
+          setUsingLocalMode(true);
+          setAiErrorBanner(null);
+          return await saveGeneratedElementTps(
+            row,
+            existingLinkedTps,
+            localGen.generatedTps,
+            localGen.summary,
+            'Mode Lokal (Gratis)',
+          );
+        }
+        setAiErrorBanner(res.error);
+        notify('warning', res.error);
+        return false;
+      }
+
+      const generatedTps = Array.isArray(res.data.generatedTps) ? res.data.generatedTps : [];
+      if (generatedTps.length === 0) {
+        const localGen = generateElementTpsLocally({
+          element: row.element,
+          cpText: row.cpText,
+          materialNames: matNames,
+          subject: docRef.current.subject,
+        });
+        setUsingLocalMode(true);
+        return await saveGeneratedElementTps(
+          row,
+          existingLinkedTps,
+          localGen.generatedTps,
+          localGen.summary,
+          'Mode Lokal (Gratis)',
+        );
+      }
+
+      setUsingLocalMode(false);
+      setAiErrorBanner(null);
+      return await saveGeneratedElementTps(
+        row,
+        existingLinkedTps,
+        generatedTps,
+        res.data.summary || `AI membuat ${generatedTps.length} TP baru sesuai elemen "${row.element || 'baris ini'}".`,
+        'AI',
+      );
+    } finally {
+      setCreatingTpRowId(null);
+      setCreatingTpText('');
+    }
+  };
+
+  const handleOpenReplaceModal = (row: CpTpAtpMatrixRow) => {
+    const linked = getLinkedTpsForMaterials(row.materialIds, tps);
+    const excl = new Set(row.excludedTpIds || []);
+    const firstUnmatched = linked.find((t) => excl.has(t.id));
+    setReplaceTargetTpId(firstUnmatched?.id || '');
+    setReplaceModalRowId(row.id);
+  };
+
+  const handleConfirmReplaceOldTp = async () => {
+    if (!replaceModalRowId || !replaceTargetTpId) return;
+    const row = rows.find((r) => r.id === replaceModalRowId);
+    if (!row) return;
+    const linked = getLinkedTpsForMaterials(row.materialIds, tps);
+    const excl = new Set(row.excludedTpIds || []);
+    const oldTp = linked.find((t) => t.id === replaceTargetTpId);
+    const active = linked.filter((t) => !excl.has(t.id));
+    const sourceTp = active[active.length - 1];
+    if (!oldTp || !sourceTp) {
+      notify('warning', 'Pilih TP lama yang akan diperbarui terlebih dahulu.');
+      return;
+    }
+
+    setIsReplacingTp(true);
+    try {
+      const now = new Date().toISOString();
+      const mergedMatIds = Array.from(new Set([...(oldTp.materialIds || []), ...row.materialIds])).slice(0, 20);
+      const mergedMatNames = mergedMatIds
+        .map((id) => materialMapRef.current.get(id)?.name || '')
+        .filter(Boolean)
+        .join(', ')
+        .slice(0, 300);
+
+      const updatedOldTp: LearningObjective = stripUndefinedForFirestore({
+        ...oldTp,
+        description: sourceTp.description.trim().slice(0, 580),
+        indicators: (sourceTp.indicators || '').trim().slice(0, 950),
+        materialIds: mergedMatIds,
+        material: mergedMatNames || oldTp.material || '',
+        updatedAt: now,
+      });
+
+      const ok = await onSaveTpRef.current(updatedOldTp, oldTp.code, { silent: true });
+      if (ok === false) {
+        notify('error', `Gagal memperbarui ${oldTp.code} di Kelola TP.`);
+        return;
+      }
+
+      updateRow(row.id, (r) => {
+        const nextExcluded = (r.excludedTpIds || []).filter((id) => id !== oldTp.id);
+        const nextSelected = Array.from(new Set([...(r.selectedTpIds || []), oldTp.id]));
+        return {
+          ...r,
+          excludedTpIds: nextExcluded,
+          selectedTpIds: nextSelected,
+          aiTpReasons: {
+            ...(r.aiTpReasons || {}),
+            [oldTp.id]: `Isi TP diperbarui sesuai elemen "${r.element || 'baris ini'}" (kode & riwayat nilai tetap aman).`,
+          },
+        };
+      });
+
+      setReplaceModalRowId(null);
+      setReplaceTargetTpId('');
+      notify(
+        'success',
+        `${oldTp.code} diperbarui sesuai elemen "${row.element || 'baris ini'}" di Kelola TP (kode & riwayat nilai aman). Jika ${sourceTp.code} tidak diperlukan lagi, hapus duplikatnya di Bank TP.`,
+      );
+    } finally {
+      setIsReplacingTp(false);
+    }
+  };
+
   const applyLocalTpFilterFallback = (row: CpTpAtpMatrixRow, linkedTps: LearningObjective[]) => {
     const localRes = filterMatrixTpsLocally({
       element: row.element,
@@ -634,21 +984,30 @@ export function CpTpAtpMatrixView({
     });
     const nextExcluded = linkedTps.filter((tp) => !matchedSet.has(tp.id)).map((tp) => tp.id);
     const matchedIdsClean = linkedTps.filter((tp) => matchedSet.has(tp.id)).map((tp) => tp.id);
-    updateRow(row.id, (r) => ({
-      ...r,
+    const nextRow: CpTpAtpMatrixRow = {
+      ...row,
       excludedTpIds: nextExcluded,
       selectedTpIds: matchedIdsClean,
       aiFilteredAt: new Date().toISOString(),
       aiFilterSummary: localRes.summary,
       aiTpReasons: reasonsMap,
-    }));
+    };
+    updateRow(row.id, () => nextRow);
     setUsingLocalMode(true);
     setAiErrorBanner(null);
     if (matchedIdsClean.length === 0) {
-      notify(
-        'info',
-        `Mode Lokal (Gratis): dari ${linkedTps.length} TP, belum ada yang cocok dengan elemen "${row.element || 'baris ini'}". Klik "Pilih TP" untuk meninjau atau memilih manual.`,
-      );
+      if (row.element.trim() || row.cpText.trim()) {
+        notify(
+          'info',
+          `Mode Lokal (Gratis): belum ada TP cocok dengan elemen "${row.element || 'baris ini'}". Menyusun TP baru secara otomatis...`,
+        );
+        void runGenerateMissingElementTp(nextRow, linkedTps);
+      } else {
+        notify(
+          'info',
+          `Mode Lokal (Gratis): dari ${linkedTps.length} TP, belum ada yang cocok dengan elemen "${row.element || 'baris ini'}". Klik "Pilih TP" untuk meninjau atau memilih manual.`,
+        );
+      }
     } else {
       notify(
         'success',
@@ -802,20 +1161,30 @@ export function CpTpAtpMatrixView({
       res.data.summary ||
       `${matchedIdsClean.length} dari ${linkedTps.length} TP cocok dengan elemen "${row.element || 'baris ini'}".`;
 
-    updateRow(row.id, (r) => ({
-      ...r,
+    const nextRow: CpTpAtpMatrixRow = {
+      ...row,
       excludedTpIds: nextExcluded,
       selectedTpIds: matchedIdsClean,
       aiFilteredAt: now,
       aiFilterSummary: summaryText,
       aiTpReasons: reasonsMap,
-    }));
+    };
+
+    updateRow(row.id, () => nextRow);
 
     if (matchedIdsClean.length === 0) {
-      notify(
-        'info',
-        `Dari ${linkedTps.length} TP pada materi ini, belum ada yang dinilai sesuai elemen "${row.element || 'baris ini'}". Klik "Pilih TP" untuk meninjau alasan AI.`,
-      );
+      if (row.element.trim() || row.cpText.trim()) {
+        notify(
+          'info',
+          `Belum ada TP sesuai elemen "${row.element || 'baris ini'}". AI otomatis membuatkan TP baru & menyimpannya ke Kelola TP...`,
+        );
+        await runGenerateMissingElementTp(nextRow, linkedTps);
+      } else {
+        notify(
+          'info',
+          `Dari ${linkedTps.length} TP pada materi ini, belum ada yang dinilai sesuai elemen "${row.element || 'baris ini'}". Klik "Pilih TP" untuk meninjau alasan AI.`,
+        );
+      }
     } else {
       notify(
         'success',
@@ -1235,23 +1604,38 @@ export function CpTpAtpMatrixView({
                         </div>
                       ) : (
                         <>
-                          {isFilteringThis ? (
+                          {isFilteringThis || creatingTpRowId === row.id ? (
                             <div className="flex items-center gap-2 text-xs font-medium text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900 rounded-lg px-2.5 py-2">
                               <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                              <span>{filterProgressText || 'Menganalisis kesesuaian TP dengan elemen...'}</span>
+                              <span>
+                                {creatingTpRowId === row.id
+                                  ? creatingTpText || 'AI sedang membuat & menyimpan TP baru sesuai elemen...'
+                                  : filterProgressText || 'Menganalisis kesesuaian TP dengan elemen...'}
+                              </span>
                             </div>
                           ) : activeTps.length === 0 ? (
-                            <div className="text-xs text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 rounded-lg p-2.5 leading-relaxed">
-                              {row.aiFilteredAt ? (
-                                <>
-                                  Dari <strong>{linkedTps.length} TP</strong> pada materi ini, belum ada TP yang dinilai sesuai elemen{' '}
-                                  <strong>&ldquo;{row.element || 'baris ini'}&rdquo;</strong>. Klik <strong>Pilih TP</strong> untuk melihat alasan AI atau centang manual.
-                                </>
-                              ) : (
-                                <>
-                                  Semua TP sedang disembunyikan pada baris ini. Klik <strong>Pilih TP</strong> untuk menampilkan.
-                                </>
-                              )}
+                            <div className="text-xs text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 rounded-lg p-2.5 space-y-2 leading-relaxed">
+                              <p>
+                                {row.aiFilteredAt ? (
+                                  <>
+                                    Dari <strong>{linkedTps.length} TP</strong> pada materi ini, belum ada TP yang dinilai sesuai elemen{' '}
+                                    <strong>&ldquo;{row.element || 'baris ini'}&rdquo;</strong>. Klik tombol di bawah agar AI langsung membuat &amp; menyimpan TP baru ke Kelola TP.
+                                  </>
+                                ) : (
+                                  <>
+                                    Semua TP sedang disembunyikan pada baris ini. Klik <strong>Pilih TP</strong> untuk menampilkan.
+                                  </>
+                                )}
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => void runGenerateMissingElementTp(row, linkedTps)}
+                                disabled={Boolean(creatingTpRowId) || Boolean(filteringRowId) || Boolean(generatingRowId)}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                <Sparkles className="w-3 h-3" />
+                                Buat TP Otomatis (AI)
+                              </button>
                             </div>
                           ) : (
                             <ul className="list-disc pl-5 space-y-1.5 text-[12.5px] leading-relaxed text-slate-800 dark:text-slate-100">
@@ -1261,14 +1645,15 @@ export function CpTpAtpMatrixView({
                             </ul>
                           )}
 
-                          {row.aiFilteredAt && !isFilteringThis && (
+                          {row.aiFilteredAt && !isFilteringThis && creatingTpRowId !== row.id && (
                             <div className="text-[10.5px] leading-snug text-emerald-700 dark:text-emerald-300 bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/60 rounded-lg px-2 py-1.5">
                               <strong>Disaring AI:</strong> {activeTps.length} dari {linkedTps.length} TP sesuai elemen{' '}
                               {row.element ? `"${row.element}"` : 'baris ini'}.
+                              {row.aiFilterSummary ? <span className="block mt-0.5 opacity-90">{row.aiFilterSummary}</span> : null}
                             </div>
                           )}
 
-                          {!row.aiFilteredAt && !isFilteringThis && !row.element.trim() && !row.cpText.trim() && (
+                          {!row.aiFilteredAt && !isFilteringThis && creatingTpRowId !== row.id && !row.element.trim() && !row.cpText.trim() && (
                             <div className="text-[10.5px] leading-snug text-slate-500 bg-slate-50 dark:bg-slate-800/60 rounded-lg px-2 py-1.5">
                               Isi <strong>Elemen</strong> atau <strong>CP</strong> terlebih dahulu, lalu klik <strong>Filter TP (AI)</strong> agar hanya TP yang sesuai elemen yang ditampilkan.
                             </div>
@@ -1278,11 +1663,23 @@ export function CpTpAtpMatrixView({
                             <span className="text-[10.5px] text-slate-500">
                               {activeTps.length}/{linkedTps.length} TP tampil
                             </span>
-                            <div className="flex items-center gap-1">
+                            <div className="flex flex-wrap items-center gap-1">
+                              {activeTps.length > 0 && linkedTps.some((tp) => excludedSet.has(tp.id)) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenReplaceModal(row)}
+                                  disabled={Boolean(creatingTpRowId) || Boolean(filteringRowId) || Boolean(generatingRowId)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950 cursor-pointer disabled:opacity-50"
+                                  title="Ganti isi salah satu TP lama yang tidak sesuai elemen di Kelola TP (kode & riwayat nilai tetap aman)"
+                                >
+                                  <RefreshCw className="w-3 h-3" />
+                                  Ganti TP Lama
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => void runFilterRowTps(row)}
-                                disabled={Boolean(filteringRowId) || Boolean(generatingRowId)}
+                                disabled={Boolean(filteringRowId) || Boolean(creatingTpRowId) || Boolean(generatingRowId)}
                                 className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-950 cursor-pointer disabled:opacity-50"
                                 title="Analisis ulang kesesuaian TP dengan Elemen dan CP menggunakan AI"
                               >
@@ -1488,6 +1885,102 @@ export function CpTpAtpMatrixView({
           </div>
         </div>
       )}
+
+      {/* Inline confirm replace an unmatched old TP in Kelola TP */}
+      {replaceModalRowId && (() => {
+        const targetRow = rows.find((r) => r.id === replaceModalRowId);
+        if (!targetRow) return null;
+        const linked = getLinkedTpsForMaterials(targetRow.materialIds, tps);
+        const excl = new Set(targetRow.excludedTpIds || []);
+        const active = linked.filter((t) => !excl.has(t.id));
+        const unmatched = linked.filter((t) => excl.has(t.id));
+        const sourceTp = active[active.length - 1];
+        if (!sourceTp || unmatched.length === 0) return null;
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-[2px]">
+            <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
+              <div className="flex items-start justify-between gap-2">
+                <h4 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  Ganti Isi TP Lama di Kelola TP
+                </h4>
+                <button
+                  type="button"
+                  onClick={() => setReplaceModalRowId(null)}
+                  className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                Pilih satu TP lama yang tidak cocok dengan elemen <strong>&ldquo;{targetRow.element || 'baris ini'}&rdquo;</strong> untuk diperbarui isinya menggunakan rumusan baru (<strong>{sourceTp.code}</strong>). Kode dan riwayat nilai siswa pada TP tersebut tetap aman.
+              </p>
+              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-900 text-xs space-y-1">
+                <div className="font-semibold text-emerald-800 dark:text-emerald-300">
+                  Rumusan baru yang akan diterapkan ({sourceTp.code}):
+                </div>
+                <div className="text-slate-800 dark:text-slate-100 leading-relaxed">
+                  {sourceTp.description}
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-semibold text-slate-500">Pilih TP lama yang akan diganti:</div>
+                {unmatched.map((tp) => {
+                  const selected = replaceTargetTpId === tp.id;
+                  const reason = targetRow.aiTpReasons?.[tp.id];
+                  return (
+                    <label
+                      key={tp.id}
+                      className={`flex items-start gap-2.5 p-2.5 rounded-xl border text-xs cursor-pointer transition-colors ${
+                        selected
+                          ? 'border-amber-500 bg-amber-50/70 dark:bg-amber-950/40'
+                          : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="replaceTargetTp"
+                        checked={selected}
+                        onChange={() => setReplaceTargetTpId(tp.id)}
+                        className="mt-0.5 shrink-0"
+                      />
+                      <span className="min-w-0 space-y-0.5">
+                        <span className="block text-slate-800 dark:text-slate-100">
+                          <strong className="font-mono text-[11px] mr-1">{tp.code}</strong>
+                          {tp.description}
+                        </span>
+                        {reason && (
+                          <span className="block text-[10.5px] text-amber-700 dark:text-amber-400">
+                            {reason}
+                          </span>
+                        )}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setReplaceModalRowId(null)}
+                  disabled={isReplacingTp}
+                  className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleConfirmReplaceOldTp()}
+                  disabled={!replaceTargetTpId || isReplacingTp}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {isReplacingTp ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                  Terapkan ke TP Terpilih
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Inline confirm delete document */}
       {confirmDeleteDoc && (

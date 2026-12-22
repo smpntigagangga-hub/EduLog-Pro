@@ -53,7 +53,7 @@ interface GradebookViewProps {
   grades: StudentGrade[];
   materials?: LearningMaterial[];
   onSaveClass: (cls: SchoolClass) => Promise<void>;
-  onSaveTp: (tp: LearningObjective, previousCode?: string) => Promise<void>;
+  onSaveTp: (tp: LearningObjective, previousCode?: string) => Promise<boolean | void>;
   onDeleteTp: (tpId: string) => void;
   onSaveMaterial?: (material: LearningMaterial) => Promise<void>;
   onDeleteMaterial?: (materialId: string) => void;

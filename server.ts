@@ -825,6 +825,39 @@ async function startServer() {
     required: ['summary', 'evaluations'],
   };
 
+  const ELEMENT_TP_GENERATE_SCHEMA = {
+    type: 'object',
+    properties: {
+      summary: {
+        type: 'string',
+        description: 'Ringkasan singkat (1 kalimat) TP baru yang dirumuskan AI untuk mengisi kekosongan elemen.',
+      },
+      generatedTps: {
+        type: 'array',
+        description: 'Daftar 1 sampai 2 Tujuan Pembelajaran (TP) yang mendalam, spesifik sesuai Elemen, CP, dan Materi Esensial.',
+        items: {
+          type: 'object',
+          properties: {
+            description: {
+              type: 'string',
+              description: 'Rumusan TP lengkap Kurikulum Merdeka (diawali "Peserta didik mampu..."), operasional, terukur, mendalam, dan sesuai persis dengan elemen target (maksimal 500 karakter).',
+            },
+            indicators: {
+              type: 'string',
+              description: '2 sampai 3 indikator ketercapaian TP konkret dipisahkan tanda titik koma (;) dari yang mudah ke sulit (maksimal 800 karakter).',
+            },
+            rationale: {
+              type: 'string',
+              description: 'Alasan singkat (maksimal 20 kata) mengapa TP ini tepat untuk elemen dan CP baris ini.',
+            },
+          },
+          required: ['description', 'indicators', 'rationale'],
+        },
+      },
+    },
+    required: ['summary', 'generatedTps'],
+  };
+
   const TP_ATP_JOBS = new Map<string, CalendarJobRecord>();
   const pruneTpAtpJobs = () => {
     const now = Date.now();
@@ -1613,6 +1646,115 @@ async function startServer() {
         `${matchedIds.length} dari ${tps.length} TP dinilai sesuai dengan elemen "${element || 'target'}".`;
 
       return { ok: true, statusCode: 200, data: { summary, matchedIds, evaluations } };
+    });
+  });
+
+  app.post('/api/tp-atp/generate-element-tp/start', express.json({ limit: '512kb' }), (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const subject = String(body.subject ?? 'Umum').trim().slice(0, 120);
+    const phase = String(body.phase ?? '').trim().slice(0, 20);
+    const className = String(body.className ?? '').trim().slice(0, 80);
+    const element = String(body.element ?? '').trim().slice(0, 160);
+    const cpText = String(body.cpText ?? '').trim().slice(0, 4000);
+    const materialNames = Array.isArray(body.materialNames)
+      ? body.materialNames.map((m) => String(m ?? '').trim().slice(0, 200)).filter(Boolean).slice(0, 20)
+      : [];
+    const materialDescriptions = Array.isArray(body.materialDescriptions)
+      ? body.materialDescriptions.map((m) => String(m ?? '').trim().slice(0, 800)).filter(Boolean).slice(0, 10)
+      : [];
+    const existingTps = (Array.isArray(body.existingTps) ? body.existingTps : [])
+      .slice(0, 40)
+      .map((t) => {
+        const obj = (t || {}) as Record<string, unknown>;
+        return {
+          code: String(obj.code ?? '').trim().slice(0, 40),
+          description: String(obj.description ?? '').trim().slice(0, 400),
+        };
+      })
+      .filter((t) => t.description);
+    const desiredCountRaw = Number(body.desiredCount);
+    const desiredCount = Number.isFinite(desiredCountRaw)
+      ? Math.max(1, Math.min(2, Math.round(desiredCountRaw)))
+      : 1;
+
+    if (!element && !cpText) {
+      res.status(400).json({ error: 'Isi kolom Elemen atau CP terlebih dahulu agar AI dapat membuatkan TP.' });
+      return;
+    }
+
+    startTpAtpJob(res, async (ai) => {
+      const systemInstruction = [
+        'Anda adalah pakar perumusan Tujuan Pembelajaran (TP) Kurikulum Merdeka untuk aplikasi EduLog Pro.',
+        'KONDISI: Pada materi esensial yang dipilih guru, belum ada satupun TP yang sesuai dengan ELEMEN dan CP pada baris ini.',
+        `TUGAS: Rumuskan ${desiredCount} Tujuan Pembelajaran (TP) BARU yang MENDALAM, spesifik, terukur, dan 100% selaras dengan ELEMEN, CP, dan MATERI ESENSIAL tersebut.`,
+        'ATURAN MUTLAK:',
+        '1. Rumusan TP wajib diawali dengan "Peserta didik mampu..." dan menggunakan kata kerja operasional (KKO) yang mencerminkan AKTIVITAS UTAMA elemen target secara tegas.',
+        '   - Bahasa Indonesia: Menyimak (menyimak teks aural/didengar/dibacakan); Membaca dan Memirsa (membaca/memirsa teks tulis/visual/multimodal); Berbicara dan Mempresentasikan (memaparkan, berdiskusi, berargumentasi, mempresentasikan secara lisan di depan audiens); Menulis (merancang, menulis, menyunting, merevisi tulisan).',
+        '   - Mata pelajaran lain: ikuti fokus spesifik elemen dan rumusan CP input.',
+        '2. TP harus MENDALAM dan operasional: memuat kompetensi utama (KKO tepat) + lingkup materi spesifik dari `materiEsensial` + konteks/tujuan atau kualitas capaian.',
+        '3. Sertakan 2–3 `indicators` konkret yang dipisahkan tanda titik koma (;), tersusun logis dari MUDAH ke SULIT (misal: mengidentifikasi/menyiapkan -> menganalisis/menyusun -> mengevaluasi/menyampaikan secara kritis).',
+        '4. DILARANG mengulang substansi TP yang sudah ada di `existingTps` — buat TP yang benar-benar mengisi celah elemen target.',
+        '5. Jaga agar `description` padat dan jelas (sekitar 18–35 kata, maksimal 500 karakter) dan siap masuk ke halaman Kelola TP & buku nilai.',
+      ].join('\n');
+
+      const prompt = JSON.stringify({
+        mataPelajaran: subject,
+        fase: phase || undefined,
+        kelas: className || undefined,
+        elemenTarget: element || '(Belum diisi)',
+        cpTarget: cpText || '(Belum diisi)',
+        materiEsensial: materialNames,
+        deskripsiMateri: materialDescriptions.length > 0 ? materialDescriptions : undefined,
+        existingTpsYangBelumSesuaiElemen: existingTps,
+      });
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-3.5-flash-lite',
+        system_instruction: systemInstruction,
+        input: `Buatkan ${desiredCount} TP baru yang mendalam, operasional, dan sesuai persis dengan elemen & CP target berikut:\n${prompt}`,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: ELEMENT_TP_GENERATE_SCHEMA,
+        },
+      });
+
+      const rawJson = (interaction.output_text || '').trim();
+      if (!rawJson) {
+        return { ok: false, statusCode: 502, error: 'AI tidak mengembalikan rumusan TP baru.' };
+      }
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(rawJson) as Record<string, unknown>;
+      } catch {
+        return { ok: false, statusCode: 502, error: 'Respons rumusan TP dari AI tidak valid. Silakan coba lagi.' };
+      }
+
+      const rawList = Array.isArray(parsed.generatedTps) ? parsed.generatedTps : [];
+      const generatedTps = rawList
+        .map((item) => {
+          const obj = (item || {}) as Record<string, unknown>;
+          const description = String(obj.description ?? '').trim().slice(0, 560);
+          if (description.length < 12) return null;
+          return {
+            description,
+            indicators: String(obj.indicators ?? '').trim().slice(0, 900),
+            rationale: String(obj.rationale ?? '').trim().slice(0, 220),
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x))
+        .slice(0, 2);
+
+      if (generatedTps.length === 0) {
+        return { ok: false, statusCode: 502, error: 'AI belum berhasil menghasilkan TP baru yang valid.' };
+      }
+
+      const summary =
+        String(parsed.summary ?? '').trim().slice(0, 300) ||
+        `AI merumuskan ${generatedTps.length} TP baru yang sesuai elemen "${element || 'target'}".`;
+
+      return { ok: true, statusCode: 200, data: { summary, generatedTps } };
     });
   });
 

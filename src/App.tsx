@@ -960,41 +960,57 @@ function EduLogApp() {
     }
   };
 
-  const handleSaveTp = async (tp: LearningObjective, previousCode?: string) => {
-    const matchKey = normalizeTpCode(previousCode || tp.code);
-    const syncedLegacyTps: LearningObjective[] = previousCode
-      ? userTps
-          .filter((t) => t.id !== tp.id && normalizeTpCode(t.code) === matchKey)
-          .map((t) => ({
-            ...t,
-            code: tp.code,
-            description: tp.description,
-            weight: tp.weight,
-            formativeColumns: tp.formativeColumns,
-            summativeColumns: tp.summativeColumns,
-            updatedAt: tp.updatedAt,
-          }))
-      : [];
+  const handleSaveTp = async (
+    tp: LearningObjective,
+    previousCode?: string,
+    options?: SaveOptions,
+  ): Promise<boolean> => {
+    try {
+      const matchKey = normalizeTpCode(previousCode || tp.code);
+      const syncedLegacyTps: LearningObjective[] = previousCode
+        ? userTps
+            .filter((t) => t.id !== tp.id && normalizeTpCode(t.code) === matchKey)
+            .map((t) => ({
+              ...t,
+              code: tp.code,
+              description: tp.description,
+              weight: tp.weight,
+              formativeColumns: tp.formativeColumns,
+              summativeColumns: tp.summativeColumns,
+              ...(tp.indicators !== undefined ? { indicators: tp.indicators } : {}),
+              updatedAt: tp.updatedAt,
+            }))
+        : [];
 
-    const allToSave = [tp, ...syncedLegacyTps];
-    const savedById = new Map(allToSave.map((item) => [item.id, item]));
+      const allToSave = [tp, ...syncedLegacyTps];
+      const savedById = new Map(allToSave.map((item) => [item.id, item]));
 
-    const apply = (prev: AppDataSnapshot): AppDataSnapshot => {
-      const updatedExisting = prev.learningObjectives.map((t) => savedById.get(t.id) ?? t);
-      const existsPrimary = prev.learningObjectives.some((t) => t.id === tp.id);
-      return {
-        ...prev,
-        learningObjectives: existsPrimary ? updatedExisting : [...updatedExisting, tp],
+      const apply = (prev: AppDataSnapshot): AppDataSnapshot => {
+        const updatedExisting = prev.learningObjectives.map((t) => savedById.get(t.id) ?? t);
+        const existsPrimary = prev.learningObjectives.some((t) => t.id === tp.id);
+        return {
+          ...prev,
+          learningObjectives: existsPrimary ? updatedExisting : [...updatedExisting, tp],
+        };
       };
-    };
 
-    if (mode === 'cloud') {
-      await Promise.all(allToSave.map((item) => cloudPutDoc('learningObjectives', item)));
-      setSnapshot(apply);
-    } else {
-      updateLocal(apply);
+      if (mode === 'cloud') {
+        await Promise.all(allToSave.map((item) => cloudPutDoc('learningObjectives', item)));
+        setSnapshot(apply);
+      } else {
+        updateLocal(apply);
+      }
+      if (!options?.silent) {
+        notify('success', `TP ${tp.code} disimpan dan otomatis berlaku untuk seluruh kelas Anda.`);
+      }
+      return true;
+    } catch (err) {
+      console.error('Gagal menyimpan TP:', err);
+      if (!options?.silent) {
+        notify('error', formatSaveErrorMessage(err, 'Gagal menyimpan TP. Silakan coba lagi.'));
+      }
+      return false;
     }
-    notify('success', `TP ${tp.code} disimpan dan otomatis berlaku untuk seluruh kelas Anda.`);
   };
 
   const handleDeleteTp = (tpId: string) => {

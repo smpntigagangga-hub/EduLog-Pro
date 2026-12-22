@@ -546,3 +546,69 @@ export function generateMatrixAtpLocally(params: {
 
   return steps.slice(0, 10);
 }
+
+export interface GeneratedElementTp {
+  description: string;
+  indicators: string;
+  rationale: string;
+}
+
+/**
+ * Generates a deep, operational, Kurikulum Merdeka TP locally when none of the
+ * existing TPs on a material match the row's target Element & CP.
+ */
+export function generateElementTpsLocally(params: {
+  element: string;
+  cpText: string;
+  materialNames: string[];
+  subject?: string;
+}): { summary: string; generatedTps: GeneratedElementTp[] } {
+  const mat = cleanMaterialLabel(params.materialNames);
+  const biKey = detectBiElementKey(params.element);
+  const elLabel = params.element.trim() || 'target';
+
+  let item: GeneratedElementTp;
+  if (biKey === 'berbicara') {
+    item = {
+      description: `Peserta didik mampu memaparkan dan mempresentasikan gagasan, pandangan, serta simpulan mengenai ${mat} secara lisan dengan runtut, santun, dan logis di depan audiens serta menanggapi masukan secara kritis.`,
+      indicators:
+        'Menyusun poin gagasan utama dan fakta pendukung untuk paparan lisan; Mempresentasikan isi materi dengan intonasi, artikulasi, dan bahasa tubuh yang efektif; Menanggapi pertanyaan dan sanggahan audiens secara logis dan santun.',
+      rationale: `Mode lokal: mengisi celah elemen ${elLabel} berbasis materi ${mat}.`,
+    };
+  } else if (biKey === 'menyimak') {
+    item = {
+      description: `Peserta didik mampu menyimak dan menganalisis gagasan, pandangan, informasi penting, serta pesan tersirat dari ${mat} berbentuk teks aural secara cermat dan kritis.`,
+      indicators:
+        'Mengidentifikasi topik dan informasi eksplisit dari simakan; Membedakan fakta, gagasan pokok, serta sudut pandang pembicara; Menyimpulkan pesan dan makna tersirat berdasarkan keseluruhan simakan.',
+      rationale: `Mode lokal: mengisi celah elemen ${elLabel} berbasis materi ${mat}.`,
+    };
+  } else if (biKey === 'membaca') {
+    item = {
+      description: `Peserta didik mampu membaca dan memirsa ${mat} untuk mengidentifikasi informasi tersurat-tersirat serta menganalisis struktur dan kebahasaannya secara kritis.`,
+      indicators:
+        'Menemukan informasi tersurat dan gagasan pokok dari teks atau tayangan; Menganalisis struktur, ciri kebahasaan, serta keterkaitan antarbagian; Mengevaluasi dan menyimpulkan makna tersirat secara tepat.',
+      rationale: `Mode lokal: mengisi celah elemen ${elLabel} berbasis materi ${mat}.`,
+    };
+  } else if (biKey === 'menulis') {
+    item = {
+      description: `Peserta didik mampu merancang, menulis, dan menyunting ${mat} secara runtut, padu, serta sesuai struktur dan kaidah kebahasaan yang baku.`,
+      indicators:
+        'Merancang kerangka dan mengumpulkan data pendukung sesuai topik; Mengembangkan draf teks sesuai struktur dan kaidah kebahasaan; Menyunting isi, kohesi, dan ejaan hingga siap dipublikasikan.',
+      rationale: `Mode lokal: mengisi celah elemen ${elLabel} berbasis materi ${mat}.`,
+    };
+  } else {
+    const cpHint = params.cpText.trim()
+      ? params.cpText.trim().replace(/\s+/g, ' ').slice(0, 140).replace(/\s+\S*$/, '')
+      : `konsep dan keterampilan utama ${mat}`;
+    item = {
+      description: `Peserta didik mampu menjelaskan, menganalisis, dan menerapkan ${cpHint.toLowerCase()} melalui materi ${mat} secara runtut sesuai tuntutan elemen ${elLabel}.`,
+      indicators: `Mengidentifikasi konsep dasar dan unsur penting ${mat}; Menganalisis keterkaitan konsep dengan konteks elemen ${elLabel}; Menyimpulkan dan menyajikan hasil pemahaman secara tepat.`,
+      rationale: `Mode lokal: disusun dari Elemen "${elLabel}" dan materi ${mat}.`,
+    };
+  }
+
+  return {
+    summary: `Mode lokal merumuskan 1 TP baru untuk mengisi elemen "${elLabel}".`,
+    generatedTps: [item],
+  };
+}

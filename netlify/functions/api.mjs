@@ -36,6 +36,26 @@ const MATRIX_TP_FILTER_SCHEMA = {
   required: ['summary', 'evaluations'],
 };
 
+const ELEMENT_TP_GENERATE_SCHEMA = {
+  type: 'object',
+  properties: {
+    summary: { type: 'string' },
+    generatedTps: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          description: { type: 'string' },
+          indicators: { type: 'string' },
+          rationale: { type: 'string' },
+        },
+        required: ['description', 'indicators', 'rationale'],
+      },
+    },
+  },
+  required: ['summary', 'generatedTps'],
+};
+
 const TP_ANALYZE_SCHEMA = {
   type: 'object',
   properties: {
@@ -299,6 +319,88 @@ export default async (req) => {
       return jsonResponse(req, {
         status: 'done',
         result: { summary, matchedIds, evaluations },
+      });
+    }
+
+    // 1b. Auto-generate deep element-aligned TP when none match
+    if (pathname === '/api/tp-atp/generate-element-tp/start') {
+      const subject = String(body.subject ?? 'Umum').trim().slice(0, 120);
+      const phase = String(body.phase ?? '').trim().slice(0, 20);
+      const className = String(body.className ?? '').trim().slice(0, 80);
+      const element = String(body.element ?? '').trim().slice(0, 160);
+      const cpText = String(body.cpText ?? '').trim().slice(0, 4000);
+      const materialNames = Array.isArray(body.materialNames)
+        ? body.materialNames.map((m) => String(m ?? '').trim().slice(0, 200)).filter(Boolean).slice(0, 20)
+        : [];
+      const materialDescriptions = Array.isArray(body.materialDescriptions)
+        ? body.materialDescriptions.map((m) => String(m ?? '').trim().slice(0, 800)).filter(Boolean).slice(0, 10)
+        : [];
+      const existingTps = (Array.isArray(body.existingTps) ? body.existingTps : [])
+        .slice(0, 40)
+        .map((t) => ({
+          code: String(t?.code ?? '').trim().slice(0, 40),
+          description: String(t?.description ?? '').trim().slice(0, 400),
+        }))
+        .filter((t) => t.description);
+      const desiredCount = Math.max(1, Math.min(2, Math.round(Number(body.desiredCount) || 1)));
+
+      if (!element && !cpText) {
+        return jsonResponse(req, { error: 'Isi kolom Elemen atau CP terlebih dahulu.' }, 400);
+      }
+
+      const systemInstruction = [
+        'Anda adalah pakar perumusan Tujuan Pembelajaran (TP) Kurikulum Merdeka untuk aplikasi EduLog Pro.',
+        `Belum ada TP yang sesuai elemen target. Rumuskan ${desiredCount} TP BARU yang mendalam, spesifik, operasional (diawali "Peserta didik mampu..."), dan 100% selaras dengan ELEMEN, CP, dan MATERI ESENSIAL.`,
+        'Sertakan 2–3 indikator konkret dipisahkan tanda titik koma (;) berurutan dari mudah ke sulit. Jangan mengulang substansi existingTps.',
+      ].join('\n');
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-3.5-flash-lite',
+        system_instruction: systemInstruction,
+        input: `Buatkan ${desiredCount} TP baru sesuai elemen & CP:\n${JSON.stringify({
+          mataPelajaran: subject,
+          fase: phase || undefined,
+          kelas: className || undefined,
+          elemenTarget: element || '(Belum diisi)',
+          cpTarget: cpText || '(Belum diisi)',
+          materiEsensial: materialNames,
+          deskripsiMateri: materialDescriptions.length > 0 ? materialDescriptions : undefined,
+          existingTpsYangBelumSesuaiElemen: existingTps,
+        })}`,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: ELEMENT_TP_GENERATE_SCHEMA,
+        },
+      });
+
+      const parsed = JSON.parse((interaction.output_text || '').trim());
+      const generatedTps = (Array.isArray(parsed.generatedTps) ? parsed.generatedTps : [])
+        .map((item) => {
+          const description = String(item?.description ?? '').trim().slice(0, 560);
+          if (description.length < 12) return null;
+          return {
+            description,
+            indicators: String(item?.indicators ?? '').trim().slice(0, 900),
+            rationale: String(item?.rationale ?? '').trim().slice(0, 220),
+          };
+        })
+        .filter(Boolean)
+        .slice(0, 2);
+
+      if (generatedTps.length === 0) {
+        return jsonResponse(req, { error: 'AI belum menghasilkan TP baru yang valid.' }, 502);
+      }
+
+      return jsonResponse(req, {
+        status: 'done',
+        result: {
+          summary:
+            String(parsed.summary ?? '').trim().slice(0, 300) ||
+            `AI merumuskan ${generatedTps.length} TP baru sesuai elemen "${element || 'target'}".`,
+          generatedTps,
+        },
       });
     }
 

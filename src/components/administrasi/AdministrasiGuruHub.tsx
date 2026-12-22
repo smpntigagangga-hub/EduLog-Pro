@@ -102,7 +102,11 @@ interface AdministrasiGuruHubProps {
     options?: { silent?: boolean; skipRevision?: boolean },
   ) => Promise<boolean | void>;
   onDeleteTpAtpMapping: (id: string) => Promise<void>;
-  onSaveTp: (tp: LearningObjective, previousCode?: string) => Promise<void>;
+  onSaveTp: (
+    tp: LearningObjective,
+    previousCode?: string,
+    options?: { silent?: boolean; skipRevision?: boolean },
+  ) => Promise<boolean | void>;
   onDeleteTp: (tpId: string) => void;
   onSaveMaterial?: (material: LearningMaterial) => Promise<void>;
   onDeleteMaterial?: (materialId: string) => void;
