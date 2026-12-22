@@ -6,7 +6,7 @@ const MATRIX_ATP_SCHEMA = {
     steps: {
       type: 'array',
       description:
-        'Daftar 3 sampai 6 langkah ATP berurutan yang lugas, alami, berorientasi proses, diawali kata kerja operasional aktif (tanpa nomor urut di awal kalimat dan tanpa frasa "Peserta didik mampu").',
+        'Daftar 4 sampai 8 langkah ATP mendalam yang mengacu kuat pada seluruh TP dan indikator, diurutkan secara logis dari mudah ke sulit (C1–C2 fondasi -> C3–C4 penerapan/analisis -> C5–C6 evaluasi/kreasi/simpulan), diawali langsung kata kerja operasional aktif tanpa nomor urut dan tanpa frasa "Peserta didik mampu".',
       items: { type: 'string' },
     },
   },
@@ -320,9 +320,13 @@ export default async (req) => {
         .map((t) => ({
           code: String(t?.code ?? '').trim().slice(0, 40),
           description: String(t?.description ?? '').trim().slice(0, 600),
+          indicators: String(t?.indicators ?? '').trim().slice(0, 400),
         }))
         .filter((t) => t.description.length > 0);
-      const desiredCount = Math.max(2, Math.min(8, Math.round(Number(body.desiredCount) || 4)));
+      const desiredCount = Math.max(
+        3,
+        Math.min(10, Math.round(Number(body.desiredCount) || (tps.length > 0 ? tps.length + 3 : 5))),
+      );
 
       if (!element && !cpText && materialNames.length === 0 && tps.length === 0) {
         return jsonResponse(req, { error: 'Isi Elemen, CP, Materi Esensial, atau TP terlebih dahulu.' }, 400);
@@ -330,16 +334,18 @@ export default async (req) => {
 
       const systemInstruction = [
         'Anda adalah pakar penyusunan Alur Tujuan Pembelajaran (ATP) Kurikulum Merdeka untuk aplikasi EduLog Pro.',
-        `Hasilkan sekitar ${desiredCount} langkah ATP berurutan (rentang 3–6 langkah) yang lugas, alami, dan berorientasi PROSES untuk satu baris tabel CP–TP–ATP.`,
-        'Setiap langkah diawali LANGSUNG dengan kata kerja operasional aktif (Menjelaskan..., Mengidentifikasi..., Menganalisis..., Menyimpulkan..., Menyusun...).',
-        'DILARANG mengawali dengan "Peserta didik mampu", "Siswa dapat", atau nomor urut (1., 2., -).',
-        'DILARANG menyalin kalimat TP mentah — olah substansi Elemen, CP, Materi Esensial, dan TP menjadi alur tahapan belajar yang nyata dan progresif (~8–18 kata per langkah, diakhiri titik).',
+        `Hasilkan sekitar ${desiredCount} langkah ATP mendalam (rentang 4–10 langkah) yang mengacu kuat pada SELURUH TP dan indikator pada tpTerkait, berorientasi PROSES, serta DIURUTKAN LOGIS DARI MUDAH KE SULIT (LOTS → MOTS → HOTS).`,
+        'Urutan wajib: Tahap Awal (C1–C2: mengenali/menjelaskan konsep dasar & informasi eksplisit) → Tahap Tengah (C3–C4: menerapkan, mengelompokkan, membandingkan, menganalisis unsur/hubungan/argumen sesuai TP) → Tahap Akhir (C5–C6: mengevaluasi, menyimpulkan makna tersirat, menyusun/menyunting/mempresentasikan karya sesuai tuntutan tertinggi TP & elemen).',
+        'Setiap langkah kaya dan konkret (~14–28 kata, diakhiri titik), menyebutkan proses belajar aktif, aspek materi spesifik dari TP/indikator, dan tujuan penalaran atau bukti pemahamannya.',
+        'Jika ada TP kompleks (C4–C6), pecah menjadi tahapan prasyarat yang lebih mudah terlebih dahulu sebelum mencapai puncak TP tersebut.',
+        'Awali LANGSUNG dengan kata kerja operasional aktif yang bervariasi; DILARANG mengawali dengan "Peserta didik mampu", "Siswa dapat", atau nomor urut (1., 2., -). DILARANG menyalin kalimat TP mentah kata per kata.',
+        'Jaga konsistensi penuh dengan ELEMEN dan CP baris ini.',
       ].join('\n');
 
       const interaction = await ai.interactions.create({
         model: 'gemini-3.5-flash-lite',
         system_instruction: systemInstruction,
-        input: `Susun langkah ATP yang alami dan berorientasi proses untuk baris tabel berikut:\n${JSON.stringify({
+        input: `Susun langkah ATP yang mendalam, mengacu kuat pada seluruh TP dan indikator, serta berurutan logis dari mudah ke sulit (LOTS -> MOTS -> HOTS) untuk baris tabel berikut:\n${JSON.stringify({
           mataPelajaran: subject,
           fase: phase || undefined,
           kelas: className || undefined,
@@ -347,7 +353,11 @@ export default async (req) => {
           cp: cpText || '(Belum diisi)',
           materiEsensial: materialNames,
           deskripsiMateri: materialDescriptions.length > 0 ? materialDescriptions : undefined,
-          tpTerkait: tps,
+          tpTerkait: tps.map((t) => ({
+            code: t.code || undefined,
+            description: t.description,
+            indicators: t.indicators || undefined,
+          })),
         })}`,
         store: false,
         response_format: {
@@ -365,10 +375,10 @@ export default async (req) => {
             .replace(/^(?:\d+[.)]\s*|[-•*]\s*)/, '')
             .replace(/\s+/g, ' ')
             .trim()
-            .slice(0, 400),
+            .slice(0, 480),
         )
-        .filter((s) => s.length >= 4)
-        .slice(0, 10);
+        .filter((s) => s.length >= 6)
+        .slice(0, 12);
 
       if (steps.length === 0) {
         return jsonResponse(req, { error: 'AI belum menghasilkan langkah ATP yang valid.' }, 502);
@@ -484,7 +494,7 @@ export default async (req) => {
       const interaction = await ai.interactions.create({
         model: 'gemini-3.5-flash-lite',
         system_instruction:
-          'Susun Alur Tujuan Pembelajaran (ATP) Kurikulum Merdeka yang alami, lugas, operasional, dan berorientasi proses (bukan salinan kalimat TP mentah). Wajib pakai elementId dan sourceTpIds persis dari input.',
+          'Susun Alur Tujuan Pembelajaran (ATP) Kurikulum Merdeka yang mendalam, mengacu kuat pada seluruh TP sumber, berorientasi proses, dan diurutkan logis dari MUDAH ke SULIT (LOTS -> MOTS -> HOTS / C1–C2 -> C3–C4 -> C5–C6). Wajib olah substansi TP secara alami (bukan salinan mentah), boleh memecah TP kompleks menjadi prasyarat mudah lalu puncak kompetensi, dan wajib pakai elementId serta sourceTpIds persis dari input.',
         input: JSON.stringify({
           mataPelajaran: String(body.subject ?? 'Umum').slice(0, 120),
           fase: String(body.phase ?? '').slice(0, 20),

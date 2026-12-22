@@ -319,86 +319,230 @@ function capitalize(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+function estimateBloomLevel(text: string): number {
+  const norm = (text || '').toLowerCase();
+  if (/\b(merancang|menciptakan|memproduksi|mengembangkan|menulis|menyusun|menyunting|merevisi|membuat|mempresentasikan|berdebat|berpidato)\b/.test(norm)) {
+    return 6;
+  }
+  if (/\b(mengevaluasi|menilai|mengkritisi|menyimpulkan|merefleksikan|memvalidasi|menanggapi|mempertahankan)\b/.test(norm)) {
+    return 5;
+  }
+  if (/\b(menganalisis|nganalisis|menelaah|membandingkan|menguraikan|menyelidiki|menghubungkan|membedah|membuktikan|menyintesis)\b/.test(norm)) {
+    return 4;
+  }
+  if (/\b(menerapkan|menggunakan|mengelompokkan|mengklasifikasikan|mendemonstrasikan|mempraktikkan|menentukan|memecahkan|menghitung|memilah)\b/.test(norm)) {
+    return 3;
+  }
+  if (/\b(menjelaskan|memahami|mengidentifikasi|menemukan|membedakan|menafsirkan|meringkas|merangkum|menceritakan)\b/.test(norm)) {
+    return 2;
+  }
+  return 1;
+}
+
+function normalizeTpCore(raw: string): string {
+  return (raw || '')
+    .replace(/^peserta\s+didik\s+(?:diharapkan\s+)?(?:mampu|dapat)\s+/i, '')
+    .replace(/^(?:siswa|murid)\s+(?:diharapkan\s+)?(?:mampu|dapat)\s+/i, '')
+    .replace(/^(?:mampu|dapat)\s+/i, '')
+    .replace(/\bnganalisis\b/gi, 'menganalisis')
+    .replace(/\s+/g, ' ')
+    .replace(/[.,;:]+$/, '')
+    .trim();
+}
+
+function extractIndicatorHint(indicators?: string): string {
+  if (!indicators) return '';
+  const cleaned = indicators
+    .split(/[\n;•]+/)
+    .map((line) => line.replace(/^\d+[.)]\s*|^[-*]\s*/, '').trim())
+    .filter((line) => line.length >= 6 && line.length <= 90);
+  if (cleaned.length === 0) return '';
+  return cleaned.slice(0, 2).join(' serta ').toLowerCase();
+}
+
+function buildDepthStepFromTp(
+  tp: { code?: string; description: string; indicators?: string },
+  element: string,
+  bloom: number,
+  mat: string,
+): string {
+  const core = normalizeTpCore(tp.description).replace(/\s+(?:dengan|secara)\s+tepat$/i, '');
+  if (core.length < 8) return '';
+  const indicatorHint = extractIndicatorHint(tp.indicators);
+  const elLower = element.trim().toLowerCase();
+
+  let suffix = '';
+  if (indicatorHint && !core.toLowerCase().includes(indicatorHint.slice(0, 14))) {
+    suffix = ` dengan berfokus pada ${indicatorHint}`;
+  } else if (bloom <= 2) {
+    suffix = ` sebagai fondasi awal memahami ${mat}`;
+  } else if (bloom === 3) {
+    suffix = ` secara runtut sesuai konteks ${mat}`;
+  } else if (bloom === 4) {
+    suffix = ' secara cermat beserta alasan atau bukti pendukungnya';
+  } else if (bloom === 5) {
+    suffix = ' secara logis berdasarkan bukti dan pemahaman utuh';
+  } else if (elLower.includes('menulis')) {
+    suffix = ' sesuai struktur, kaidah kebahasaan, dan kerapian penyajian';
+  } else if (elLower.includes('bicara') || elLower.includes('presentasi')) {
+    suffix = ' secara runtut, santun, dan terbuka terhadap tanggapan audiens';
+  } else {
+    suffix = ' secara utuh, terstruktur, dan bertanggung jawab';
+  }
+
+  // Keep sentence rich yet crisp without sounding repetitive
+  const combined = core.length > 135 ? core : `${core}${suffix}`;
+  return ensurePeriod(capitalize(combined));
+}
+
+function buildFoundationStep(biKey: BiElementKey | null, mat: string, element: string): string {
+  if (biKey === 'menyimak') {
+    return ensurePeriod(
+      `Mengenal dan menjelaskan konsep dasar, tujuan komunikatif, struktur umum, serta ciri kebahasaan ${mat} sebagai bekal menyimak teks aural`,
+    );
+  }
+  if (biKey === 'membaca') {
+    return ensurePeriod(
+      `Mengenal dan menjelaskan pengertian, fungsi, struktur umum, serta karakteristik ${mat} sebelum menelaah isi bacaan atau tayangan`,
+    );
+  }
+  if (biKey === 'berbicara') {
+    return ensurePeriod(
+      `Mengidentifikasi tujuan komunikasi, pokok gagasan, dan etika berbicara yang tepat untuk membahas ${mat} di depan audiens`,
+    );
+  }
+  if (biKey === 'menulis') {
+    return ensurePeriod(
+      `Mengenal karakteristik, tujuan, struktur, dan kaidah kebahasaan ${mat} sebagai acuan awal sebelum merancang tulisan`,
+    );
+  }
+  return ensurePeriod(
+    element.trim()
+      ? `Mengenal dan menjelaskan konsep dasar, ruang lingkup, serta tujuan pembelajaran ${mat} pada elemen ${element.trim().toLowerCase()}`
+      : `Mengenal dan menjelaskan konsep dasar serta ruang lingkup utama ${mat} sebagai fondasi pembelajaran`,
+  );
+}
+
+function buildBridgeStep(biKey: BiElementKey | null, mat: string): string {
+  if (biKey === 'menyimak') {
+    return ensurePeriod(
+      `Mengidentifikasi isu utama, fakta penting, dan gagasan pokok yang disampaikan pembicara dalam ${mat} yang didengar`,
+    );
+  }
+  if (biKey === 'membaca') {
+    return ensurePeriod(
+      `Mengidentifikasi informasi tersurat dan fakta penting dalam ${mat} untuk memetakan isi pokok sebelum masuk ke analisis mendalam`,
+    );
+  }
+  if (biKey === 'berbicara') {
+    return ensurePeriod(
+      `Mengelompokkan poin gagasan, fakta pendukung, dan alur penyampaian lisan yang runtut terkait ${mat}`,
+    );
+  }
+  if (biKey === 'menulis') {
+    return ensurePeriod(
+      `Merancang kerangka tulisan serta mengumpulkan data atau informasi pendukung yang relevan untuk mengembangkan ${mat}`,
+    );
+  }
+  return ensurePeriod(
+    `Mengidentifikasi unsur penting dan mengelompokkan konsep-konsep utama dalam ${mat} sebagai jembatan menuju analisis`,
+  );
+}
+
+function buildClosingStep(biKey: BiElementKey | null, mat: string, element: string): string {
+  if (biKey === 'menyimak') {
+    return ensurePeriod(
+      `Mengevaluasi keberimbangan informasi dan menyimpulkan pesan atau makna tersirat dari keseluruhan simakan ${mat}`,
+    );
+  }
+  if (biKey === 'membaca') {
+    return ensurePeriod(
+      `Mengevaluasi ketepatan informasi serta menyimpulkan gagasan utama dan pesan penting dari ${mat} secara menyeluruh`,
+    );
+  }
+  if (biKey === 'berbicara') {
+    return ensurePeriod(
+      `Menanggapi pertanyaan dan masukan secara argumentatif lalu merefleksikan kejelasan penyampaian ${mat} secara lisan`,
+    );
+  }
+  if (biKey === 'menulis') {
+    return ensurePeriod(
+      `Menyunting, merevisi, dan memfinalisasi karya ${mat} dari segi isi, struktur, dan ejaan agar siap dipublikasikan`,
+    );
+  }
+  return ensurePeriod(
+    element.trim()
+      ? `Mengevaluasi dan menyimpulkan hasil pemahaman ${mat} secara utuh sesuai tuntutan elemen ${element.trim().toLowerCase()}`
+      : `Mengevaluasi dan menyimpulkan hasil pemahaman ${mat} secara utuh dan sistematis`,
+  );
+}
+
 /**
- * Generates concise, natural, process-oriented numbered ATP steps locally
- * without copying raw "Peserta didik mampu..." TP phrasing.
+ * Generates deeper, TP-grounded, process-oriented numbered ATP steps locally,
+ * logically ordered from EASY to DIFFICULT (Bloom C1-C2 -> C3-C4 -> C5-C6).
  */
 export function generateMatrixAtpLocally(params: {
   element: string;
   cpText: string;
   materialNames: string[];
-  tps: Array<{ code?: string; description: string }>;
+  tps: Array<{ code?: string; description: string; indicators?: string }>;
 }): string[] {
   const mat = cleanMaterialLabel(params.materialNames);
   const biKey = detectBiElementKey(params.element);
 
-  if (biKey === 'menyimak') {
+  const enrichedTps = params.tps
+    .filter((tp) => tp.description && tp.description.trim().length > 0)
+    .map((tp, originalIndex) => {
+      const descBloom = estimateBloomLevel(tp.description);
+      const bloom = descBloom > 1 ? descBloom : estimateBloomLevel(tp.indicators || '');
+      return { tp, originalIndex, bloom };
+    })
+    .sort((a, b) => a.bloom - b.bloom || a.originalIndex - b.originalIndex);
+
+  if (enrichedTps.length === 0) {
     return [
-      `Menjelaskan konsep dasar, tujuan, struktur, dan ciri kebahasaan ${mat}.`,
-      `Mengidentifikasi topik, informasi penting, dan gagasan utama dari ${mat} yang didengar.`,
-      `Menganalisis pandangan, arahan, serta argumen pendukung dalam ${mat} berbentuk teks aural.`,
-      `Menyimpulkan pesan dan makna tersirat berdasarkan keseluruhan simakan ${mat}.`,
+      buildFoundationStep(biKey, mat, params.element),
+      buildBridgeStep(biKey, mat),
+      ensurePeriod(`Menganalisis keterkaitan antarunsur serta penerapan konsep ${mat} dalam konteks nyata`),
+      buildClosingStep(biKey, mat, params.element),
     ];
   }
 
-  if (biKey === 'membaca') {
-    return [
-      `Menjelaskan pengertian, tujuan, dan karakteristik umum ${mat}.`,
-      `Mengidentifikasi informasi tersurat dan tersirat dari ${mat} yang dibaca atau dipirsa.`,
-      `Menganalisis struktur, penggunaan bahasa, serta keterkaitan antarbagian dalam ${mat}.`,
-      `Mengevaluasi dan menyimpulkan gagasan utama serta pesan penting dari ${mat}.`,
-    ];
+  const steps: string[] = [];
+  const usedSignatures = new Set<string>();
+  const pushUnique = (sentence: string) => {
+    const clean = sentence.trim();
+    if (!clean) return;
+    const sig = clean.toLowerCase().slice(0, 42);
+    if (usedSignatures.has(sig)) return;
+    usedSignatures.add(sig);
+    steps.push(clean);
+  };
+
+  // 1. Add foundation (C1-C2 · Mudah) only when TPs start above basic comprehension
+  const minBloom = enrichedTps[0].bloom;
+  const maxBloom = enrichedTps[enrichedTps.length - 1].bloom;
+  if (minBloom >= 3) {
+    pushUnique(buildFoundationStep(biKey, mat, params.element));
   }
 
-  if (biKey === 'berbicara') {
-    return [
-      `Menyiapkan poin gagasan, fakta, dan argumen pendukung berdasarkan ${mat}.`,
-      `Menyusun alur penyampaian lisan yang runtut, santun, dan sesuai audiens.`,
-      `Menyampaikan hasil telaah atau pendapat terkait ${mat} dengan intonasi dan artikulasi jelas.`,
-      `Menanggapi pertanyaan dan masukan secara logis serta merefleksikan penampilan presentasi.`,
-    ];
+  // 2. Add bridging scaffolding (C2-C3) if TPs jump straight into analysis/evaluation/creation
+  if (minBloom >= 4) {
+    pushUnique(buildBridgeStep(biKey, mat));
   }
 
-  if (biKey === 'menulis') {
-    return [
-      `Mengidentifikasi karakteristik, struktur, dan kaidah kebahasaan ${mat} sebagai acuan menulis.`,
-      `Merancang kerangka dan mengumpulkan bahan atau data pendukung sesuai topik ${mat}.`,
-      `Menyusun draf ${mat} secara padu, logis, dan sesuai struktur serta ejaan yang baku.`,
-      `Menyunting, merevisi, dan memfinalisasi karya ${mat} agar siap dipublikasikan.`,
-    ];
-  }
-
-  // Generic process-oriented sequence for any other subject / custom element
-  const steps: string[] = [
-    `Menjelaskan konsep dasar dan ruang lingkup ${mat} sesuai konteks pembelajaran.`,
-    `Mengidentifikasi ciri, unsur utama, atau informasi penting yang berkaitan dengan ${mat}.`,
-  ];
-
-  // Derive 1-2 middle operational steps from active TPs without copying "Peserta didik mampu..."
-  const seenVerbs = new Set<string>(['menjelaskan', 'mengidentifikasi']);
-  params.tps.slice(0, 3).forEach((tp) => {
-    const stripped = tp.description
-      .replace(/^peserta\s+didik\s+(?:mampu|dapat)\s+/i, '')
-      .replace(/^(?:siswa|murid)\s+(?:mampu|dapat)\s+/i, '')
-      .replace(/^(?:mampu|dapat)\s+/i, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (stripped.length < 10) return;
-    const firstWord = stripped.split(/\s+/)[0].toLowerCase().replace(/[^a-z]/g, '');
-    if (!firstWord || seenVerbs.has(firstWord)) return;
-    seenVerbs.add(firstWord);
-    const concise = stripped.length > 110 ? `${stripped.slice(0, 107).replace(/\s+\S*$/, '')}` : stripped;
-    steps.push(ensurePeriod(capitalize(concise)));
+  // 3. Direct deeper steps derived from EVERY active TP, ordered Easy -> Difficult
+  enrichedTps.forEach(({ tp, bloom }) => {
+    const step = buildDepthStepFromTp(tp, params.element, bloom, mat);
+    pushUnique(step);
   });
 
-  if (steps.length < 3) {
-    steps.push(`Menganalisis penerapan konsep ${mat} untuk memecahkan persoalan sederhana secara runtut.`);
+  // 4. Add closing evaluation/synthesis/refinement step when not yet reaching C5-C6
+  if (maxBloom < 5) {
+    pushUnique(buildClosingStep(biKey, mat, params.element));
+  } else if (steps.length < 4 && biKey === 'menulis') {
+    pushUnique(buildClosingStep(biKey, mat, params.element));
   }
-  steps.push(
-    params.element.trim()
-      ? `Menyimpulkan dan mengomunikasikan hasil pemahaman ${mat} sesuai elemen ${params.element.trim().toLowerCase()}.`
-      : `Menyimpulkan dan mengomunikasikan hasil pemahaman ${mat} secara jelas dan tepat.`,
-  );
 
-  return steps.slice(0, 5);
+  return steps.slice(0, 10);
 }

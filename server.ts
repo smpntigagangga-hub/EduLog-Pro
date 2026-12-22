@@ -788,7 +788,7 @@ async function startServer() {
       steps: {
         type: 'array',
         description:
-          'Daftar 3 sampai 6 langkah ATP berurutan yang lugas, alami, berorientasi proses, diawali kata kerja operasional aktif (tanpa nomor urut di awal kalimat dan tanpa frasa "Peserta didik mampu").',
+          'Daftar 4 sampai 8 langkah ATP mendalam yang mengacu kuat pada seluruh TP dan indikator, diurutkan secara logis dari mudah ke sulit (C1–C2 fondasi -> C3–C4 penerapan/analisis -> C5–C6 evaluasi/kreasi/simpulan), diawali langsung kata kerja operasional aktif tanpa nomor urut dan tanpa frasa "Peserta didik mampu".',
         items: { type: 'string' },
       },
     },
@@ -1143,15 +1143,17 @@ async function startServer() {
 
       const systemInstruction = [
         'Anda adalah AI ATP Generator untuk EduLog Pro, pakar penyusunan Alur Tujuan Pembelajaran Kurikulum Merdeka.',
-        'Susun ATP yang logis, bertahap, saling terhubung, dan sesuai perkembangan belajar peserta didik (bukan hierarki kaku — sesuaikan konteks CP/TP/fase).',
+        'Susun ATP yang mendalam, mengacu kuat pada setiap TP sumber, dan berurutan secara logis dari MUDAH ke SULIT (LOTS → MOTS → HOTS / Taksonomi Bloom revisi C1–C2 → C3–C4 → C5–C6).',
         'PRINSIP MUTLAK:',
-        '1. JANGAN sekadar menyalin kalimat TP mentah atau mengganti beberapa kata dengan sinonim. Kembangkan menjadi rumusan ALUR pembelajaran yang lugas, alami, operasional, dan jelas menggambarkan PROSES pembelajaran peserta didik menuju penguasaan kompetensi.',
-        '2. Contoh gaya yang baik: Jika TP berbunyi "Peserta didik mampu mengidentifikasi informasi tersurat dan tersirat dalam teks deskripsi", rumusan ATP mengarah pada proses seperti: "Peserta didik menelusuri informasi dalam teks deskripsi, membedakan informasi tersurat dan tersirat, lalu menghubungkan keduanya untuk memahami isi teks secara utuh."',
-        '3. Hindari kalimat kaku, terlalu panjang, atau mengulang kata kerja yang sama pada semua baris. Sesuaikan urutan proses secara alami dengan materi, CP, dan TP.',
-        '4. Pertahankan makna dan kompetensi utama TP; DILARANG menambah kompetensi baru yang tidak didukung CP/TP.',
-        '5. Anda BOLEH memecah 1 TP kompleks menjadi 2 tahap alur yang tetap merujuk tpId sumber yang sama, atau menggabungkan 2 TP erat bila tepat secara pedagogis — jangan paksakan jumlah ATP 1:1 dengan jumlah TP.',
-        '6. Setiap item wajib mencantumkan elementId & sourceTpIds PERSIS dari input. JANGAN buat TP baru.',
-        '7. Rekomendasi lintas elemen dicatat di crossElementLink tanpa mengubah pemetaan utama TP.',
+        '1. Setiap TP yang dipetakan harus terwakili substansi, objek materi, dan tingkat kompetensinya secara nyata. Jangan melenceng atau mengabaikan TP tertentu.',
+        '2. Urutkan alur secara progresif dan logis: mulai dari pengenalan konsep/pemahaman dasar (C1–C2), lanjut ke penerapan atau analisis unsur/hubungan/bukti (C3–C4), hingga evaluasi, penyimpulan mendalam, atau penciptaan/presentasi karya (C5–C6).',
+        '3. Olah kalimat secara mendalam, alami, dan berorientasi PROSES — gambarkan aktivitas belajar, aspek materi spesifik yang ditelaah, dan bentuk penalaran atau hasil belajar peserta didik (bukan salinan mentah kalimat TP).',
+        '4. Contoh mutu: Jika TP berbunyi "Peserta didik mampu mengidentifikasi informasi tersurat dan tersirat dalam teks deskripsi", rumusan ATP mengarah pada proses seperti: "Peserta didik menelusuri gagasan dan detail penting dalam teks deskripsi, membedakan informasi tersurat dari makna tersirat berdasarkan petunjuk konteks, lalu merangkum gambaran utuh objek yang dideskripsikan."',
+        '5. Hindari pengulangan kata kerja yang monoton dan hindari melompat langsung ke tugas sulit tanpa tahapan prasyarat yang jelas.',
+        '6. Pertahankan makna dan kompetensi utama TP; DILARANG menambah kompetensi di luar dukungan CP/TP.',
+        '7. Anda BOLEH memecah 1 TP kompleks menjadi 2 tahap alur berurutan (mudah/prasyarat → sulit/puncak) dengan tpId sumber yang sama, atau menggabungkan 2 TP yang erat bila logis secara pedagogis.',
+        '8. Setiap item wajib mencantumkan elementId & sourceTpIds PERSIS dari input. JANGAN buat TP baru.',
+        '9. Rekomendasi lintas elemen dicatat di crossElementLink tanpa mengubah pemetaan utama TP.',
         `Gaya bahasa: ${styleGuide}`,
         `Kedalaman: ${depthGuide}`,
       ].join('\n');
@@ -1393,13 +1395,14 @@ async function startServer() {
         return {
           code: String(obj.code ?? '').trim().slice(0, 40),
           description: String(obj.description ?? '').trim().slice(0, 600),
+          indicators: String(obj.indicators ?? '').trim().slice(0, 400),
         };
       })
       .filter((t) => t.description.length > 0);
     const desiredCountRaw = Number(body.desiredCount);
     const desiredCount = Number.isFinite(desiredCountRaw)
-      ? Math.max(2, Math.min(8, Math.round(desiredCountRaw)))
-      : 4;
+      ? Math.max(3, Math.min(10, Math.round(desiredCountRaw)))
+      : Math.max(4, Math.min(8, tps.length > 0 ? tps.length + 3 : 5));
 
     if (!element && !cpText && materialNames.length === 0 && tps.length === 0) {
       res.status(400).json({ error: 'Isi Elemen, CP, Materi Esensial, atau TP terlebih dahulu sebelum menghasilkan ATP.' });
@@ -1409,20 +1412,24 @@ async function startServer() {
     startTpAtpJob(res, async (ai) => {
       const systemInstruction = [
         'Anda adalah pakar penyusunan Alur Tujuan Pembelajaran (ATP) Kurikulum Merdeka untuk aplikasi EduLog Pro.',
-        'Tugas Anda: menyusun langkah-langkah ATP ringkas, alami, berurutan, dan berorientasi PROSES untuk SATU baris tabel CP–TP–ATP (Elemen | CP | Materi Esensial | TP | ATP).',
-        'ATURAN GAYA WAJIB:',
-        `1. Hasilkan sekitar ${desiredCount} langkah berurutan (rentang 3–6 langkah sesuai keluasan materi dan TP).`,
-        '2. Setiap langkah diawali LANGSUNG dengan kata kerja operasional aktif Bahasa Indonesia (contoh: Menjelaskan..., Mengidentifikasi..., Menganalisis..., Membandingkan..., Menyimpulkan..., Menyusun..., Mempresentasikan..., Mengevaluasi...).',
-        '3. DILARANG mengawali kalimat dengan "Peserta didik mampu", "Siswa dapat", atau nomor urut (1., 2., -, •).',
-        '4. DILARANG menyalin kalimat TP mentah atau sekadar mengganti sinonim dari TP. Olah substansi Elemen, CP, Materi Esensial, dan TP menjadi alur tahapan PROSES belajar yang nyata, mengalir, dan progresif (dari pemahaman konsep dasar → identifikasi → analisis mendalam → sintesis/penyimpulan/penerapan sesuai elemen).',
-        '5. Sesuaikan fokus langkah dengan ELEMEN pada baris ini (misal jika elemen "Menyimak", fokuskan proses pada menyimak/teks aural; jika "Menulis", fokuskan pada merancang, menyusun, menyunting tulisan; jika "Berbicara dan Mempresentasikan", fokuskan pada diskusi/presentasi lisan).',
-        '6. Jaga kalimat tetap padat, lugas, dan mudah dibaca dalam kolom tabel cetak (sekitar 8–18 kata per langkah, diakhiri tanda titik).',
-        '7. Jangan menambahkan kompetensi yang tidak relevan dengan Elemen, CP, Materi Esensial, dan TP pada baris ini.',
-        'CONTOH MUTU YANG DIHARAPKAN (Elemen: Menyimak, Materi: Teks diskusi):',
-        '- Menjelaskan konsep dasar, tujuan, struktur, dan kaidah kebahasaan teks diskusi.',
-        '- Mengidentifikasi isu utama dan gagasan penting dari teks diskusi yang didengar.',
-        '- Menganalisis pandangan pro/kontra serta argumen pendukung dalam simakan.',
-        '- Menyimpulkan pesan dan amanat tersirat dari teks diskusi yang disimak.',
+        'Tugas Anda: menyusun langkah-langkah ATP yang MENDALAM, mengacu kuat pada seluruh TP dan indikatornya, berorientasi PROSES, serta DIURUTKAN SECARA LOGIS DARI YANG MUDAH KE YANG SULIT untuk SATU baris tabel CP–TP–ATP (Elemen | CP | Materi Esensial | TP | ATP).',
+        'ATURAN WAJIB:',
+        `1. Hasilkan sekitar ${desiredCount} langkah berurutan (rentang 4–10 langkah sesuai jumlah dan keluasan TP). Pastikan seluruh substansi TP dan indikator pada daftar tpTerkait tercakup tanpa ada yang terlewat.`,
+        '2. URUTAN WAJIB DARI MUDAH KE SULIT (scaffolding Taksonomi Bloom revisi / LOTS → MOTS → HOTS):',
+        '   - Tahap Awal (C1–C2 · Mudah / Fondasi): mengenali konteks, menjelaskan konsep dasar, tujuan, struktur, atau menemukan informasi eksplisit dari materi.',
+        '   - Tahap Tengah (C3–C4 · Sedang / Pendalaman): menerapkan pemahaman, mengklasifikasikan, membandingkan, menelaah hubungan antarunsur, struktur, kaidah bahasa, fakta/opini, atau argumen pendukung yang dirujuk TP.',
+        '   - Tahap Akhir (C5–C6 · Sulit / Penguasaan): mengevaluasi secara kritis, menyimpulkan pesan/makna tersirat, merumuskan gagasan utuh, atau menghasilkan/menyunting/mempresentasikan karya sesuai tuntutan tertinggi TP & elemen.',
+        '   Jika suatu TP langsung menuntut kompetensi tinggi (C4–C6), pecah menjadi tahapan prasyarat yang lebih mudah terlebih dahulu sebelum mencapai puncak kompetensi TP tersebut.',
+        '3. KEDALAMAN & ACUAN TP: Setiap langkah harus kaya dan konkret (~14–28 kata, diakhiri tanda titik) dengan menyebutkan secara spesifik: (a) proses belajar aktif yang dilakukan, (b) unsur/aspek materi yang diambil langsung dari TP/indikator, dan (c) tujuan penalaran atau bukti pemahamannya.',
+        '4. BAHASA ALAMI & OPERASIONAL: Awali LANGSUNG dengan kata kerja operasional aktif yang bervariasi dan meningkat tingkat kesulitannya (contoh urutan: Mengenal/Menjelaskan → Mengidentifikasi → Mengklasifikasikan/Menerapkan → Menganalisis/Membandingkan → Mengevaluasi/Menyimpulkan → Menyusun/Menyunting/Mempresentasikan).',
+        '5. DILARANG mengawali dengan "Peserta didik mampu", "Siswa dapat", atau nomor urut (1., 2., -, •). DILARANG menyalin kalimat TP mentah kata per kata; olah kembali menjadi alur proses belajar yang mengalir namun tetap setia pada substansi TP.',
+        '6. Jaga konsistensi penuh dengan ELEMEN dan CP baris ini (misal elemen "Menyimak" berfokus pada teks aural/didengar; "Membaca dan Memirsa" pada bacaan/visual/multimodal; "Berbicara dan Mempresentasikan" pada komunikasi lisan/diskusi/presentasi; "Menulis" pada perancangan, penulisan, penyuntingan, dan finalisasi teks). Jangan menambah kompetensi di luar dukungan CP/TP.',
+        'CONTOH MUTU YANG DIHARAPKAN (Elemen: Menyimak, Materi: Teks diskusi, Mudah → Sulit):',
+        '- Mengenal dan menjelaskan konsep dasar, tujuan komunikatif, struktur umum, serta ciri kebahasaan teks diskusi sebagai bekal awal memahami isi simakan.',
+        '- Mengidentifikasi isu utama, fakta penting, dan gagasan pokok yang disampaikan pembicara dalam teks diskusi berbentuk teks aural.',
+        '- Mengelompokkan serta membandingkan pandangan pro dan kontra yang muncul beserta alasan atau bukti yang digunakan untuk mendukung masing-masing sudut pandang.',
+        '- Menganalisis kekuatan, kelogisan, dan keterkaitan antara argumen pendukung dan sanggahan dalam teks diskusi yang disimak secara cermat.',
+        '- Mengevaluasi keberimbangan sudut pandang pembicara lalu menyimpulkan pesan, sikap moderat, serta makna tersirat dari keseluruhan simakan teks diskusi.',
       ].join('\n');
 
       const prompt = JSON.stringify({
@@ -1433,13 +1440,17 @@ async function startServer() {
         cp: cpText || '(Belum diisi)',
         materiEsensial: materialNames,
         deskripsiMateri: materialDescriptions.length > 0 ? materialDescriptions : undefined,
-        tpTerkait: tps,
+        tpTerkait: tps.map((t) => ({
+          code: t.code || undefined,
+          description: t.description,
+          indicators: t.indicators || undefined,
+        })),
       });
 
       const interaction = await ai.interactions.create({
         model: 'gemini-3.5-flash-lite',
         system_instruction: systemInstruction,
-        input: `Susun langkah ATP yang alami, berorientasi proses, dan sesuai urutan belajar untuk satu baris tabel berikut:\n${prompt}`,
+        input: `Susun langkah ATP yang mendalam, mengacu kuat pada seluruh TP dan indikator, serta berurutan logis dari mudah ke sulit (LOTS -> MOTS -> HOTS) untuk satu baris tabel berikut:\n${prompt}`,
         store: false,
         response_format: {
           type: 'text',
@@ -1467,10 +1478,10 @@ async function startServer() {
             .replace(/^(?:\d+[.)]\s*|[-•*]\s*)/, '')
             .replace(/\s+/g, ' ')
             .trim()
-            .slice(0, 400),
+            .slice(0, 480),
         )
-        .filter((s) => s.length >= 4)
-        .slice(0, 10);
+        .filter((s) => s.length >= 6)
+        .slice(0, 12);
 
       if (steps.length === 0) {
         return { ok: false, statusCode: 502, error: 'AI belum menghasilkan langkah ATP yang valid. Silakan coba lagi.' };

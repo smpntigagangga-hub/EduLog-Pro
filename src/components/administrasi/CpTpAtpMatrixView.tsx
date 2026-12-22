@@ -600,7 +600,11 @@ export function CpTpAtpMatrixView({
       element: row.element,
       cpText: row.cpText,
       materialNames: matNames,
-      tps: activeTps.map((tp) => ({ code: tp.code, description: tp.description })),
+      tps: activeTps.map((tp) => ({
+        code: tp.code,
+        description: tp.description,
+        indicators: tp.indicators || '',
+      })),
     });
     updateRow(row.id, (r) => ({ ...r, atpSteps: steps }));
     setUsingLocalMode(true);
@@ -685,10 +689,14 @@ export function CpTpAtpMatrixView({
         cpText: row.cpText,
         materialNames: matNames,
         materialDescriptions: matObjs.map((m) => m.description || '').filter(Boolean),
-        tps: activeTps.map((tp) => ({ code: tp.code, description: tp.description })),
-        desiredCount: Math.max(3, Math.min(6, activeTps.length >= 3 ? activeTps.length + 1 : 4)),
+        tps: activeTps.map((tp) => ({
+          code: tp.code,
+          description: tp.description,
+          indicators: tp.indicators || '',
+        })),
+        desiredCount: Math.max(4, Math.min(8, activeTps.length > 0 ? activeTps.length + 3 : 5)),
       },
-      (sec) => setGenProgressText(`Menyusun ATP alami dengan AI... (${sec} dtk)`),
+      (sec) => setGenProgressText(`Menyusun ATP mendalam dari mudah ke sulit... (${sec} dtk)`),
       controller.signal,
     );
 
@@ -868,7 +876,7 @@ export function CpTpAtpMatrixView({
               <AutoSaveIndicator status={saveStatus} lastSavedAt={lastSavedAt} />
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Elemen & CP diisi manual → Materi Esensial dipilih dari Kelola Materi Pembelajaran → TP otomatis disaring AI sesuai elemen → ATP dihasilkan AI yang alami & berorientasi proses.
+              Elemen & CP diisi manual → Materi Esensial dipilih dari Kelola Materi Pembelajaran → TP otomatis disaring AI sesuai elemen → ATP disusun mendalam mengacu TP secara urut (mudah ke sulit).
             </p>
           </div>
 
