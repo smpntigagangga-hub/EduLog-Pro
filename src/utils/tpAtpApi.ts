@@ -11,9 +11,34 @@ export interface TpAtpJobPollError {
 
 export type TpAtpApiResponse<T> = TpAtpJobPollResult<T> | TpAtpJobPollError;
 
+function resolveApiUrl(path: string): string {
+  const rawBase =
+    typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL
+      ? String(import.meta.env.VITE_API_BASE_URL)
+      : '';
+  const base = rawBase.trim().replace(/\/+$/, '');
+  return base ? `${base}${path}` : path;
+}
+
+function getCurrentHost(): string {
+  try {
+    return typeof window !== 'undefined' ? window.location.hostname : '';
+  } catch {
+    return '';
+  }
+}
+
 function friendlyHttpError(status: number, fallback: string): string {
   if (status === 405) {
-    return 'Server tidak mendukung permintaan POST pada endpoint AI (HTTP 405). Jika aplikasi diakses dari hosting statis (misalnya GitHub Pages), gunakan server EduLog Pro yang aktif atau lanjutkan secara manual.';
+    const host = getCurrentHost();
+    const hostLabel = host ? ` (${host})` : '';
+    if (host.endsWith('.github.io')) {
+      return `Hosting statis GitHub Pages${hostLabel} tidak menjalankan server backend Node.js untuk permintaan POST AI (HTTP 405). Buka EduLog Pro melalui URL server AI Studio/Node.js yang aktif untuk memakai fitur AI, atau lanjutkan pemetaan TP dan penyusunan ATP secara manual.`;
+    }
+    if (host.includes('ais-pre-')) {
+      return `Endpoint AI belum aktif pada tautan Shared App ini${hostLabel} (HTTP 405). Klik tombol Publish ulang di AI Studio agar server backend terbaru berjalan, atau buka melalui pratinjau editor AI Studio. Seluruh fitur manual tetap berfungsi penuh.`;
+    }
+    return `Server${hostLabel} tidak mendukung permintaan POST pada endpoint AI (HTTP 405). Pastikan EduLog Pro dijalankan melalui server Node.js (server.ts), bukan hosting statis. Anda tetap dapat memetakan TP dan menyusun ATP secara manual.`;
   }
   if (status === 503) {
     return fallback || 'Layanan AI belum dikonfigurasi pada server ini. Anda tetap dapat memetakan TP dan menyusun ATP secara manual.';
@@ -28,10 +53,15 @@ export async function runTpAtpAsyncJob<T>(
   signal?: AbortSignal,
 ): Promise<TpAtpApiResponse<T>> {
   const startedAt = Date.now();
+  const isCrossOrigin =
+    typeof import.meta !== 'undefined' && Boolean(import.meta.env?.VITE_API_BASE_URL?.trim());
+  const credentials: RequestCredentials = isCrossOrigin ? 'omit' : 'same-origin';
+
   try {
-    const startRes = await fetch(startUrl, {
+    const startRes = await fetch(resolveApiUrl(startUrl), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      credentials,
       body: JSON.stringify(payload),
       signal,
     });
@@ -44,6 +74,10 @@ export async function runTpAtpAsyncJob<T>(
         // non-JSON response
       }
       return { ok: false, error: friendlyHttpError(startRes.status, msg) };
+    }
+    const startCt = startRes.headers.get('content-type') || '';
+    if (!startCt.includes('application/json')) {
+      return { ok: false, error: friendlyHttpError(405, '') };
     }
     const { jobId } = (await startRes.json()) as { jobId?: string };
     if (!jobId) {
@@ -60,7 +94,10 @@ export async function runTpAtpAsyncJob<T>(
       if (signal?.aborted) {
         return { ok: false, error: 'Proses AI dibatalkan oleh pengguna.' };
       }
-      const pollRes = await fetch(`/api/tp-atp/job/${encodeURIComponent(jobId)}`, { signal });
+      const pollRes = await fetch(resolveApiUrl(`/api/tp-atp/job/${encodeURIComponent(jobId)}`), {
+        credentials,
+        signal,
+      });
       if (!pollRes.ok) {
         let msg = '';
         try {
@@ -70,6 +107,10 @@ export async function runTpAtpAsyncJob<T>(
           // ignore
         }
         return { ok: false, error: friendlyHttpError(pollRes.status, msg) };
+      }
+      const pollCt = pollRes.headers.get('content-type') || '';
+      if (!pollCt.includes('application/json')) {
+        return { ok: false, error: friendlyHttpError(405, '') };
       }
       const pollData = (await pollRes.json()) as {
         status?: 'processing' | 'done' | 'error';

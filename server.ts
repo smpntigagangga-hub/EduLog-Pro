@@ -1345,6 +1345,17 @@ async function startServer() {
     }
   });
 
+  app.get('/api/tp-atp/status', (_req, res) => {
+    res.json({
+      ok: true,
+      aiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    });
+  });
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'Endpoint API tidak ditemukan pada server ini.' });
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -1356,7 +1367,7 @@ async function startServer() {
     const distDir = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distDir)) {
       app.use(express.static(distDir));
-      app.get('/{*splat}', (_req, res) => {
+      app.get('*', (_req, res) => {
         res.sendFile(path.join(distDir, 'index.html'));
       });
     }
