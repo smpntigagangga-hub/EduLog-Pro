@@ -42,6 +42,11 @@ import { AdminView } from './components/AdminView';
 import { BkView, type BkAttendanceRow } from './components/BkView';
 import { F4PrintModal } from './components/F4PrintModal';
 import { ConfirmModal, ToastContainer, type ToastItem, type ToastType } from './components/Toast';
+import { mapExtractedToLegacyEvent } from './utils/calendarAnalyzerEngine';
+import {
+  deleteCalendarFileFromCloud,
+  deleteFileFromIndexedDb,
+} from './utils/calendarFileDb';
 import {
   ADMIN_EMAIL,
   createSafeId,
@@ -52,6 +57,7 @@ import {
   type AppDataSnapshot,
   type AttendanceSheet,
   type BkCase,
+  type CalendarAnalysisRecord,
   type CurriculumPlan,
   type DocumentRevision,
   type DocumentTemplate,
@@ -67,6 +73,7 @@ import {
   type PrintDocType,
   type SchoolCalendar,
   type SchoolClass,
+  type Semester,
   type Student,
   type StudentGrade,
   type TeacherCalendarEvent,
@@ -328,10 +335,16 @@ function EduLogApp() {
   const userSchoolId = useMemo(() => resolveSchoolId(currentUser), [currentUser]);
   const visibleCalendars = useMemo(
     () =>
-      (snapshot.schoolCalendars || []).filter(
-        (c) => currentUser?.role === 'admin' || c.schoolId === userSchoolId,
+      (snapshot.schoolCalendars || []).filter((c) =>
+        currentUser?.role === 'admin'
+          ? true
+          : c.schoolId === userSchoolId && c.status === 'published',
       ),
     [snapshot.schoolCalendars, currentUser, userSchoolId],
+  );
+  const visibleAnalyses = useMemo(
+    () => (currentUser?.role === 'admin' ? snapshot.calendarAnalyses || [] : []),
+    [snapshot.calendarAnalyses, currentUser],
   );
   const userPersonalEvents = useMemo(
     () =>
@@ -1550,6 +1563,166 @@ function EduLogApp() {
     );
   };
 
+  const handleSaveCalendarAnalysis = async (record: CalendarAnalysisRecord) => {
+    if (!currentUser || currentUser.role !== 'admin') {
+      notify('error', 'Hanya Admin sekolah yang dapat menyimpan analisis kalender.');
+      return;
+    }
+    const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+      ...prev,
+      calendarAnalyses: upsertArrayItem(prev.calendarAnalyses, record),
+    });
+    if (mode === 'cloud') {
+      await cloudPutDoc('calendarAnalyses', record);
+      setSnapshot(apply);
+    } else {
+      updateLocal(apply);
+    }
+  };
+
+  const handleApproveCalendarAnalysis = async (
+    record: CalendarAnalysisRecord,
+    targetSemester: Semester,
+    startDate: string,
+    endDate: string,
+    previousCalendar: SchoolCalendar | null,
+  ) => {
+    if (!currentUser || currentUser.role !== 'admin') {
+      notify('error', 'Hanya Admin sekolah yang dapat mengesahkan kalender resmi.');
+      return;
+    }
+    const now = new Date().toISOString();
+    const mappedEvents = record.extractedEvents
+      .filter((e) => e.semester === 'Tahunan' || e.semester === targetSemester)
+      .filter((e) => e.startDate && e.name.trim())
+      .map(mapExtractedToLegacyEvent)
+      .sort((a, b) => a.startDate.localeCompare(b.startDate))
+      .slice(0, 150);
+
+    const nextVersion = previousCalendar ? previousCalendar.version + 1 : 1;
+    const calId = previousCalendar?.id || createSafeId('cal');
+    const summary = record.revisionNote?.trim()
+      ? `Pengesahan AI Calendar Analyzer v${nextVersion}: ${record.revisionNote.trim()}`
+      : `Pengesahan Kalender Resmi v${nextVersion} dari dokumen ${record.fileName}`;
+
+    const publishedCal: SchoolCalendar = {
+      id: calId,
+      schoolId: record.schoolId,
+      schoolName: record.schoolName,
+      academicYear: record.academicYear,
+      semester: targetSemester,
+      startDate,
+      endDate,
+      schoolDays:
+        record.calcConfig.schoolDays.length > 0
+          ? [...record.calcConfig.schoolDays].sort((a, b) => a - b)
+          : [1, 2, 3, 4, 5],
+      status: 'published',
+      version: nextVersion,
+      changeSummary: summary,
+      events: mappedEvents,
+      updatedByUid: currentUser.uid,
+      updatedByName: currentUser.fullName,
+      approvalStatus: 'approved',
+      approvedByUid: currentUser.uid,
+      approvedByName: currentUser.fullName,
+      approvedAt: now,
+      analysisId: record.id,
+      sourceFileName: record.fileName,
+      calcConfig: record.calcConfig,
+      createdAt: previousCalendar?.createdAt || now,
+      updatedAt: now,
+    };
+
+    const approvedRecord: CalendarAnalysisRecord = {
+      ...record,
+      analysisStatus: 'approved',
+      linkedCalendarId: publishedCal.id,
+      version: nextVersion,
+      updatedAt: now,
+    };
+
+    const supersededList = (snapshot.calendarAnalyses || []).filter(
+      (a) =>
+        a.id !== approvedRecord.id &&
+        a.schoolId === approvedRecord.schoolId &&
+        a.linkedCalendarId === publishedCal.id &&
+        a.analysisStatus === 'approved',
+    );
+
+    const apply = (prev: AppDataSnapshot): AppDataSnapshot => {
+      const nextAnalyses = upsertArrayItem(prev.calendarAnalyses, approvedRecord).map((a) =>
+        supersededList.some((s) => s.id === a.id)
+          ? { ...a, analysisStatus: 'superseded' as const, updatedAt: now }
+          : a,
+      );
+      return {
+        ...prev,
+        schoolCalendars: upsertArrayItem(prev.schoolCalendars, publishedCal),
+        calendarAnalyses: nextAnalyses,
+      };
+    };
+
+    if (mode === 'cloud') {
+      await cloudPutDoc('schoolCalendars', publishedCal);
+      await cloudPutDoc('calendarAnalyses', approvedRecord);
+      for (const oldA of supersededList) {
+        await cloudPutDoc('calendarAnalyses', {
+          ...oldA,
+          analysisStatus: 'superseded',
+          updatedAt: now,
+        });
+      }
+      setSnapshot(apply);
+      await appendCloudAuditLog(
+        currentUser,
+        'APPROVE_CALENDAR',
+        publishedCal.id,
+        `Mengesahkan kalender TA ${publishedCal.academicYear} Semester ${publishedCal.semester} v${nextVersion} dari ${record.fileName}.`,
+      );
+    } else {
+      updateLocal(apply);
+      addLocalAudit(
+        currentUser,
+        'APPROVE_CALENDAR',
+        publishedCal.id,
+        `Mengesahkan kalender TA ${publishedCal.academicYear} Semester ${publishedCal.semester} v${nextVersion} dari ${record.fileName}.`,
+      );
+    }
+
+    await appendRevision('kalender', publishedCal.id, publishedCal.version, summary);
+    notify(
+      'success',
+      `Kalender Pendidikan TA ${publishedCal.academicYear} Semester ${publishedCal.semester} (v${nextVersion}) resmi disahkan dan tersedia untuk seluruh guru.`,
+    );
+  };
+
+  const handleDeleteCalendarAnalysis = async (
+    id: string,
+    storagePath?: string,
+    localFileId?: string,
+  ) => {
+    if (!currentUser || currentUser.role !== 'admin') return;
+    if (mode === 'cloud') {
+      await cloudDeleteDoc('calendarAnalyses', id);
+      if (storagePath) {
+        await deleteCalendarFileFromCloud(storagePath).catch((err) =>
+          console.warn('Could not remove cloud storage file:', err),
+        );
+      }
+    }
+    if (localFileId) {
+      await deleteFileFromIndexedDb(localFileId).catch(() => {});
+    }
+    const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+      ...prev,
+      calendarAnalyses: (prev.calendarAnalyses || []).filter((a) => a.id !== id),
+    });
+    if (mode === 'cloud') setSnapshot(apply);
+    else updateLocal(apply);
+    notify('info', 'Riwayat analisis kalender dihapus.');
+  };
+
   const handleSavePersonalEvent = async (ev: TeacherCalendarEvent) => {
     const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
       ...prev,
@@ -2054,12 +2227,14 @@ function EduLogApp() {
         {activeTab === 'administrasi' && currentUser.role !== 'bk' && (
           <AdministrasiGuruHub
             user={currentUser}
+            mode={mode === 'cloud' ? 'cloud' : 'demo'}
             activeClass={activeClass}
             userClasses={userClasses}
             tps={classTps}
             grades={userGrades}
             journals={userJournals}
             schoolCalendars={visibleCalendars}
+            calendarAnalyses={visibleAnalyses}
             teacherCalendarEvents={userPersonalEvents}
             effectiveWeeks={userEffectiveWeeks}
             curriculumPlans={userCurriculumPlans}
@@ -2069,6 +2244,9 @@ function EduLogApp() {
             adminArchives={userArchives}
             documentRevisions={visibleRevisions}
             onSaveCalendar={handleSaveCalendar}
+            onSaveAnalysis={handleSaveCalendarAnalysis}
+            onApproveAnalysis={handleApproveCalendarAnalysis}
+            onDeleteAnalysis={handleDeleteCalendarAnalysis}
             onSavePersonalEvent={handleSavePersonalEvent}
             onDeletePersonalEvent={handleDeletePersonalEvent}
             onSaveEffectiveWeekPlan={handleSaveEffectiveWeekPlan}

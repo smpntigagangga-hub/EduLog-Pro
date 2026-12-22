@@ -350,7 +350,7 @@ service cloud.firestore {
 
     function isValidSchoolCalendar(data) {
       return data.keys().hasAll(['id', 'schoolId', 'schoolName', 'academicYear', 'semester', 'startDate', 'endDate', 'schoolDays', 'status', 'version', 'events', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'schoolId', 'schoolName', 'academicYear', 'semester', 'startDate', 'endDate', 'schoolDays', 'status', 'version', 'changeSummary', 'events', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'schoolId', 'schoolName', 'academicYear', 'semester', 'startDate', 'endDate', 'schoolDays', 'status', 'version', 'changeSummary', 'events', 'updatedByUid', 'updatedByName', 'approvalStatus', 'approvedByUid', 'approvedByName', 'approvedAt', 'analysisId', 'sourceFileName', 'calcConfig', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidSchoolId(data.schoolId)
         && data.schoolName is string && data.schoolName.size() >= 1 && data.schoolName.size() <= 160
@@ -363,10 +363,67 @@ service cloud.firestore {
         && data.status in ['draft', 'published']
         && isValidNumberRange(data.version, 1, 10000)
         && (!('changeSummary' in data) || (data.changeSummary is string && data.changeSummary.size() <= 500))
-        && data.events is list && data.events.size() <= 120
+        && data.events is list && data.events.size() <= 150
         && (data.events.size() == 0 || data.events[0] is map)
         && isValidId(data.updatedByUid)
         && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 120
+        && (!('approvalStatus' in data) || data.approvalStatus in ['not_uploaded', 'processing', 'analyzed', 'needs_verification', 'awaiting_approval', 'approved', 'rejected', 'superseded'])
+        && (!('approvedByUid' in data) || (data.approvedByUid is string && data.approvedByUid.size() <= 128))
+        && (!('approvedByName' in data) || (data.approvedByName is string && data.approvedByName.size() <= 120))
+        && (!('approvedAt' in data) || isValidIsoDate(data.approvedAt))
+        && (!('analysisId' in data) || (data.analysisId is string && data.analysisId.size() <= 160))
+        && (!('sourceFileName' in data) || (data.sourceFileName is string && data.sourceFileName.size() <= 200))
+        && (!('calcConfig' in data) || data.calcConfig is map)
+        && isValidIsoDate(data.createdAt)
+        && isValidIsoDate(data.updatedAt);
+    }
+
+    function isValidCalendarAnalysisRecord(data) {
+      return data.keys().hasAll(['id', 'schoolId', 'schoolName', 'fileName', 'fileSize', 'mimeType', 'fileExt', 'storageMode', 'uploadedByUid', 'uploadedByName', 'uploadedAt', 'academicYear', 'semesterScope', 'semesterSpans', 'extractedEvents', 'conflicts', 'warnings', 'calcConfig', 'analysisStatus', 'version', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'schoolId', 'schoolName', 'fileName', 'fileSize', 'mimeType', 'fileExt', 'storageMode', 'storagePath', 'downloadUrl', 'localFileId', 'pageCount', 'uploadedByUid', 'uploadedByName', 'uploadedAt', 'issuerName', 'region', 'academicYear', 'semesterScope', 'schoolYearStart', 'schoolYearEnd', 'semesterSpans', 'extractedEvents', 'conflicts', 'warnings', 'rawAiSummary', 'calcConfig', 'analysisStatus', 'reviewedByUid', 'reviewedByName', 'reviewedAt', 'approvedByUid', 'approvedByName', 'approvedAt', 'rejectionNote', 'revisionNote', 'version', 'previousCalendarId', 'linkedCalendarId', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidSchoolId(data.schoolId)
+        && data.schoolName is string && data.schoolName.size() >= 1 && data.schoolName.size() <= 160
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200
+        && isValidNumberRange(data.fileSize, 0, 10485760)
+        && data.mimeType is string && data.mimeType.size() <= 120
+        && data.fileExt is string && data.fileExt.size() <= 16
+        && data.storageMode in ['firebase_storage', 'indexeddb']
+        && (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 320))
+        && (!('downloadUrl' in data) || (data.downloadUrl is string && data.downloadUrl.size() <= 1000))
+        && (!('localFileId' in data) || (data.localFileId is string && data.localFileId.size() <= 160))
+        && (!('pageCount' in data) || isValidNumberRange(data.pageCount, 0, 500))
+        && isValidId(data.uploadedByUid)
+        && data.uploadedByName is string && data.uploadedByName.size() >= 1 && data.uploadedByName.size() <= 120
+        && isValidIsoDate(data.uploadedAt)
+        && (!('issuerName' in data) || (data.issuerName is string && data.issuerName.size() <= 160))
+        && (!('region' in data) || (data.region is string && data.region.size() <= 120))
+        && data.academicYear is string && data.academicYear.size() >= 4 && data.academicYear.size() <= 20
+        && data.semesterScope in ['Ganjil', 'Genap', 'Tahunan']
+        && (!('schoolYearStart' in data) || data.schoolYearStart == '' || isValidYmd(data.schoolYearStart))
+        && (!('schoolYearEnd' in data) || data.schoolYearEnd == '' || isValidYmd(data.schoolYearEnd))
+        && data.semesterSpans is list && data.semesterSpans.size() <= 6
+        && (data.semesterSpans.size() == 0 || data.semesterSpans[0] is map)
+        && data.extractedEvents is list && data.extractedEvents.size() <= 150
+        && (data.extractedEvents.size() == 0 || data.extractedEvents[0] is map)
+        && data.conflicts is list && data.conflicts.size() <= 50
+        && (data.conflicts.size() == 0 || data.conflicts[0] is map)
+        && data.warnings is list && data.warnings.size() <= 40
+        && (data.warnings.size() == 0 || data.warnings[0] is string)
+        && (!('rawAiSummary' in data) || (data.rawAiSummary is string && data.rawAiSummary.size() <= 1200))
+        && data.calcConfig is map
+        && data.analysisStatus in ['not_uploaded', 'processing', 'analyzed', 'needs_verification', 'awaiting_approval', 'approved', 'rejected', 'superseded']
+        && (!('reviewedByUid' in data) || (data.reviewedByUid is string && data.reviewedByUid.size() <= 128))
+        && (!('reviewedByName' in data) || (data.reviewedByName is string && data.reviewedByName.size() <= 120))
+        && (!('reviewedAt' in data) || isValidIsoDate(data.reviewedAt))
+        && (!('approvedByUid' in data) || (data.approvedByUid is string && data.approvedByUid.size() <= 128))
+        && (!('approvedByName' in data) || (data.approvedByName is string && data.approvedByName.size() <= 120))
+        && (!('approvedAt' in data) || isValidIsoDate(data.approvedAt))
+        && (!('rejectionNote' in data) || (data.rejectionNote is string && data.rejectionNote.size() <= 1000))
+        && (!('revisionNote' in data) || (data.revisionNote is string && data.revisionNote.size() <= 1000))
+        && isValidNumberRange(data.version, 1, 10000)
+        && (!('previousCalendarId' in data) || (data.previousCalendarId is string && data.previousCalendarId.size() <= 160))
+        && (!('linkedCalendarId' in data) || (data.linkedCalendarId is string && data.linkedCalendarId.size() <= 160))
         && isValidIsoDate(data.createdAt)
         && isValidIsoDate(data.updatedAt);
     }
@@ -716,13 +773,22 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Shared Official School Calendar (Admin writes, active same-school teachers read)
+    // Shared Official School Calendar (Admin writes all, active same-school teachers read ONLY published/approved)
     match /schoolCalendars/{calendarId} {
-      allow get: if isValidId(calendarId) && isSameSchool(existing().schoolId);
-      allow list: if isAdmin() || (isActiveUser() && isSameSchool(existing().schoolId));
+      allow get: if isValidId(calendarId) && (isAdmin() || (isActiveUser() && isSameSchool(existing().schoolId) && existing().status == 'published'));
+      allow list: if isAdmin() || (isActiveUser() && isSameSchool(existing().schoolId) && existing().status == 'published');
       allow create: if isValidId(calendarId) && isAdmin() && isValidSchoolCalendar(incoming()) && incoming().id == calendarId;
-      allow update: if isValidId(calendarId) && isAdmin() && isValidSchoolCalendar(incoming()) && incoming().id == existing().id && incoming().schoolId == existing().schoolId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['schoolName', 'academicYear', 'semester', 'startDate', 'endDate', 'schoolDays', 'status', 'version', 'changeSummary', 'events', 'updatedByUid', 'updatedByName', 'updatedAt']);
+      allow update: if isValidId(calendarId) && isAdmin() && isValidSchoolCalendar(incoming()) && incoming().id == existing().id && incoming().schoolId == existing().schoolId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['schoolName', 'academicYear', 'semester', 'startDate', 'endDate', 'schoolDays', 'status', 'version', 'changeSummary', 'events', 'updatedByUid', 'updatedByName', 'approvalStatus', 'approvedByUid', 'approvedByName', 'approvedAt', 'analysisId', 'sourceFileName', 'calcConfig', 'updatedAt']);
       allow delete: if isValidId(calendarId) && isAdmin();
+    }
+
+    // AI Calendar Analyzer records (Admin only — contains drafts, raw extraction, and verification workflow)
+    match /calendarAnalyses/{analysisId} {
+      allow get: if isValidId(analysisId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(analysisId) && isAdmin() && isValidCalendarAnalysisRecord(incoming()) && incoming().id == analysisId;
+      allow update: if isValidId(analysisId) && isAdmin() && isValidCalendarAnalysisRecord(incoming()) && incoming().id == existing().id && incoming().schoolId == existing().schoolId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['storageMode', 'storagePath', 'downloadUrl', 'localFileId', 'pageCount', 'issuerName', 'region', 'academicYear', 'semesterScope', 'schoolYearStart', 'schoolYearEnd', 'semesterSpans', 'extractedEvents', 'conflicts', 'warnings', 'rawAiSummary', 'calcConfig', 'analysisStatus', 'reviewedByUid', 'reviewedByName', 'reviewedAt', 'approvedByUid', 'approvedByName', 'approvedAt', 'rejectionNote', 'revisionNote', 'version', 'previousCalendarId', 'linkedCalendarId', 'updatedAt']);
+      allow delete: if isValidId(analysisId) && isAdmin();
     }
 
     // Personal Teacher Calendar Events (owner or admin only)

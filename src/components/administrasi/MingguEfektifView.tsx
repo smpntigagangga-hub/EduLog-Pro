@@ -27,6 +27,11 @@ import {
   exportEffectiveWeeksExcel,
   printDocumentWithLetterhead,
 } from '../../utils/adminExport';
+import {
+  DEFAULT_CALC_CONFIG,
+  mapLegacyEventToExtracted,
+  runDeterministicCalendarCalculation,
+} from '../../utils/calendarAnalyzerEngine';
 
 interface MingguEfektifViewProps {
   user: UserProfile;
@@ -88,6 +93,21 @@ export function MingguEfektifView({
       ),
     [activeCalendar, overrides, jpPerWeek, meetingsPerWeek, schoolDays],
   );
+
+  const deterministicSummary = useMemo(() => {
+    if (!activeCalendar) return null;
+    if (!activeCalendar.calcConfig && !activeCalendar.approvedByName) return null;
+    const cfg = activeCalendar.calcConfig || {
+      ...DEFAULT_CALC_CONFIG,
+      schoolDays: activeCalendar.schoolDays,
+    };
+    return runDeterministicCalendarCalculation(
+      activeCalendar.startDate,
+      activeCalendar.endDate,
+      activeCalendar.events.map((e) => mapLegacyEventToExtracted(e, activeCalendar.semester)),
+      cfg,
+    );
+  }, [activeCalendar]);
 
   // Recap across saved semester plans for annual summary
   const annualSummary = useMemo(() => {
@@ -224,6 +244,38 @@ export function MingguEfektifView({
             <strong>Kalender Sekolah Diperbarui (v{activeCalendar?.version}).</strong>{' '}
             Dokumen ini tersimpan berdasarkan kalender versi {existingPlan?.calendarVersion}. Periksa kembali koreksi manual Anda lalu klik Simpan untuk memperbarui acuan versi.
           </div>
+        </div>
+      )}
+
+      {deterministicSummary && activeCalendar && (
+        <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+          <div className="space-y-1 text-emerald-900 dark:text-emerald-200">
+            <div className="font-bold">
+              Ringkasan Kalender Resmi Sekolah (v{activeCalendar.version})
+              {activeCalendar.approvedByName ? ` · Disahkan oleh ${activeCalendar.approvedByName}` : ''}
+            </div>
+            <div className="text-[11px] flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
+              <span><strong>{deterministicSummary.effectiveWeeks}</strong> mg efektif</span>
+              <span><strong>{deterministicSummary.partialWeeks}</strong> mg parsial</span>
+              <span><strong>{deterministicSummary.totalEffectiveDays}</strong> hari efektif</span>
+              <span><strong>{deterministicSummary.totalEffectiveJp} JP</strong> total sekolah</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setSchoolDays(
+                activeCalendar.calcConfig?.schoolDays || activeCalendar.schoolDays,
+              );
+              notify(
+                'info',
+                'Hari belajar disinkronkan dengan kalender resmi. Koreksi manual bulanan tetap dipertahankan.',
+              );
+            }}
+            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer shrink-0"
+          >
+            Sinkron Hari Belajar Resmi
+          </button>
         </div>
       )}
 

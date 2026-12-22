@@ -1,0 +1,49 @@
+rules_version = '2';
+
+// Firebase Storage Security Rules for EduLog Pro — AI Calendar Analyzer
+// Deploy manually in Firebase Console → Storage → Rules after enabling Firebase Storage.
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'indrakusuma07@guru.smp.belajar.id'
+      );
+    }
+
+    function isAllowedCalendarFile() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && (
+          request.resource.contentType == 'application/pdf'
+          || request.resource.contentType == 'image/jpeg'
+          || request.resource.contentType == 'image/png'
+          || request.resource.contentType == 'text/csv'
+          || request.resource.contentType == 'text/plain'
+          || request.resource.contentType == 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+          || request.resource.contentType == 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+          || request.resource.contentType == 'application/vnd.ms-excel'
+          || request.resource.contentType == 'application/octet-stream'
+        );
+    }
+
+    // Official calendar source documents scoped by schoolId
+    match /calendars/{schoolId}/{fileName} {
+      allow read: if isSignedIn() && schoolId.matches('^[a-zA-Z0-9_-]{1,80}$');
+      allow create, update: if isAdmin()
+        && schoolId.matches('^[a-zA-Z0-9_-]{1,80}$')
+        && fileName.size() <= 160
+        && isAllowedCalendarFile();
+      allow delete: if isAdmin() && schoolId.matches('^[a-zA-Z0-9_-]{1,80}$');
+    }
+
+    // Deny everything else by default
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

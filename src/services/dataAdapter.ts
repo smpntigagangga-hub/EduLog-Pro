@@ -28,6 +28,7 @@ import {
   type AttendanceSheet,
   type AuditLog,
   type BkCase,
+  type CalendarAnalysisRecord,
   type CurriculumPlan,
   type DocumentRevision,
   type DocumentTemplate,
@@ -160,6 +161,10 @@ export function loadLocalSnapshot(): AppDataSnapshot {
         }
         if (!Array.isArray(parsed.schoolCalendars)) {
           parsed.schoolCalendars = [];
+          needsSave = true;
+        }
+        if (!Array.isArray(parsed.calendarAnalyses)) {
+          parsed.calendarAnalyses = [];
           needsSave = true;
         }
         if (!Array.isArray(parsed.teacherCalendarEvents)) {
@@ -484,6 +489,7 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
     journals,
     bkCases,
     schoolCalendars,
+    calendarAnalyses,
     teacherCalendarEvents,
     effectiveWeeks,
     curriculumPlans,
@@ -504,7 +510,27 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
     isBk ? Promise.resolve<StudentGrade[]>([]) : loadScoped<StudentGrade>('grades', 1000),
     isBk ? Promise.resolve<TeachingJournal[]>([]) : loadScoped<TeachingJournal>('journals', 150),
     isAdmin || isBk ? loadCollectionAll<BkCase>('bkCases', 200) : Promise.resolve<BkCase[]>([]),
-    isBk ? Promise.resolve<SchoolCalendar[]>([]) : loadSchoolShared<SchoolCalendar>('schoolCalendars', 50),
+    isBk
+      ? Promise.resolve<SchoolCalendar[]>([])
+      : isAdmin
+        ? loadSchoolShared<SchoolCalendar>('schoolCalendars', 50)
+        : loadOptionalSafe(async () => {
+            const q = query(
+              collection(db, 'schoolCalendars'),
+              where('schoolId', '==', schoolId),
+              where('status', '==', 'published'),
+              limit(50),
+            );
+            const snap = await getDocs(q);
+            return snap.docs.map((d) => d.data() as SchoolCalendar);
+          }),
+    isAdmin
+      ? loadOptionalSafe(async () => {
+          const q = query(collection(db, 'calendarAnalyses'), limit(50));
+          const snap = await getDocs(q);
+          return snap.docs.map((d) => d.data() as CalendarAnalysisRecord);
+        })
+      : Promise.resolve<CalendarAnalysisRecord[]>([]),
     isBk ? Promise.resolve<TeacherCalendarEvent[]>([]) : loadPersonalSafe<TeacherCalendarEvent>('teacherCalendarEvents', 150),
     isBk ? Promise.resolve<EffectiveWeekPlan[]>([]) : loadPersonalSafe<EffectiveWeekPlan>('effectiveWeeks', 50),
     isBk ? Promise.resolve<CurriculumPlan[]>([]) : loadPersonalSafe<CurriculumPlan>('curriculumPlans', 150),
@@ -548,6 +574,7 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
     bkCases,
     auditLogs,
     schoolCalendars,
+    calendarAnalyses,
     teacherCalendarEvents,
     effectiveWeeks,
     curriculumPlans,

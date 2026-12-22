@@ -247,6 +247,124 @@ export type CalendarEventCategory =
   | 'kegiatan_khusus'
   | 'pribadi';
 
+export type CalendarDetailCategory =
+  | 'hari_belajar_efektif'
+  | 'libur_nasional'
+  | 'libur_keagamaan'
+  | 'libur_daerah'
+  | 'libur_sekolah'
+  | 'asesmen'
+  | 'ujian'
+  | 'kegiatan_sekolah'
+  | 'pembagian_rapor'
+  | 'kegiatan_lainnya';
+
+export type CalendarAnalysisStatus =
+  | 'not_uploaded'
+  | 'processing'
+  | 'analyzed'
+  | 'needs_verification'
+  | 'awaiting_approval'
+  | 'approved'
+  | 'rejected'
+  | 'superseded';
+
+export type CalendarImpactLevel = 'none' | 'partial' | 'full';
+export type CalendarVerificationStatus =
+  | 'ok'
+  | 'needs_verification'
+  | 'conflict'
+  | 'approved'
+  | 'rejected';
+
+export interface CalendarExtractedEvent {
+  id: string;
+  name: string;
+  startDate: string; // YYYY-MM-DD or '' if unreadable
+  endDate: string; // YYYY-MM-DD or '' if unreadable
+  category: CalendarDetailCategory;
+  description?: string;
+  semester: 'Ganjil' | 'Genap' | 'Tahunan';
+  sourcePage: number; // 1-indexed page or sheet number; 0 if unknown
+  sourceQuote?: string;
+  confidence: number; // 0..1
+  impactLevel: CalendarImpactLevel;
+  partialJpRatio?: number; // e.g. 0.5 means 50% JP reduced on partial day
+  verificationStatus: CalendarVerificationStatus;
+  adminNote?: string;
+}
+
+export interface CalendarCalculationConfig {
+  schoolDays: number[]; // ISO weekdays 1=Mon..7=Sun
+  jpPerDay: Record<string, number>; // key '1'..'7' -> JP count
+  jpDurationMinutes: number; // e.g. 40
+  dailyHours?: Record<string, string>; // key '1'..'7' -> e.g. '07:00-13:20'
+  weekendHolidayPolicy: 'ignore' | 'flag_only';
+  partialDayPolicy: 'keep_full' | 'reduce_half' | 'custom_ratio';
+  partialWeekPolicy: 'count_as_partial' | 'proportional_threshold';
+  schoolActivityPolicy: 'effective' | 'non_effective' | 'by_event_flag';
+  notes?: string;
+}
+
+export interface CalendarConflictItem {
+  id: string;
+  message: string;
+  eventIds: string[];
+  sourcePage?: number;
+}
+
+export interface CalendarSemesterSpan {
+  semester: Semester;
+  startDate: string;
+  endDate: string;
+}
+
+export interface CalendarAnalysisRecord {
+  id: string;
+  schoolId: string;
+  schoolName: string;
+  fileName: string;
+  fileSize: number;
+  mimeType: string;
+  fileExt: string;
+  storageMode: 'firebase_storage' | 'indexeddb';
+  storagePath?: string;
+  downloadUrl?: string;
+  localFileId?: string;
+  pageCount?: number;
+  uploadedByUid: string;
+  uploadedByName: string;
+  uploadedAt: string;
+  // Extracted document identity
+  issuerName?: string;
+  region?: string;
+  academicYear: string;
+  semesterScope: 'Ganjil' | 'Genap' | 'Tahunan';
+  schoolYearStart?: string;
+  schoolYearEnd?: string;
+  semesterSpans: CalendarSemesterSpan[];
+  extractedEvents: CalendarExtractedEvent[];
+  conflicts: CalendarConflictItem[];
+  warnings: string[];
+  rawAiSummary?: string;
+  calcConfig: CalendarCalculationConfig;
+  // Review & approval state
+  analysisStatus: CalendarAnalysisStatus;
+  reviewedByUid?: string;
+  reviewedByName?: string;
+  reviewedAt?: string;
+  approvedByUid?: string;
+  approvedByName?: string;
+  approvedAt?: string;
+  rejectionNote?: string;
+  revisionNote?: string;
+  version: number;
+  previousCalendarId?: string;
+  linkedCalendarId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface CalendarEvent {
   id: string;
   title: string;
@@ -255,6 +373,13 @@ export interface CalendarEvent {
   endDate: string; // YYYY-MM-DD
   affectsEffectiveWeek: boolean;
   description?: string;
+  // Optional AI Calendar Analyzer provenance fields
+  detailCategory?: CalendarDetailCategory;
+  impactLevel?: CalendarImpactLevel;
+  partialJpRatio?: number;
+  sourcePage?: number;
+  confidence?: number;
+  verificationStatus?: CalendarVerificationStatus;
 }
 
 export interface SchoolCalendar {
@@ -272,6 +397,14 @@ export interface SchoolCalendar {
   events: CalendarEvent[];
   updatedByUid: string;
   updatedByName: string;
+  // Optional AI Calendar Analyzer & approval audit fields
+  approvalStatus?: CalendarAnalysisStatus;
+  approvedByUid?: string;
+  approvedByName?: string;
+  approvedAt?: string;
+  analysisId?: string;
+  sourceFileName?: string;
+  calcConfig?: CalendarCalculationConfig;
   createdAt: string;
   updatedAt: string;
 }
@@ -481,6 +614,7 @@ export interface AppDataSnapshot {
   auditLogs: AuditLog[];
   // Administrasi Guru collections (optional for backward compatibility)
   schoolCalendars?: SchoolCalendar[];
+  calendarAnalyses?: CalendarAnalysisRecord[];
   teacherCalendarEvents?: TeacherCalendarEvent[];
   effectiveWeeks?: EffectiveWeekPlan[];
   curriculumPlans?: CurriculumPlan[];

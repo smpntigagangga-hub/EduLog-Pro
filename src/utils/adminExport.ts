@@ -736,4 +736,285 @@ export async function parseScheduleImportFile(file: File): Promise<ScheduleSlot[
   return results;
 }
 
+export async function exportCalendarAnalysisExcel(params: {
+  schoolName: string;
+  academicYear: string;
+  semesterLabel: string;
+  version: number;
+  approvedByName?: string;
+  approvedAt?: string;
+  calc: import('./calendarAnalyzerEngine').DeterministicCalendarResult;
+}) {
+  const wb = new ExcelJS.Workbook();
+  const wsWeek = wb.addWorksheet('Rincian Minggu Efektif');
+
+  wsWeek.mergeCells('A1:J1');
+  wsWeek.getCell('A1').value = `RINCIAN MINGGU EFEKTIF & JP — ${params.schoolName.toUpperCase()}`;
+  wsWeek.getCell('A1').font = { bold: true, size: 13 };
+  wsWeek.getCell('A1').alignment = { horizontal: 'center' };
+
+  wsWeek.mergeCells('A2:J2');
+  const approvalNote = params.approvedByName
+    ? `Disahkan oleh ${params.approvedByName}${params.approvedAt ? ` (${params.approvedAt.slice(0, 10)})` : ''}`
+    : 'BELUM DISAHKAN (Draf Hasil Analisis)';
+  wsWeek.getCell('A2').value = `TA ${params.academicYear} · Semester ${params.semesterLabel} · v${params.version} · ${approvalNote}`;
+  wsWeek.getCell('A2').font = { italic: true, size: 10 };
+  wsWeek.getCell('A2').alignment = { horizontal: 'center' };
+
+  wsWeek.addRow([]);
+  const header = wsWeek.addRow([
+    'Minggu',
+    'Rentang Tanggal',
+    'Bulan',
+    'Hari Belajar',
+    'Hari Libur',
+    'Hari Efektif',
+    'JP Efektif',
+    'Kegiatan Penting',
+    'Status Minggu',
+    'Catatan',
+  ]);
+  header.eachCell((cell) => {
+    cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF3730A3' } };
+    cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+    cell.border = {
+      top: { style: 'thin' },
+      left: { style: 'thin' },
+      bottom: { style: 'thin' },
+      right: { style: 'thin' },
+    };
+  });
+
+  const statusText: Record<string, string> = {
+    effective: 'Efektif',
+    partial: 'Efektif Sebagian',
+    ineffective: 'Tidak Efektif',
+    needs_verification: 'Perlu Verifikasi',
+  };
+
+  params.calc.weeks.forEach((w) => {
+    const row = wsWeek.addRow([
+      w.weekNumber,
+      `${w.startDate} s.d. ${w.endDate}`,
+      w.monthLabel,
+      w.availableSchoolDays,
+      w.holidayDays,
+      w.effectiveDays,
+      w.effectiveJp,
+      w.importantEvents.join('; ') || '-',
+      statusText[w.status] || w.status,
+      w.note,
+    ]);
+    row.eachCell((cell, col) => {
+      cell.border = {
+        top: { style: 'thin' },
+        left: { style: 'thin' },
+        bottom: { style: 'thin' },
+        right: { style: 'thin' },
+      };
+      cell.alignment = {
+        horizontal: col === 3 || col === 8 || col === 10 ? 'left' : 'center',
+        vertical: 'top',
+        wrapText: true,
+      };
+    });
+  });
+
+  const totalRow = wsWeek.addRow([
+    'TOTAL',
+    `${params.calc.startDate} s.d. ${params.calc.endDate}`,
+    `${params.calc.totalCalendarWeeks} mg`,
+    params.calc.totalSchoolDays,
+    params.calc.totalHolidayDays,
+    params.calc.totalEffectiveDays,
+    params.calc.totalEffectiveJp,
+    `${params.calc.totalLostJp} JP berkurang`,
+    `${params.calc.effectiveWeeks} ef / ${params.calc.partialWeeks} parsial`,
+    `${params.calc.ineffectiveWeeks} tidak efektif`,
+  ]);
+  totalRow.eachCell((cell) => {
+    cell.font = { bold: true };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+    cell.border = {
+      top: { style: 'thin' },
+      left: { style: 'thin' },
+      bottom: { style: 'medium' },
+      right: { style: 'thin' },
+    };
+    cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+  });
+
+  wsWeek.columns = [
+    { width: 8 },
+    { width: 24 },
+    { width: 20 },
+    { width: 12 },
+    { width: 11 },
+    { width: 12 },
+    { width: 12 },
+    { width: 32 },
+    { width: 17 },
+    { width: 32 },
+  ];
+
+  const wsMonth = wb.addWorksheet('Rekap Per Bulan');
+  const mHeader = wsMonth.addRow([
+    'Bulan',
+    'Minggu',
+    'Minggu Efektif',
+    'Minggu Parsial',
+    'Tidak Efektif',
+    'Hari Efektif',
+    'JP Efektif',
+    'JP Berkurang',
+    'Kegiatan Penting',
+  ]);
+  mHeader.eachCell((cell) => {
+    cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F766E' } };
+    cell.alignment = { horizontal: 'center', vertical: 'middle' };
+  });
+  params.calc.months.forEach((m) => {
+    wsMonth.addRow([
+      m.monthLabel,
+      m.weekCount,
+      m.effectiveWeeks,
+      m.partialWeeks,
+      m.ineffectiveWeeks,
+      m.effectiveDays,
+      m.effectiveJp,
+      m.lostJp,
+      m.importantEvents.join('; ') || '-',
+    ]);
+  });
+  wsMonth.columns = [
+    { width: 20 },
+    { width: 10 },
+    { width: 14 },
+    { width: 14 },
+    { width: 13 },
+    { width: 12 },
+    { width: 12 },
+    { width: 13 },
+    { width: 42 },
+  ];
+
+  const buffer = await wb.xlsx.writeBuffer();
+  triggerDownloadBlob(
+    new Blob([buffer], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    }),
+    `analisis_kalender_${safeSlug(params.academicYear)}_${safeSlug(params.semesterLabel)}.xlsx`,
+  );
+}
+
+export function printCalendarAnalysisWithLetterhead(params: {
+  user: UserProfile;
+  title: string;
+  academicYear: string;
+  semesterLabel: string;
+  version: number;
+  approvedByName?: string;
+  approvedAt?: string;
+  calc: import('./calendarAnalyzerEngine').DeterministicCalendarResult;
+}) {
+  const statusLabel: Record<string, string> = {
+    effective: 'Efektif',
+    partial: 'Efektif Sebagian',
+    ineffective: 'Tidak Efektif',
+    needs_verification: 'Perlu Verifikasi',
+  };
+  const statusBg: Record<string, string> = {
+    effective: '#dcfce7',
+    partial: '#fef3c7',
+    ineffective: '#fee2e2',
+    needs_verification: '#e0e7ff',
+  };
+
+  const approvalBanner = params.approvedByName
+    ? `<div style="background:#ecfdf5;border:1px solid #6ee7b7;padding:8px 10px;border-radius:6px;margin-bottom:10px;font-size:9.5pt;">
+         <strong>STATUS RESMI: DISAHKAN</strong> · Disahkan oleh <strong>${escapeHtml(params.approvedByName)}</strong>${params.approvedAt ? ` pada ${escapeHtml(formatDateIndo(params.approvedAt.slice(0, 10)))}` : ''} · Versi v${params.version}
+       </div>`
+    : `<div style="background:#fffbeb;border:1px solid #fcd34d;padding:8px 10px;border-radius:6px;margin-bottom:10px;font-size:9.5pt;">
+         <strong>PERINGATAN:</strong> Dokumen ini belum disahkan oleh Admin dan masih berupa hasil analisis.
+       </div>`;
+
+  const kpiHtml = `<table style="margin-bottom:12px;">
+    <tr>
+      <td class="text-center"><strong>Minggu Kalender</strong><br/>${params.calc.totalCalendarWeeks}</td>
+      <td class="text-center"><strong>Minggu Efektif</strong><br/>${params.calc.effectiveWeeks}</td>
+      <td class="text-center"><strong>Minggu Parsial</strong><br/>${params.calc.partialWeeks}</td>
+      <td class="text-center"><strong>Tidak Efektif</strong><br/>${params.calc.ineffectiveWeeks}</td>
+      <td class="text-center"><strong>Hari Efektif</strong><br/>${params.calc.totalEffectiveDays}</td>
+      <td class="text-center"><strong>Total JP Efektif</strong><br/>${params.calc.totalEffectiveJp} JP</td>
+    </tr>
+  </table>`;
+
+  const weekRows = params.calc.weeks
+    .map(
+      (w) => `<tr>
+        <td class="text-center">${w.weekNumber}</td>
+        <td class="text-center">${escapeHtml(w.startDate)}<br/>s.d. ${escapeHtml(w.endDate)}</td>
+        <td>${escapeHtml(w.monthLabel)}</td>
+        <td class="text-center">${w.availableSchoolDays}</td>
+        <td class="text-center">${w.holidayDays}</td>
+        <td class="text-center">${w.effectiveDays}</td>
+        <td class="text-center"><strong>${w.effectiveJp}</strong></td>
+        <td>${escapeHtml(w.importantEvents.join('; ') || '-')}</td>
+        <td class="text-center" style="background:${statusBg[w.status] || '#fff'};font-weight:bold;">${escapeHtml(statusLabel[w.status] || w.status)}</td>
+        <td>${escapeHtml(w.note)}</td>
+      </tr>`,
+    )
+    .join('');
+
+  const monthRows = params.calc.months
+    .map(
+      (m) => `<tr>
+        <td>${escapeHtml(m.monthLabel)}</td>
+        <td class="text-center">${m.weekCount}</td>
+        <td class="text-center">${m.effectiveWeeks}</td>
+        <td class="text-center">${m.partialWeeks}</td>
+        <td class="text-center">${m.ineffectiveWeeks}</td>
+        <td class="text-center">${m.effectiveDays}</td>
+        <td class="text-center"><strong>${m.effectiveJp}</strong></td>
+        <td class="text-center">${m.lostJp}</td>
+        <td>${escapeHtml(m.importantEvents.join('; ') || '-')}</td>
+      </tr>`,
+    )
+    .join('');
+
+  printDocumentWithLetterhead({
+    user: params.user,
+    title: params.title,
+    subtitle: `Tahun Pelajaran ${params.academicYear} · Semester ${params.semesterLabel} · Rentang ${params.calc.startDate} s.d. ${params.calc.endDate}`,
+    orientation: 'landscape',
+    bodyHtml: `
+      ${approvalBanner}
+      ${kpiHtml}
+      <div class="section-title">A. Rincian Minggu Efektif</div>
+      <table>
+        <thead>
+          <tr>
+            <th>Mg</th><th>Rentang Tanggal</th><th>Bulan</th><th>H. Belajar</th>
+            <th>Libur</th><th>H. Efektif</th><th>JP Efektif</th><th>Kegiatan Penting</th>
+            <th>Status</th><th>Catatan</th>
+          </tr>
+        </thead>
+        <tbody>${weekRows}</tbody>
+      </table>
+      <div class="section-title page-break">B. Ringkasan Per Bulan</div>
+      <table>
+        <thead>
+          <tr>
+            <th>Bulan</th><th>Minggu</th><th>Mg Efektif</th><th>Mg Parsial</th>
+            <th>Tdk Efektif</th><th>H. Efektif</th><th>JP Efektif</th><th>JP Kurang</th><th>Kegiatan Penting</th>
+          </tr>
+        </thead>
+        <tbody>${monthRows}</tbody>
+      </table>
+    `,
+  });
+}
+
 export { escapeHtml, renderHtmlLines };

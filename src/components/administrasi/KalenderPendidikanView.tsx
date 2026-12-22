@@ -13,11 +13,16 @@ import {
   X,
   Lock,
   Filter,
+  Sparkles,
+  AlertTriangle,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   createSafeId,
   formatDateIndo,
   getTodayYmd,
+  type CalendarAnalysisRecord,
+  type CalendarCalculationConfig,
   type CalendarEvent,
   type CalendarEventCategory,
   type DocumentRevision,
@@ -26,6 +31,12 @@ import {
   type TeacherCalendarEvent,
   type UserProfile,
 } from '../../types/edulog';
+import {
+  ANALYSIS_STATUS_META,
+  DEFAULT_CALC_CONFIG,
+} from '../../utils/calendarAnalyzerEngine';
+import { CalendarAnalysisDashboard } from './CalendarAnalysisDashboard';
+import { CalendarAnalyzerModal } from './CalendarAnalyzerModal';
 import {
   CALENDAR_CATEGORY_META,
   formatMonthKeyIndo,
@@ -41,10 +52,21 @@ import {
 
 interface KalenderPendidikanViewProps {
   user: UserProfile;
+  mode: 'cloud' | 'demo';
   calendars: SchoolCalendar[];
+  analyses: CalendarAnalysisRecord[];
   personalEvents: TeacherCalendarEvent[];
   revisions: DocumentRevision[];
   onSaveCalendar: (cal: SchoolCalendar, revisionSummary: string) => Promise<void>;
+  onSaveAnalysis: (record: CalendarAnalysisRecord) => Promise<void>;
+  onApproveAnalysis: (
+    record: CalendarAnalysisRecord,
+    targetSemester: Semester,
+    startDate: string,
+    endDate: string,
+    previousCalendar: SchoolCalendar | null,
+  ) => Promise<void>;
+  onDeleteAnalysis: (id: string, storagePath?: string, localFileId?: string) => Promise<void>;
   onSavePersonalEvent: (ev: TeacherCalendarEvent) => Promise<void>;
   onDeletePersonalEvent: (id: string) => Promise<void>;
   notify: (type: 'success' | 'error' | 'info' | 'warning', msg: string) => void;
@@ -52,10 +74,15 @@ interface KalenderPendidikanViewProps {
 
 export function KalenderPendidikanView({
   user,
+  mode,
   calendars,
+  analyses,
   personalEvents,
   revisions,
   onSaveCalendar,
+  onSaveAnalysis,
+  onApproveAnalysis,
+  onDeleteAnalysis,
   onSavePersonalEvent,
   onDeletePersonalEvent,
   notify,
@@ -65,14 +92,27 @@ export function KalenderPendidikanView({
   const fileRef = useRef<HTMLInputElement>(null);
 
   const sortedCalendars = useMemo(
-    () => [...calendars].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
-    [calendars],
+    () =>
+      [...calendars]
+        .filter((c) => isAdmin || c.status === 'published')
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    [calendars, isAdmin],
   );
   const [selectedCalId, setSelectedCalId] = useState<string>(sortedCalendars[0]?.id || '');
   const activeCalendar =
     sortedCalendars.find((c) => c.id === selectedCalId) || sortedCalendars[0] || null;
 
-  const [viewMode, setViewMode] = useState<'list' | 'monthly' | 'history'>('list');
+  const sortedAnalyses = useMemo(
+    () => [...analyses].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    [analyses],
+  );
+  const [analyzerOpen, setAnalyzerOpen] = useState(false);
+  const [editingAnalysis, setEditingAnalysis] = useState<CalendarAnalysisRecord | null>(null);
+  const [previewCalcConfig, setPreviewCalcConfig] = useState<CalendarCalculationConfig>(
+    activeCalendar?.calcConfig || DEFAULT_CALC_CONFIG,
+  );
+
+  const [viewMode, setViewMode] = useState<'list' | 'monthly' | 'analysis' | 'history'>('list');
   const [categoryFilter, setCategoryFilter] = useState<'ALL' | CalendarEventCategory>('ALL');
   const [monthFilter, setMonthFilter] = useState('');
 
@@ -245,8 +285,8 @@ export function KalenderPendidikanView({
     const nextEvents = editingOfficialEv
       ? activeCalendar.events.map((item) => (item.id === evObj.id ? evObj : item))
       : [...activeCalendar.events, evObj];
-    if (nextEvents.length > 120) {
-      notify('warning', 'Maksimal 120 agenda per dokumen kalender semester.');
+    if (nextEvents.length > 150) {
+      notify('warning', 'Maksimal 150 agenda per dokumen kalender semester.');
       return;
     }
     const summary = editingOfficialEv
@@ -295,7 +335,7 @@ export function KalenderPendidikanView({
         notify('warning', 'Tidak ada baris agenda valid. Pastikan kolom tanggal (YYYY-MM-DD) dan judul terisi.');
         return;
       }
-      const combined = [...activeCalendar.events, ...parsed].slice(0, 120);
+      const combined = [...activeCalendar.events, ...parsed].slice(0, 150);
       const summary = `Impor ${parsed.length} agenda dari berkas ${file.name}`;
       await onSaveCalendar(
         {
@@ -479,13 +519,25 @@ export function KalenderPendidikanView({
               </select>
             )}
             {isAdmin && (
-              <button
-                onClick={openNewCalendar}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Kalender Baru
-              </button>
+              <>
+                <button
+                  onClick={() => {
+                    setEditingAnalysis(null);
+                    setAnalyzerOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  AI Calendar Analyzer
+                </button>
+                <button
+                  onClick={openNewCalendar}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Kalender Baru
+                </button>
+              </>
             )}
             <button
               onClick={openAddPersonal}
@@ -581,10 +633,91 @@ export function KalenderPendidikanView({
         )}
       </div>
 
+      {/* Pre-approval warning / official seal banner */}
+      {activeCalendar && activeCalendar.status !== 'published' && isAdmin && (
+        <div className="rounded-2xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+          <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 mt-0.5" />
+          <span className="font-semibold">
+            Kalender Pendidikan belum disahkan oleh Admin. Data ini masih berupa hasil analisis dan belum dapat digunakan sebagai acuan resmi sekolah.
+          </span>
+        </div>
+      )}
+
+      {activeCalendar && activeCalendar.status === 'published' && activeCalendar.approvedByName && (
+        <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/80 dark:bg-emerald-950/30 px-4 py-2.5 flex items-center gap-2 text-xs text-emerald-900 dark:text-emerald-200">
+          <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-600" />
+          <span>
+            Disahkan oleh <strong>{activeCalendar.approvedByName}</strong>
+            {activeCalendar.approvedAt ? ` pada ${formatDateIndo(activeCalendar.approvedAt.slice(0, 10))}` : ''}
+            {activeCalendar.sourceFileName ? ` · Sumber: ${activeCalendar.sourceFileName}` : ''}
+          </span>
+        </div>
+      )}
+
+      {/* Admin AI Calendar Analysis History */}
+      {isAdmin && sortedAnalyses.length > 0 && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+              Riwayat Analisis Dokumen Kalender ({sortedAnalyses.length})
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+            {sortedAnalyses.slice(0, 6).map((item) => {
+              const sMeta = ANALYSIS_STATUS_META[item.analysisStatus];
+              return (
+                <div
+                  key={item.id}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 p-3 flex flex-col justify-between gap-2 text-xs"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-800 dark:text-slate-100 truncate">
+                        {item.fileName}
+                      </span>
+                      <span className={`shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full ${sMeta.badgeClass}`}>
+                        {sMeta.label}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      TA {item.academicYear} · {item.semesterScope} · {item.extractedEvents.length} agenda ·{' '}
+                      {item.storageMode === 'firebase_storage' ? 'Cloud Storage' : 'IndexedDB'}
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingAnalysis(item);
+                        setAnalyzerOpen(true);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold cursor-pointer"
+                    >
+                      Buka / Tinjau
+                    </button>
+                    {item.analysisStatus !== 'approved' && (
+                      <button
+                        type="button"
+                        onClick={() => void onDeleteAnalysis(item.id, item.storagePath, item.localFileId)}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 cursor-pointer"
+                        title="Hapus analisis"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Filters & Sub-view switcher */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          {(['list', 'monthly', 'history'] as const).map((tab) => (
+          {(['list', 'monthly', 'analysis', 'history'] as const).map((tab) => (
             <button
               key={tab}
               onClick={() => setViewMode(tab)}
@@ -594,7 +727,13 @@ export function KalenderPendidikanView({
                   : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
               }`}
             >
-              {tab === 'list' ? 'Daftar Agenda' : tab === 'monthly' ? 'Per Bulan' : `Riwayat Versi (${calRevisions.length})`}
+              {tab === 'list'
+                ? 'Daftar Agenda'
+                : tab === 'monthly'
+                  ? 'Per Bulan'
+                  : tab === 'analysis'
+                    ? 'Analisis & JP Efektif'
+                    : `Riwayat Versi (${calRevisions.length})`}
             </button>
           ))}
         </div>
@@ -625,7 +764,33 @@ export function KalenderPendidikanView({
       </div>
 
       {/* Content */}
-      {viewMode === 'history' ? (
+      {viewMode === 'analysis' ? (
+        <CalendarAnalysisDashboard
+          user={user}
+          calendar={activeCalendar}
+          analysis={
+            isAdmin
+              ? sortedAnalyses.find((a) => a.linkedCalendarId === activeCalendar?.id) ||
+                sortedAnalyses[0] ||
+                null
+              : null
+          }
+          allCalendars={sortedCalendars}
+          calcConfig={activeCalendar?.calcConfig || previewCalcConfig}
+          onChangeConfig={isAdmin ? setPreviewCalcConfig : undefined}
+          onViewSource={
+            isAdmin && sortedAnalyses.length > 0
+              ? () => {
+                  const target =
+                    sortedAnalyses.find((a) => a.linkedCalendarId === activeCalendar?.id) ||
+                    sortedAnalyses[0];
+                  setEditingAnalysis(target);
+                  setAnalyzerOpen(true);
+                }
+              : undefined
+          }
+        />
+      ) : viewMode === 'history' ? (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800">
           {calRevisions.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-500">
@@ -788,6 +953,21 @@ export function KalenderPendidikanView({
           </div>
         </div>
       )}
+
+      <CalendarAnalyzerModal
+        open={analyzerOpen}
+        onClose={() => {
+          setAnalyzerOpen(false);
+          setEditingAnalysis(null);
+        }}
+        user={user}
+        mode={mode}
+        initialAnalysis={editingAnalysis}
+        existingCalendars={sortedCalendars}
+        onSaveAnalysis={onSaveAnalysis}
+        onApproveAnalysis={onApproveAnalysis}
+        notify={notify}
+      />
 
       {/* Calendar Period Modal */}
       {calModalOpen && (

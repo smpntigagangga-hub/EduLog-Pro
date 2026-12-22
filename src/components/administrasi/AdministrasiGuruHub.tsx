@@ -17,6 +17,7 @@ import {
 import type {
   AdminArchiveItem,
   AdminDocStatus,
+  CalendarAnalysisRecord,
   CurriculumPlan,
   DocumentRevision,
   DocumentTemplate,
@@ -25,6 +26,7 @@ import type {
   LessonPlan,
   SchoolCalendar,
   SchoolClass,
+  Semester,
   StudentGrade,
   TeacherCalendarEvent,
   TeachingJournal,
@@ -54,12 +56,14 @@ type AdminGuruTab =
 
 interface AdministrasiGuruHubProps {
   user: UserProfile;
+  mode: 'cloud' | 'demo';
   activeClass: SchoolClass | null;
   userClasses: SchoolClass[];
   tps: LearningObjective[];
   grades: StudentGrade[];
   journals: TeachingJournal[];
   schoolCalendars: SchoolCalendar[];
+  calendarAnalyses: CalendarAnalysisRecord[];
   teacherCalendarEvents: TeacherCalendarEvent[];
   effectiveWeeks: EffectiveWeekPlan[];
   curriculumPlans: CurriculumPlan[];
@@ -69,6 +73,15 @@ interface AdministrasiGuruHubProps {
   adminArchives: AdminArchiveItem[];
   documentRevisions: DocumentRevision[];
   onSaveCalendar: (cal: SchoolCalendar, summary: string) => Promise<void>;
+  onSaveAnalysis: (record: CalendarAnalysisRecord) => Promise<void>;
+  onApproveAnalysis: (
+    record: CalendarAnalysisRecord,
+    targetSemester: Semester,
+    startDate: string,
+    endDate: string,
+    previousCalendar: SchoolCalendar | null,
+  ) => Promise<void>;
+  onDeleteAnalysis: (id: string, storagePath?: string, localFileId?: string) => Promise<void>;
   onSavePersonalEvent: (ev: TeacherCalendarEvent) => Promise<void>;
   onDeletePersonalEvent: (id: string) => Promise<void>;
   onSaveEffectiveWeekPlan: (plan: EffectiveWeekPlan, summary: string) => Promise<void>;
@@ -99,12 +112,14 @@ const MODULE_ICONS = {
 
 export function AdministrasiGuruHub({
   user,
+  mode,
   activeClass,
   userClasses,
   tps,
   grades,
   journals,
   schoolCalendars,
+  calendarAnalyses,
   teacherCalendarEvents,
   effectiveWeeks,
   curriculumPlans,
@@ -114,6 +129,9 @@ export function AdministrasiGuruHub({
   adminArchives,
   documentRevisions,
   onSaveCalendar,
+  onSaveAnalysis,
+  onApproveAnalysis,
+  onDeleteAnalysis,
   onSavePersonalEvent,
   onDeletePersonalEvent,
   onSaveEffectiveWeekPlan,
@@ -623,10 +641,15 @@ export function AdministrasiGuruHub({
       {subTab === 'kalender' && (
         <KalenderPendidikanView
           user={user}
+          mode={mode}
           calendars={schoolCalendars}
+          analyses={calendarAnalyses}
           personalEvents={teacherCalendarEvents}
           revisions={documentRevisions.filter((r) => r.docType === 'kalender')}
           onSaveCalendar={onSaveCalendar}
+          onSaveAnalysis={onSaveAnalysis}
+          onApproveAnalysis={onApproveAnalysis}
+          onDeleteAnalysis={onDeleteAnalysis}
           onSavePersonalEvent={onSavePersonalEvent}
           onDeletePersonalEvent={onDeletePersonalEvent}
           notify={notify}
