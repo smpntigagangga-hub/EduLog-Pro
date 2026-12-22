@@ -6,13 +6,18 @@ import {
   type AppDataSnapshot,
   type AttendanceSheet,
   type BkCase,
+  type CurriculumPlan,
+  type EffectiveWeekPlan,
   type LearningObjective,
+  type LessonPlan,
   type MasterClass,
   type MasterStudent,
+  type SchoolCalendar,
   type SchoolClass,
   type Student,
   type StudentGrade,
   type TeachingJournal,
+  type TeachingSchedule,
   type TpScoreEntry,
   type UserProfile,
 } from '../types/edulog';
@@ -589,6 +594,13 @@ export function createInitialSeedSnapshot(): AppDataSnapshot {
   const bkUsers = createSeedBkUsers();
   const masterData = createDefaultMasterData();
 
+  const demoAdminData = createDefaultAdminGuruData(
+    SEED_ADMIN_UID,
+    adminUser.fullName,
+    adminUser.schoolName,
+    [...adminData.learningObjectives],
+  );
+
   return {
     users: [adminUser, guru1, guru2, ...bkUsers],
     settings: { ...DEFAULT_GLOBAL_SETTINGS },
@@ -601,6 +613,15 @@ export function createInitialSeedSnapshot(): AppDataSnapshot {
     grades: [...adminData.grades, ...sitiData.grades],
     journals: [...adminData.journals, ...sitiData.journals],
     bkCases: masterData.bkCases,
+    schoolCalendars: demoAdminData.schoolCalendars,
+    teacherCalendarEvents: [],
+    effectiveWeeks: demoAdminData.effectiveWeeks,
+    curriculumPlans: demoAdminData.curriculumPlans,
+    lessonPlans: demoAdminData.lessonPlans,
+    teachingSchedules: demoAdminData.teachingSchedules,
+    documentTemplates: [],
+    adminArchives: [],
+    documentRevisions: [],
     auditLogs: [
       {
         id: 'log_seed_1',
@@ -631,4 +652,220 @@ export function createInitialSeedSnapshot(): AppDataSnapshot {
       },
     ],
   };
+}
+
+export function createDefaultAdminGuruData(
+  ownerId: string,
+  ownerName: string,
+  schoolName: string,
+  tps: LearningObjective[],
+): {
+  schoolCalendars: SchoolCalendar[];
+  effectiveWeeks: EffectiveWeekPlan[];
+  curriculumPlans: CurriculumPlan[];
+  lessonPlans: LessonPlan[];
+  teachingSchedules: TeachingSchedule[];
+} {
+  const schoolId = 'school_default';
+  const calId = 'cal_demo_2627_ganjil';
+  const schoolCalendars: SchoolCalendar[] = [
+    {
+      id: calId,
+      schoolId,
+      schoolName,
+      academicYear: '2026/2027',
+      semester: 'Ganjil',
+      startDate: '2026-07-13',
+      endDate: '2026-12-18',
+      schoolDays: [1, 2, 3, 4, 5],
+      status: 'draft',
+      version: 1,
+      changeSummary: '[CONTOH DEMO] Kerangka awal semester ganjil — sesuaikan dengan kalender resmi dinas/sekolah Anda.',
+      events: [
+        {
+          id: 'ev_demo_mpls',
+          title: '[CONTOH DEMO] Masa Pengenalan Lingkungan Sekolah (MPLS)',
+          category: 'kegiatan_sekolah',
+          startDate: '2026-07-13',
+          endDate: '2026-07-15',
+          affectsEffectiveWeek: true,
+          description: 'Contoh agenda awal tahun ajaran. Edit atau hapus sesuai SK sekolah.',
+        },
+        {
+          id: 'ev_demo_sts',
+          title: '[CONTOH DEMO] Pekan Asesmen / STS Ganjil',
+          category: 'asesmen',
+          startDate: '2026-09-21',
+          endDate: '2026-09-25',
+          affectsEffectiveWeek: true,
+          description: 'Contoh minggu asesmen tengah semester.',
+        },
+        {
+          id: 'ev_demo_sas',
+          title: '[CONTOH DEMO] Pekan Ujian / SAS Ganjil',
+          category: 'ujian',
+          startDate: '2026-12-07',
+          endDate: '2026-12-11',
+          affectsEffectiveWeek: true,
+          description: 'Contoh minggu sumatif akhir semester.',
+        },
+      ],
+      updatedByUid: ownerId,
+      updatedByName: ownerName,
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+  ];
+
+  const effectiveWeeks: EffectiveWeekPlan[] = [
+    {
+      id: `rme_demo_${ownerId}`,
+      ownerId,
+      schoolId,
+      calendarId: calId,
+      calendarVersion: 1,
+      academicYear: '2026/2027',
+      semester: 'Ganjil',
+      subject: 'Matematika',
+      gradeLevel: 'VIII',
+      jpPerWeek: 4,
+      meetingsPerWeek: 2,
+      schoolDays: [1, 2, 3, 4, 5],
+      monthOverrides: [],
+      status: 'draft',
+      notes: '[CONTOH DEMO] Hasil otomatis dari kalender draf sekolah.',
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+  ];
+
+  const cpId = `cp_demo_${ownerId}`;
+  const tpIds = tps.slice(0, 3).map((t) => t.id);
+  const curriculumPlans: CurriculumPlan[] = [
+    {
+      id: cpId,
+      ownerId,
+      schoolId,
+      planType: 'cp',
+      subject: 'Matematika',
+      phase: 'D',
+      academicYear: '2026/2027',
+      semester: 'Ganjil',
+      element: 'Geometri & Bilangan',
+      description:
+        '[CONTOH DEMO] Pada akhir fase D, peserta didik dapat menyelesaikan masalah kontekstual dengan menerapkan pola bilangan, persamaan garis lurus, dan teorema Pythagoras.',
+      sourceReference: 'Salin dari dokumen CP resmi Kemendikbudristek terbaru',
+      status: 'draft',
+      version: 1,
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+    {
+      id: `atp_demo_${ownerId}`,
+      ownerId,
+      schoolId,
+      planType: 'atp',
+      subject: 'Matematika',
+      phase: 'D',
+      academicYear: '2026/2027',
+      semester: 'Ganjil',
+      title: '[CONTOH DEMO] ATP Matematika Kelas VIII Semester Ganjil',
+      cpId,
+      tpIds,
+      tpAllocations: Object.fromEntries(
+        tpIds.map((id, i) => [
+          id,
+          { jp: 8, month: i === 0 ? '2026-07' : i === 1 ? '2026-08' : '2026-10', weekLabel: `Unit ${i + 1}` },
+        ]),
+      ),
+      calendarVersion: 1,
+      status: 'draft',
+      version: 1,
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+  ];
+
+  const lessonPlans: LessonPlan[] = tpIds[0]
+    ? [
+        {
+          id: `rpp_demo_${ownerId}`,
+          ownerId,
+          schoolId,
+          title: '[CONTOH DEMO] Modul Ajar Pertemuan 1 — Pola Bilangan & Konfigurasi Objek',
+          subject: 'Matematika',
+          phase: 'D',
+          className: 'VIII-A',
+          academicYear: '2026/2027',
+          semester: 'Ganjil',
+          planScope: 'meeting',
+          meetingNumber: 'Pertemuan 1',
+          unitName: 'Unit 1',
+          timeAllocation: '2 x 40 menit (2 JP)',
+          meetingCount: 1,
+          cpId,
+          atpId: `atp_demo_${ownerId}`,
+          tpIds: [tpIds[0]],
+          learningModel: 'Problem-Based Learning (PBL)',
+          method: 'Diskusi kelompok, tanya jawab, presentasi',
+          media: 'LKPD, papan tulis, kartu pola bilangan',
+          sources: 'Buku Matematika Kelas VIII & bahan ajar guru',
+          p5Profile: 'Bernalar kritis, Gotong royong',
+          essentialQuestions: 'Bagaimana kita menemukan aturan umum dari susunan benda yang berulang?',
+          openingActivity: 'Salam, doa, apersepsi pola di lingkungan sekitar, dan penyampaian tujuan belajar.',
+          coreActivity: 'Siswa bekerja dalam kelompok kecil mengamati gambar konfigurasi objek pada LKPD, mencatat tabel perubahan, dan mempresentasikan temuannya.',
+          closingActivity: 'Refleksi singkat, simpulan bersama, dan umpan balik untuk pertemuan berikutnya.',
+          assessment: 'Formatif: observasi diskusi & LKPD singkat. Tindak lanjut: pengayaan soal pola kontekstual.',
+          status: 'draft',
+          calendarVersion: 1,
+          version: 1,
+          createdAt: NOW,
+          updatedAt: NOW,
+        },
+      ]
+    : [];
+
+  const teachingSchedules: TeachingSchedule[] = [
+    {
+      id: `sch_demo_${ownerId}`,
+      ownerId,
+      schoolId,
+      isOfficial: false,
+      academicYear: '2026/2027',
+      semester: 'Ganjil',
+      title: '[CONTOH DEMO] Jadwal Mengajar Pribadi',
+      breakTimes: '09:30–09:50 & 12:00–12:30',
+      slots: [
+        {
+          id: 'sl_demo_1',
+          dayOfWeek: 1,
+          periodLabel: 'Jam 1–2',
+          startTime: '07:30',
+          endTime: '08:50',
+          subject: 'Matematika',
+          className: 'VIII-A',
+          teacherName: ownerName,
+          room: 'R. VIII-A',
+          jp: 2,
+        },
+        {
+          id: 'sl_demo_2',
+          dayOfWeek: 3,
+          periodLabel: 'Jam 3–4',
+          startTime: '08:50',
+          endTime: '10:30',
+          subject: 'Matematika',
+          className: 'VIII-A',
+          teacherName: ownerName,
+          room: 'R. VIII-A',
+          jp: 2,
+        },
+      ],
+      status: 'draft',
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+  ];
+
+  return { schoolCalendars, effectiveWeeks, curriculumPlans, lessonPlans, teachingSchedules };
 }

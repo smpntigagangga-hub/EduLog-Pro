@@ -35,6 +35,7 @@ export interface UserProfile {
   email: string;
   fullName: string;
   nip?: string;
+  schoolId?: string;
   schoolName: string;
   educationLevel: EducationLevel;
   subject?: string;
@@ -159,6 +160,16 @@ export interface LearningObjective {
   weight: number;
   formativeColumns: string[];
   summativeColumns: string[];
+  // Optional Administrasi Guru curriculum fields (backward-compatible)
+  cpId?: string;
+  subject?: string;
+  phase?: string;
+  academicYear?: string;
+  semester?: Semester;
+  material?: string;
+  indicators?: string;
+  timeAllocation?: number; // JP
+  sequence?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -221,6 +232,240 @@ export interface AuditLog {
   createdAt: string;
 }
 
+export type AdminDocStatus =
+  | 'not_created'
+  | 'draft'
+  | 'review'
+  | 'final'
+  | 'needs_update';
+
+export type CalendarEventCategory =
+  | 'libur'
+  | 'kegiatan_sekolah'
+  | 'asesmen'
+  | 'ujian'
+  | 'kegiatan_khusus'
+  | 'pribadi';
+
+export interface CalendarEvent {
+  id: string;
+  title: string;
+  category: CalendarEventCategory;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  affectsEffectiveWeek: boolean;
+  description?: string;
+}
+
+export interface SchoolCalendar {
+  id: string;
+  schoolId: string;
+  schoolName: string;
+  academicYear: string;
+  semester: Semester;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  schoolDays: number[]; // 1=Mon..7=Sun (ISO weekday)
+  status: 'draft' | 'published';
+  version: number;
+  changeSummary?: string;
+  events: CalendarEvent[];
+  updatedByUid: string;
+  updatedByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TeacherCalendarEvent {
+  id: string;
+  ownerId: string;
+  schoolId: string;
+  academicYear: string;
+  semester: Semester;
+  title: string;
+  category: CalendarEventCategory;
+  startDate: string;
+  endDate: string;
+  description?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EffectiveWeekMonthOverride {
+  monthKey: string; // YYYY-MM
+  manualIneffectiveWeeks?: number | null;
+  manualEffectiveWeeks?: number | null;
+  note?: string;
+}
+
+export interface EffectiveWeekPlan {
+  id: string;
+  ownerId: string;
+  schoolId: string;
+  calendarId?: string;
+  calendarVersion: number;
+  academicYear: string;
+  semester: Semester;
+  subject: string;
+  gradeLevel?: string;
+  jpPerWeek: number;
+  meetingsPerWeek: number;
+  schoolDays: number[];
+  monthOverrides: EffectiveWeekMonthOverride[];
+  status: AdminDocStatus;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AtpTpAllocation {
+  jp: number;
+  month?: string; // e.g. '2026-07' or 'Juli'
+  weekLabel?: string; // e.g. 'Minggu 1–2'
+  notes?: string;
+}
+
+export interface CurriculumPlan {
+  id: string;
+  ownerId: string;
+  schoolId: string;
+  planType: 'cp' | 'atp';
+  subject: string;
+  phase: string;
+  classId?: string;
+  academicYear: string;
+  semester: Semester;
+  // CP fields
+  element?: string;
+  description?: string;
+  sourceReference?: string;
+  // ATP fields (references LearningObjective IDs — never duplicates TP objects!)
+  title?: string;
+  cpId?: string;
+  tpIds?: string[];
+  tpAllocations?: Record<string, AtpTpAllocation>;
+  calendarVersion?: number;
+  status: AdminDocStatus;
+  version: number;
+  isArchived?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LessonPlan {
+  id: string;
+  ownerId: string;
+  schoolId: string;
+  title: string;
+  subject: string;
+  phase: string;
+  classId?: string;
+  className?: string;
+  academicYear: string;
+  semester: Semester;
+  planScope: 'meeting' | 'unit' | 'semester';
+  meetingNumber?: string;
+  unitName?: string;
+  timeAllocation: string;
+  meetingCount: number;
+  cpId?: string;
+  atpId?: string;
+  tpIds: string[];
+  // 18 Editable Modular RPP Sections
+  initialKnowledge?: string;
+  p5Profile?: string;
+  learningModel?: string;
+  method?: string;
+  media?: string;
+  sources?: string;
+  essentialQuestions?: string;
+  openingActivity?: string;
+  coreActivity?: string;
+  closingActivity?: string;
+  differentiation?: string;
+  assessment?: string;
+  reflection?: string;
+  remedialEnrichment?: string;
+  attachments?: string;
+  notes?: string;
+  status: AdminDocStatus;
+  calendarVersion?: number;
+  version: number;
+  isArchived?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScheduleSlot {
+  id: string;
+  dayOfWeek: number; // 1=Senin .. 6=Sabtu
+  periodLabel: string; // e.g. 'Jam 1–2'
+  startTime: string; // HH:mm
+  endTime: string; // HH:mm
+  subject: string;
+  className: string;
+  teacherName?: string;
+  room?: string;
+  jp: number;
+}
+
+export interface TeachingSchedule {
+  id: string;
+  ownerId: string;
+  schoolId: string;
+  isOfficial: boolean;
+  academicYear: string;
+  semester: Semester;
+  title: string;
+  breakTimes?: string;
+  slots: ScheduleSlot[];
+  status: AdminDocStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DocumentTemplate {
+  id: string;
+  ownerId: string;
+  schoolId: string;
+  isOfficial: boolean;
+  docType: 'cp' | 'atp' | 'rpp' | 'jadwal';
+  name: string;
+  description?: string;
+  contentJson: string; // JSON string payload capped in rules
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminArchiveItem {
+  id: string;
+  ownerId: string;
+  schoolId: string;
+  docType: 'kalender' | 'minggu_efektif' | 'cp' | 'atp' | 'rpp' | 'jadwal';
+  docId: string;
+  title: string;
+  academicYear: string;
+  semester: Semester;
+  subject?: string;
+  status: AdminDocStatus;
+  archivedAt: string;
+  snapshotJson: string;
+}
+
+export interface DocumentRevision {
+  id: string;
+  ownerId: string;
+  schoolId: string;
+  docType: 'kalender' | 'minggu_efektif' | 'cp' | 'atp' | 'rpp' | 'jadwal';
+  docId: string;
+  version: number;
+  summary: string;
+  changedByUid: string;
+  changedByName: string;
+  createdAt: string;
+  snapshotJson?: string;
+}
+
 export interface AppDataSnapshot {
   users: UserProfile[];
   settings: GlobalSettings;
@@ -234,6 +479,16 @@ export interface AppDataSnapshot {
   journals: TeachingJournal[];
   bkCases: BkCase[];
   auditLogs: AuditLog[];
+  // Administrasi Guru collections (optional for backward compatibility)
+  schoolCalendars?: SchoolCalendar[];
+  teacherCalendarEvents?: TeacherCalendarEvent[];
+  effectiveWeeks?: EffectiveWeekPlan[];
+  curriculumPlans?: CurriculumPlan[];
+  lessonPlans?: LessonPlan[];
+  teachingSchedules?: TeachingSchedule[];
+  documentTemplates?: DocumentTemplate[];
+  adminArchives?: AdminArchiveItem[];
+  documentRevisions?: DocumentRevision[];
 }
 
 export type NavTab =
@@ -244,6 +499,7 @@ export type NavTab =
   | 'journals'
   | 'bk'
   | 'settings'
+  | 'administrasi'
   | 'rapot'
   | 'admin';
 

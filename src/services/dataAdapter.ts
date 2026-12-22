@@ -23,24 +23,34 @@ import {
   DEFAULT_GLOBAL_SETTINGS,
   DEFAULT_LETTERHEAD,
   extractPublicDeveloperProfile,
+  type AdminArchiveItem,
   type AppDataSnapshot,
   type AttendanceSheet,
+  type AuditLog,
   type BkCase,
+  type CurriculumPlan,
+  type DocumentRevision,
+  type DocumentTemplate,
+  type EffectiveWeekPlan,
   type GlobalSettings,
   type HeroSlide,
   type LearningObjective,
+  type LessonPlan,
   type MasterClass,
   type MasterStudent,
   type PublicDeveloperProfile,
   type PublicHeroConfig,
+  type SchoolCalendar,
   type SchoolClass,
   type Student,
   type StudentGrade,
+  type TeacherCalendarEvent,
   type TeachingJournal,
+  type TeachingSchedule,
   type UserProfile,
-  type AuditLog,
   MAX_HERO_SLIDES,
 } from '../types/edulog';
+import { resolveSchoolId } from '../utils/adminCalc';
 
 const LOCAL_STORAGE_KEY = 'edulog_pro_local_db_v1';
 const DRAFT_PREFIX = 'edulog_pro_draft_';
@@ -147,6 +157,42 @@ export function loadLocalSnapshot(): AppDataSnapshot {
             parsed.users = [...parsed.users, ...bkUsers];
             needsSave = true;
           }
+        }
+        if (!Array.isArray(parsed.schoolCalendars)) {
+          parsed.schoolCalendars = [];
+          needsSave = true;
+        }
+        if (!Array.isArray(parsed.teacherCalendarEvents)) {
+          parsed.teacherCalendarEvents = [];
+          needsSave = true;
+        }
+        if (!Array.isArray(parsed.effectiveWeeks)) {
+          parsed.effectiveWeeks = [];
+          needsSave = true;
+        }
+        if (!Array.isArray(parsed.curriculumPlans)) {
+          parsed.curriculumPlans = [];
+          needsSave = true;
+        }
+        if (!Array.isArray(parsed.lessonPlans)) {
+          parsed.lessonPlans = [];
+          needsSave = true;
+        }
+        if (!Array.isArray(parsed.teachingSchedules)) {
+          parsed.teachingSchedules = [];
+          needsSave = true;
+        }
+        if (!Array.isArray(parsed.documentTemplates)) {
+          parsed.documentTemplates = [];
+          needsSave = true;
+        }
+        if (!Array.isArray(parsed.adminArchives)) {
+          parsed.adminArchives = [];
+          needsSave = true;
+        }
+        if (!Array.isArray(parsed.documentRevisions)) {
+          parsed.documentRevisions = [];
+          needsSave = true;
         }
         if (needsSave) saveLocalSnapshot(parsed);
         return parsed;
@@ -397,6 +443,35 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
     }
   }
 
+  const schoolId = resolveSchoolId(user);
+
+  const loadOptionalSafe = async <T,>(fn: () => Promise<T[]>): Promise<T[]> => {
+    try {
+      return await fn();
+    } catch (err) {
+      console.warn('Optional collection fetch skipped:', err);
+      return [];
+    }
+  };
+
+  const loadSchoolShared = async <T,>(colName: string, cap = 100): Promise<T[]> =>
+    loadOptionalSafe(async () => {
+      const q = isAdmin
+        ? query(collection(db, colName), limit(cap))
+        : query(collection(db, colName), where('schoolId', '==', schoolId), limit(cap));
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => d.data() as T);
+    });
+
+  const loadPersonalSafe = async <T,>(colName: string, cap = 150): Promise<T[]> =>
+    loadOptionalSafe(async () => {
+      const q = isAdmin
+        ? query(collection(db, colName), limit(cap))
+        : query(collection(db, colName), where('ownerId', '==', uid), limit(cap));
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => d.data() as T);
+    });
+
   const [
     settings,
     masterClasses,
@@ -408,6 +483,16 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
     grades,
     journals,
     bkCases,
+    schoolCalendars,
+    teacherCalendarEvents,
+    effectiveWeeks,
+    curriculumPlans,
+    lessonPlans,
+    teachingSchedulesOfficial,
+    teachingSchedulesPersonal,
+    documentTemplates,
+    adminArchives,
+    documentRevisions,
   ] = await Promise.all([
     fetchCloudGlobalSettings(),
     loadCollectionAll<MasterClass>('masterClasses', 100),
@@ -419,7 +504,35 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
     isBk ? Promise.resolve<StudentGrade[]>([]) : loadScoped<StudentGrade>('grades', 1000),
     isBk ? Promise.resolve<TeachingJournal[]>([]) : loadScoped<TeachingJournal>('journals', 150),
     isAdmin || isBk ? loadCollectionAll<BkCase>('bkCases', 200) : Promise.resolve<BkCase[]>([]),
+    isBk ? Promise.resolve<SchoolCalendar[]>([]) : loadSchoolShared<SchoolCalendar>('schoolCalendars', 50),
+    isBk ? Promise.resolve<TeacherCalendarEvent[]>([]) : loadPersonalSafe<TeacherCalendarEvent>('teacherCalendarEvents', 150),
+    isBk ? Promise.resolve<EffectiveWeekPlan[]>([]) : loadPersonalSafe<EffectiveWeekPlan>('effectiveWeeks', 50),
+    isBk ? Promise.resolve<CurriculumPlan[]>([]) : loadPersonalSafe<CurriculumPlan>('curriculumPlans', 150),
+    isBk ? Promise.resolve<LessonPlan[]>([]) : loadPersonalSafe<LessonPlan>('lessonPlans', 200),
+    isBk
+      ? Promise.resolve<TeachingSchedule[]>([])
+      : loadOptionalSafe(async () => {
+          const q = isAdmin
+            ? query(collection(db, 'teachingSchedules'), where('isOfficial', '==', true), limit(50))
+            : query(
+                collection(db, 'teachingSchedules'),
+                where('schoolId', '==', schoolId),
+                where('isOfficial', '==', true),
+                limit(50),
+              );
+          const snap = await getDocs(q);
+          return snap.docs.map((d) => d.data() as TeachingSchedule);
+        }),
+    isBk ? Promise.resolve<TeachingSchedule[]>([]) : loadPersonalSafe<TeachingSchedule>('teachingSchedules', 50),
+    isBk ? Promise.resolve<DocumentTemplate[]>([]) : loadPersonalSafe<DocumentTemplate>('documentTemplates', 100),
+    isBk ? Promise.resolve<AdminArchiveItem[]>([]) : loadPersonalSafe<AdminArchiveItem>('adminArchives', 200),
+    isBk ? Promise.resolve<DocumentRevision[]>([]) : loadPersonalSafe<DocumentRevision>('documentRevisions', 200),
   ]);
+
+  const scheduleMap = new Map<string, TeachingSchedule>();
+  [...teachingSchedulesOfficial, ...teachingSchedulesPersonal].forEach((sch) => {
+    scheduleMap.set(sch.id, sch);
+  });
 
   return {
     users,
@@ -434,6 +547,15 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
     journals,
     bkCases,
     auditLogs,
+    schoolCalendars,
+    teacherCalendarEvents,
+    effectiveWeeks,
+    curriculumPlans,
+    lessonPlans,
+    teachingSchedules: Array.from(scheduleMap.values()),
+    documentTemplates,
+    adminArchives,
+    documentRevisions,
   };
 }
 

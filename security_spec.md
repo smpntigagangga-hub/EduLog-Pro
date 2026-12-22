@@ -23,3 +23,12 @@
 10. **Immutable Owner Tampering**: Updating an existing class to reassign `ownerId`. Expected: `PERMISSION_DENIED`.
 11. **Global Settings Tampering**: Non-admin teacher attempts to change `registrationMode`. Expected: `PERMISSION_DENIED`.
 12. **Audit Log Erasure**: Non-admin or admin attempts to delete/edit an entry in `/auditLogs`. Expected: `PERMISSION_DENIED`.
+
+## 3. Administrasi Guru Invariants
+1. Shared official calendars (`/schoolCalendars/{calendarId}`) and official teaching schedules (`/teachingSchedules/{scheduleId}` with `isOfficial: true`) are writable only by administrators (`isAdmin()`) and readable only by verified active users belonging to the matching `schoolId` (legacy profiles without `schoolId` map strictly to `'school_default'`).
+2. Personal teacher administration records (`teacherCalendarEvents`, `effectiveWeeks`, `curriculumPlans`, `lessonPlans`, personal `teachingSchedules`, `documentTemplates`, `adminArchives`) require immutable `ownerId == request.auth.uid` on create/update and are readable only by the owner or an administrator.
+3. Non-admin users cannot modify their own `schoolId` field on `/users/{uid}` update.
+4. `learningObjectives` preserves existing required fields and IDs while permitting optional curriculum metadata (`cpId`, `subject`, `phase`, `academicYear`, `semester`, `material`, `indicators`, `timeAllocation`, `sequence`).
+5. Revision logs (`/documentRevisions/{revisionId}`) are strictly append-only (`update` and `delete` denied), with `ownerId == request.auth.uid` and `changedByUid == request.auth.uid` on create.
+6. All optional AI assistance runs exclusively server-side (`/api/ai/assist`) via `@google/genai` with `process.env.GEMINI_API_KEY` (never exposed to the client) and never sends student PII.
+

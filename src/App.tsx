@@ -37,6 +37,7 @@ import { GradebookView } from './components/GradebookView';
 import { JournalsView } from './components/JournalsView';
 import { LetterheadSettingsView } from './components/LetterheadSettingsView';
 import { RapotView } from './components/RapotView';
+import { AdministrasiGuruHub } from './components/administrasi/AdministrasiGuruHub';
 import { AdminView } from './components/AdminView';
 import { BkView, type BkAttendanceRow } from './components/BkView';
 import { F4PrintModal } from './components/F4PrintModal';
@@ -47,21 +48,30 @@ import {
   DEFAULT_GLOBAL_SETTINGS,
   extractPublicDeveloperProfile,
   type AccountStatus,
+  type AdminArchiveItem,
   type AppDataSnapshot,
   type AttendanceSheet,
   type BkCase,
+  type CurriculumPlan,
+  type DocumentRevision,
+  type DocumentTemplate,
   type EducationLevel,
+  type EffectiveWeekPlan,
   type GlobalSettings,
   type HeroSlide,
   type LearningObjective,
+  type LessonPlan,
   type MasterClass,
   type MasterStudent,
   type NavTab,
   type PrintDocType,
+  type SchoolCalendar,
   type SchoolClass,
   type Student,
   type StudentGrade,
+  type TeacherCalendarEvent,
   type TeachingJournal,
+  type TeachingSchedule,
   type UserProfile,
   type UserRole,
 } from './types/edulog';
@@ -71,6 +81,7 @@ import {
   resolveUnifiedTeacherTps,
   sortStudentsAlphabetically,
 } from './utils/calculations';
+import { checkTpUsage, resolveSchoolId } from './utils/adminCalc';
 
 function EduLogApp() {
   const [darkMode, setDarkMode] = useState<boolean>(() => {
@@ -305,6 +316,95 @@ function EduLogApp() {
           )
         : [],
     [snapshot.journals, currentUser, selectedClassId],
+  );
+  const userGrades = useMemo(
+    () => (currentUser ? snapshot.grades.filter((g) => g.ownerId === currentUser.uid) : []),
+    [snapshot.grades, currentUser],
+  );
+  const userJournals = useMemo(
+    () => (currentUser ? snapshot.journals.filter((j) => j.ownerId === currentUser.uid) : []),
+    [snapshot.journals, currentUser],
+  );
+  const userSchoolId = useMemo(() => resolveSchoolId(currentUser), [currentUser]);
+  const visibleCalendars = useMemo(
+    () =>
+      (snapshot.schoolCalendars || []).filter(
+        (c) => currentUser?.role === 'admin' || c.schoolId === userSchoolId,
+      ),
+    [snapshot.schoolCalendars, currentUser, userSchoolId],
+  );
+  const userPersonalEvents = useMemo(
+    () =>
+      currentUser
+        ? (snapshot.teacherCalendarEvents || []).filter((e) => e.ownerId === currentUser.uid)
+        : [],
+    [snapshot.teacherCalendarEvents, currentUser],
+  );
+  const userEffectiveWeeks = useMemo(
+    () =>
+      currentUser
+        ? (snapshot.effectiveWeeks || []).filter((p) => p.ownerId === currentUser.uid)
+        : [],
+    [snapshot.effectiveWeeks, currentUser],
+  );
+  const userCurriculumPlans = useMemo(
+    () =>
+      currentUser
+        ? (snapshot.curriculumPlans || []).filter((p) => p.ownerId === currentUser.uid)
+        : [],
+    [snapshot.curriculumPlans, currentUser],
+  );
+  const userLessonPlans = useMemo(
+    () =>
+      currentUser
+        ? (snapshot.lessonPlans || []).filter((r) => r.ownerId === currentUser.uid)
+        : [],
+    [snapshot.lessonPlans, currentUser],
+  );
+  const visibleSchedules = useMemo(
+    () =>
+      currentUser
+        ? (snapshot.teachingSchedules || []).filter(
+            (s) =>
+              s.ownerId === currentUser.uid ||
+              (s.isOfficial && s.schoolId === userSchoolId) ||
+              currentUser.role === 'admin',
+          )
+        : [],
+    [snapshot.teachingSchedules, currentUser, userSchoolId],
+  );
+  const visibleTemplates = useMemo(
+    () =>
+      currentUser
+        ? (snapshot.documentTemplates || []).filter(
+            (t) =>
+              t.ownerId === currentUser.uid ||
+              (t.isOfficial && t.schoolId === userSchoolId) ||
+              currentUser.role === 'admin',
+          )
+        : [],
+    [snapshot.documentTemplates, currentUser, userSchoolId],
+  );
+  const userArchives = useMemo(
+    () =>
+      currentUser
+        ? (snapshot.adminArchives || []).filter(
+            (a) => a.ownerId === currentUser.uid || currentUser.role === 'admin',
+          )
+        : [],
+    [snapshot.adminArchives, currentUser],
+  );
+  const visibleRevisions = useMemo(
+    () =>
+      currentUser
+        ? (snapshot.documentRevisions || []).filter(
+            (r) =>
+              r.ownerId === currentUser.uid ||
+              (r.docType === 'kalender' && r.schoolId === userSchoolId) ||
+              currentUser.role === 'admin',
+          )
+        : [],
+    [snapshot.documentRevisions, currentUser, userSchoolId],
   );
 
   // Auth handlers
@@ -850,11 +950,32 @@ function EduLogApp() {
       : [tpId];
     const idSet = new Set(idsToDelete);
 
+    const usage = checkTpUsage(
+      idsToDelete,
+      userGrades,
+      userCurriculumPlans,
+      userLessonPlans,
+      userJournals,
+    );
+    if (usage.hasGrades) {
+      notify(
+        'warning',
+        `TP ${target?.code || ''} tidak dapat dihapus karena sudah memiliki nilai pada ${usage.gradedStudentCount} data siswa. Edit deskripsi TP jika diperlukan agar nilai tetap terhubung.`,
+      );
+      return;
+    }
+
+    const linkedNotes: string[] = [];
+    if (usage.atpCount > 0) linkedNotes.push(`${usage.atpCount} ATP`);
+    if (usage.rppCount > 0) linkedNotes.push(`${usage.rppCount} RPP Modular`);
+    if (usage.journalCount > 0) linkedNotes.push(`${usage.journalCount} Jurnal`);
+    const linkedSuffix =
+      linkedNotes.length > 0 ? ` TP ini juga dirujuk oleh ${linkedNotes.join(', ')}.` : '';
+
     setConfirmState({
       open: true,
       title: `Hapus Tujuan Pembelajaran ${target?.code || ''}?`,
-      description:
-        'TP ini akan dihapus dari seluruh kelas yang Anda ampu beserta kolom penilaiannya di rekap nilai akhir.',
+      description: `TP ini akan dihapus dari seluruh kelas yang Anda ampu beserta kolom penilaiannya di rekap nilai akhir.${linkedSuffix}`,
       danger: true,
       onConfirm: async () => {
         setConfirmState((s) => ({ ...s, open: false }));
@@ -1364,6 +1485,365 @@ function EduLogApp() {
     });
   };
 
+  // Administrasi Guru CRUD, Revision, Archive & Template handlers
+  const appendRevision = async (
+    docType: DocumentRevision['docType'],
+    docId: string,
+    version: number,
+    summary: string,
+  ) => {
+    if (!currentUser) return;
+    const rev: DocumentRevision = {
+      id: createSafeId('rev'),
+      ownerId: currentUser.uid,
+      schoolId: userSchoolId,
+      docType,
+      docId,
+      version: Math.max(1, Math.round(version || 1)),
+      summary: (summary || 'Pembaruan dokumen').slice(0, 500),
+      changedByUid: currentUser.uid,
+      changedByName: currentUser.fullName,
+      createdAt: new Date().toISOString(),
+    };
+    const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+      ...prev,
+      documentRevisions: [rev, ...(prev.documentRevisions || [])].slice(0, 200),
+    });
+    if (mode === 'cloud') {
+      try {
+        await cloudPutDoc('documentRevisions', rev);
+        setSnapshot(apply);
+      } catch (err) {
+        console.error('Failed to record revision:', err);
+      }
+    } else {
+      updateLocal(apply);
+    }
+  };
+
+  const upsertArrayItem = <T extends { id: string }>(list: T[] | undefined, item: T): T[] => {
+    const arr = list || [];
+    return arr.some((x) => x.id === item.id) ? arr.map((x) => (x.id === item.id ? item : x)) : [item, ...arr];
+  };
+
+  const handleSaveCalendar = async (cal: SchoolCalendar, summary: string) => {
+    if (!currentUser || currentUser.role !== 'admin') {
+      notify('error', 'Hanya Admin sekolah yang dapat mengubah kalender resmi.');
+      return;
+    }
+    const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+      ...prev,
+      schoolCalendars: upsertArrayItem(prev.schoolCalendars, cal),
+    });
+    if (mode === 'cloud') {
+      await cloudPutDoc('schoolCalendars', cal);
+      setSnapshot(apply);
+    } else {
+      updateLocal(apply);
+    }
+    await appendRevision('kalender', cal.id, cal.version, summary);
+    notify(
+      'success',
+      cal.status === 'published'
+        ? `Kalender resmi v${cal.version} berhasil diterbitkan.`
+        : `Draf kalender v${cal.version} berhasil disimpan.`,
+    );
+  };
+
+  const handleSavePersonalEvent = async (ev: TeacherCalendarEvent) => {
+    const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+      ...prev,
+      teacherCalendarEvents: upsertArrayItem(prev.teacherCalendarEvents, ev),
+    });
+    if (mode === 'cloud') {
+      await cloudPutDoc('teacherCalendarEvents', ev);
+      setSnapshot(apply);
+    } else {
+      updateLocal(apply);
+    }
+    notify('success', `Agenda pribadi "${ev.title}" tersimpan.`);
+  };
+
+  const handleDeletePersonalEvent = async (id: string) => {
+    if (mode === 'cloud') await cloudDeleteDoc('teacherCalendarEvents', id);
+    const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+      ...prev,
+      teacherCalendarEvents: (prev.teacherCalendarEvents || []).filter((e) => e.id !== id),
+    });
+    if (mode === 'cloud') setSnapshot(apply);
+    else updateLocal(apply);
+    notify('info', 'Agenda pribadi dihapus.');
+  };
+
+  const handleSaveEffectiveWeekPlan = async (plan: EffectiveWeekPlan, summary: string) => {
+    const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+      ...prev,
+      effectiveWeeks: upsertArrayItem(prev.effectiveWeeks, plan),
+    });
+    if (mode === 'cloud') {
+      await cloudPutDoc('effectiveWeeks', plan);
+      setSnapshot(apply);
+    } else {
+      updateLocal(apply);
+    }
+    await appendRevision('minggu_efektif', plan.id, plan.calendarVersion || 1, summary);
+    notify('success', 'Rincian Minggu Efektif berhasil disimpan.');
+  };
+
+  const handleSaveCurriculumPlan = async (plan: CurriculumPlan, summary: string) => {
+    const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+      ...prev,
+      curriculumPlans: upsertArrayItem(prev.curriculumPlans, plan),
+    });
+    if (mode === 'cloud') {
+      await cloudPutDoc('curriculumPlans', plan);
+      setSnapshot(apply);
+    } else {
+      updateLocal(apply);
+    }
+    await appendRevision(plan.planType, plan.id, plan.version, summary);
+    notify('success', `${plan.planType.toUpperCase()} "${plan.title || plan.subject}" berhasil disimpan.`);
+  };
+
+  const handleDeleteCurriculumPlan = async (id: string) => {
+    setConfirmState({
+      open: true,
+      title: 'Hapus Dokumen Kurikulum?',
+      description: 'CP/ATP yang dihapus tidak dapat dipulihkan. TP pada Bank TP Nilai tidak ikut terhapus.',
+      danger: true,
+      onConfirm: async () => {
+        setConfirmState((s) => ({ ...s, open: false }));
+        if (mode === 'cloud') await cloudDeleteDoc('curriculumPlans', id);
+        const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+          ...prev,
+          curriculumPlans: (prev.curriculumPlans || []).filter((p) => p.id !== id),
+        });
+        if (mode === 'cloud') setSnapshot(apply);
+        else updateLocal(apply);
+        notify('info', 'Dokumen kurikulum dihapus.');
+      },
+    });
+  };
+
+  const handleSaveRpp = async (rpp: LessonPlan, summary: string) => {
+    const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+      ...prev,
+      lessonPlans: upsertArrayItem(prev.lessonPlans, rpp),
+    });
+    if (mode === 'cloud') {
+      await cloudPutDoc('lessonPlans', rpp);
+      setSnapshot(apply);
+    } else {
+      updateLocal(apply);
+    }
+    await appendRevision('rpp', rpp.id, rpp.version, summary);
+    notify('success', `RPP "${rpp.title}" berhasil disimpan.`);
+  };
+
+  const handleDeleteRpp = async (id: string) => {
+    setConfirmState({
+      open: true,
+      title: 'Hapus RPP Modular?',
+      description: 'Dokumen RPP ini akan dihapus permanen. Gunakan fitur Arsip jika ingin menyimpannya.',
+      danger: true,
+      onConfirm: async () => {
+        setConfirmState((s) => ({ ...s, open: false }));
+        if (mode === 'cloud') await cloudDeleteDoc('lessonPlans', id);
+        const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+          ...prev,
+          lessonPlans: (prev.lessonPlans || []).filter((r) => r.id !== id),
+        });
+        if (mode === 'cloud') setSnapshot(apply);
+        else updateLocal(apply);
+        notify('info', 'RPP Modular dihapus.');
+      },
+    });
+  };
+
+  const handleArchiveRpp = async (rpp: LessonPlan) => {
+    if (!currentUser) return;
+    const now = new Date().toISOString();
+    const archivedRpp: LessonPlan = { ...rpp, isArchived: true, updatedAt: now };
+    const archiveItem: AdminArchiveItem = {
+      id: createSafeId('arc'),
+      ownerId: currentUser.uid,
+      schoolId: userSchoolId,
+      docType: 'rpp',
+      docId: rpp.id,
+      title: rpp.title,
+      academicYear: rpp.academicYear,
+      semester: rpp.semester,
+      subject: rpp.subject,
+      status: rpp.status,
+      archivedAt: now,
+      snapshotJson: JSON.stringify(rpp).slice(0, 39000),
+    };
+    const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+      ...prev,
+      lessonPlans: upsertArrayItem(prev.lessonPlans, archivedRpp),
+      adminArchives: [archiveItem, ...(prev.adminArchives || [])],
+    });
+    if (mode === 'cloud') {
+      await cloudPutDoc('lessonPlans', archivedRpp);
+      await cloudPutDoc('adminArchives', archiveItem);
+      setSnapshot(apply);
+    } else {
+      updateLocal(apply);
+    }
+    await appendRevision('rpp', rpp.id, rpp.version, `Mengarsipkan RPP "${rpp.title}".`);
+    notify('success', `RPP "${rpp.title}" dipindahkan ke Arsip.`);
+  };
+
+  const handleSaveTemplateFromRpp = async (rpp: LessonPlan) => {
+    if (!currentUser) return;
+    const now = new Date().toISOString();
+    const tpl: DocumentTemplate = {
+      id: createSafeId('tpl'),
+      ownerId: currentUser.uid,
+      schoolId: userSchoolId,
+      isOfficial: false,
+      docType: 'rpp',
+      name: `Template: ${rpp.title}`.slice(0, 150),
+      description: `${rpp.subject} · Fase ${rpp.phase} · ${rpp.learningModel || 'Modular'}`,
+      contentJson: JSON.stringify(rpp).slice(0, 39000),
+      createdAt: now,
+      updatedAt: now,
+    };
+    const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+      ...prev,
+      documentTemplates: [tpl, ...(prev.documentTemplates || [])],
+    });
+    if (mode === 'cloud') {
+      await cloudPutDoc('documentTemplates', tpl);
+      setSnapshot(apply);
+    } else {
+      updateLocal(apply);
+    }
+    notify('success', `Template "${tpl.name}" berhasil disimpan.`);
+  };
+
+  const handleSaveSchedule = async (schedule: TeachingSchedule, summary: string) => {
+    const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+      ...prev,
+      teachingSchedules: upsertArrayItem(prev.teachingSchedules, schedule),
+    });
+    if (mode === 'cloud') {
+      await cloudPutDoc('teachingSchedules', schedule);
+      setSnapshot(apply);
+    } else {
+      updateLocal(apply);
+    }
+    await appendRevision('jadwal', schedule.id, 1, summary);
+    notify('success', `Jadwal "${schedule.title}" berhasil disimpan.`);
+  };
+
+  const handleDeleteSchedule = async (id: string) => {
+    setConfirmState({
+      open: true,
+      title: 'Hapus Jadwal Pelajaran?',
+      description: 'Seluruh slot jam pelajaran dalam jadwal ini akan ikut dihapus.',
+      danger: true,
+      onConfirm: async () => {
+        setConfirmState((s) => ({ ...s, open: false }));
+        if (mode === 'cloud') await cloudDeleteDoc('teachingSchedules', id);
+        const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+          ...prev,
+          teachingSchedules: (prev.teachingSchedules || []).filter((s) => s.id !== id),
+        });
+        if (mode === 'cloud') setSnapshot(apply);
+        else updateLocal(apply);
+        notify('info', 'Jadwal pelajaran dihapus.');
+      },
+    });
+  };
+
+  const handleRestoreArchive = async (item: AdminArchiveItem) => {
+    if (!currentUser) return;
+    const now = new Date().toISOString();
+    if (item.docType === 'rpp') {
+      const existing = (snapshot.lessonPlans || []).find((r) => r.id === item.docId);
+      let restored: LessonPlan | null = null;
+      if (existing) {
+        restored = { ...existing, isArchived: false, updatedAt: now };
+      } else {
+        try {
+          const parsed = JSON.parse(item.snapshotJson) as LessonPlan;
+          restored = {
+            ...parsed,
+            id: item.docId,
+            ownerId: currentUser.uid,
+            schoolId: userSchoolId,
+            isArchived: false,
+            updatedAt: now,
+          };
+        } catch {
+          notify('error', 'Data arsip tidak dapat dibaca untuk dipulihkan.');
+          return;
+        }
+      }
+      const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+        ...prev,
+        lessonPlans: upsertArrayItem(prev.lessonPlans, restored!),
+        adminArchives: (prev.adminArchives || []).filter((a) => a.id !== item.id),
+      });
+      if (mode === 'cloud') {
+        await cloudPutDoc('lessonPlans', restored);
+        await cloudDeleteDoc('adminArchives', item.id);
+        setSnapshot(apply);
+      } else {
+        updateLocal(apply);
+      }
+      notify('success', `Dokumen "${item.title}" berhasil dipulihkan ke RPP Modular.`);
+    } else {
+      notify('info', 'Pemulihan otomatis saat ini tersedia untuk RPP Modular.');
+    }
+  };
+
+  const handleDeleteArchive = async (id: string) => {
+    if (mode === 'cloud') await cloudDeleteDoc('adminArchives', id);
+    const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+      ...prev,
+      adminArchives: (prev.adminArchives || []).filter((a) => a.id !== id),
+    });
+    if (mode === 'cloud') setSnapshot(apply);
+    else updateLocal(apply);
+    notify('info', 'Item arsip dihapus.');
+  };
+
+  const handleUseTemplate = async (tpl: DocumentTemplate) => {
+    if (!currentUser || tpl.docType !== 'rpp') return;
+    try {
+      const parsed = JSON.parse(tpl.contentJson) as LessonPlan;
+      const now = new Date().toISOString();
+      const copy: LessonPlan = {
+        ...parsed,
+        id: createSafeId('rpp'),
+        ownerId: currentUser.uid,
+        schoolId: userSchoolId,
+        title: `${parsed.title || tpl.name} (Salinan)`.slice(0, 220),
+        status: 'draft',
+        isArchived: false,
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await handleSaveRpp(copy, `Membuat RPP baru dari template "${tpl.name}".`);
+    } catch {
+      notify('error', 'Template tidak valid.');
+    }
+  };
+
+  const handleDeleteTemplate = async (id: string) => {
+    if (mode === 'cloud') await cloudDeleteDoc('documentTemplates', id);
+    const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+      ...prev,
+      documentTemplates: (prev.documentTemplates || []).filter((t) => t.id !== id),
+    });
+    if (mode === 'cloud') setSnapshot(apply);
+    else updateLocal(apply);
+    notify('info', 'Template dihapus.');
+  };
+
   const handleResetDemo = () => {
     setConfirmState({
       open: true,
@@ -1567,6 +2047,45 @@ function EduLogApp() {
             snapshot={snapshot}
             onSaveProfile={handleSaveProfile}
             onResetDemo={mode === 'demo' ? handleResetDemo : undefined}
+            notify={notify}
+          />
+        )}
+
+        {activeTab === 'administrasi' && currentUser.role !== 'bk' && (
+          <AdministrasiGuruHub
+            user={currentUser}
+            activeClass={activeClass}
+            userClasses={userClasses}
+            tps={classTps}
+            grades={userGrades}
+            journals={userJournals}
+            schoolCalendars={visibleCalendars}
+            teacherCalendarEvents={userPersonalEvents}
+            effectiveWeeks={userEffectiveWeeks}
+            curriculumPlans={userCurriculumPlans}
+            lessonPlans={userLessonPlans}
+            teachingSchedules={visibleSchedules}
+            documentTemplates={visibleTemplates}
+            adminArchives={userArchives}
+            documentRevisions={visibleRevisions}
+            onSaveCalendar={handleSaveCalendar}
+            onSavePersonalEvent={handleSavePersonalEvent}
+            onDeletePersonalEvent={handleDeletePersonalEvent}
+            onSaveEffectiveWeekPlan={handleSaveEffectiveWeekPlan}
+            onSaveCurriculumPlan={handleSaveCurriculumPlan}
+            onDeleteCurriculumPlan={handleDeleteCurriculumPlan}
+            onSaveTp={handleSaveTp}
+            onDeleteTp={handleDeleteTp}
+            onSaveRpp={handleSaveRpp}
+            onDeleteRpp={handleDeleteRpp}
+            onArchiveRpp={handleArchiveRpp}
+            onSaveTemplateFromRpp={handleSaveTemplateFromRpp}
+            onSaveSchedule={handleSaveSchedule}
+            onDeleteSchedule={handleDeleteSchedule}
+            onRestoreArchive={handleRestoreArchive}
+            onDeleteArchive={handleDeleteArchive}
+            onUseTemplate={handleUseTemplate}
+            onDeleteTemplate={handleDeleteTemplate}
             notify={notify}
           />
         )}
