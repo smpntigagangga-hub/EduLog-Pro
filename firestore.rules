@@ -673,6 +673,74 @@ service cloud.firestore {
         && (!('snapshotJson' in data) || (data.snapshotJson is string && data.snapshotJson.size() <= 40000));
     }
 
+    function isValidSchoolBackupConfig(data) {
+      return data.keys().hasAll(['id', 'schoolId', 'schoolName', 'driveConnected', 'schedule', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly(['id', 'schoolId', 'schoolName', 'driveConnected', 'driveAccountEmail', 'driveConnectedAt', 'driveConnectedByUid', 'driveConnectedByName', 'folderMap', 'schedule', 'lastBackupAt', 'lastBackupStatus', 'lastBackupId', 'lastSyncAt', 'updatedAt', 'updatedByUid'])
+        && isValidSchoolId(data.id)
+        && isValidSchoolId(data.schoolId)
+        && data.schoolName is string && data.schoolName.size() >= 1 && data.schoolName.size() <= 160
+        && data.driveConnected is bool
+        && (!('driveAccountEmail' in data) || (data.driveAccountEmail is string && data.driveAccountEmail.size() <= 254))
+        && (!('driveConnectedAt' in data) || isValidIsoDate(data.driveConnectedAt))
+        && (!('driveConnectedByUid' in data) || (data.driveConnectedByUid is string && data.driveConnectedByUid.size() <= 128))
+        && (!('driveConnectedByName' in data) || (data.driveConnectedByName is string && data.driveConnectedByName.size() <= 120))
+        && (!('folderMap' in data) || (data.folderMap is map && data.folderMap.size() <= 8))
+        && data.schedule is map && data.schedule.size() <= 20
+        && (!('lastBackupAt' in data) || isValidIsoDate(data.lastBackupAt))
+        && (!('lastBackupStatus' in data) || data.lastBackupStatus in ['pending', 'uploading', 'verified', 'failed', 'incomplete'])
+        && (!('lastBackupId' in data) || (data.lastBackupId is string && data.lastBackupId.size() <= 160))
+        && (!('lastSyncAt' in data) || isValidIsoDate(data.lastSyncAt))
+        && isValidIsoDate(data.updatedAt)
+        && isValidId(data.updatedByUid);
+    }
+
+    function isValidBackupManifest(data) {
+      return data.keys().hasAll(['backupId', 'schoolId', 'schoolName', 'createdAt', 'createdByUid', 'createdByName', 'schemaVersion', 'applicationVersion', 'backupType', 'timezone', 'snapshotBoundaryIso', 'modules', 'documentCounts', 'totalDocuments', 'fileSizeBytes', 'checksumSha256', 'verificationStatus', 'storageLocation'])
+        && data.keys().hasOnly(['backupId', 'schoolId', 'schoolName', 'createdAt', 'createdByUid', 'createdByName', 'schemaVersion', 'applicationVersion', 'backupType', 'timezone', 'snapshotBoundaryIso', 'modules', 'documentCounts', 'totalDocuments', 'fileSizeBytes', 'checksumSha256', 'verificationStatus', 'verificationMessage', 'storageLocation', 'driveFolderId', 'driveFileId', 'driveFileName', 'manifestFileId', 'pinned', 'verifiedAt'])
+        && isValidId(data.backupId)
+        && isValidSchoolId(data.schoolId)
+        && data.schoolName is string && data.schoolName.size() >= 1 && data.schoolName.size() <= 160
+        && isValidIsoDate(data.createdAt)
+        && isValidId(data.createdByUid)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120
+        && data.schemaVersion is string && data.schemaVersion.size() >= 1 && data.schemaVersion.size() <= 30
+        && data.applicationVersion is string && data.applicationVersion.size() >= 1 && data.applicationVersion.size() <= 30
+        && data.backupType in ['manual', 'daily', 'weekly', 'monthly', 'pre_restore']
+        && data.timezone is string && data.timezone.size() >= 1 && data.timezone.size() <= 60
+        && isValidIsoDate(data.snapshotBoundaryIso)
+        && data.modules is list && data.modules.size() <= 30 && (data.modules.size() == 0 || data.modules[0] is string)
+        && data.documentCounts is map && data.documentCounts.size() <= 40
+        && isValidNumberRange(data.totalDocuments, 0, 1000000)
+        && isValidNumberRange(data.fileSizeBytes, 0, 500000000)
+        && data.checksumSha256 is string && data.checksumSha256.size() == 64 && data.checksumSha256.matches('^[a-f0-9]+$')
+        && data.verificationStatus in ['pending', 'uploading', 'verified', 'failed', 'incomplete']
+        && (!('verificationMessage' in data) || (data.verificationMessage is string && data.verificationMessage.size() <= 500))
+        && data.storageLocation in ['google_drive', 'local_indexeddb', 'local_download']
+        && (!('driveFolderId' in data) || (data.driveFolderId is string && data.driveFolderId.size() <= 160))
+        && (!('driveFileId' in data) || (data.driveFileId is string && data.driveFileId.size() <= 160))
+        && (!('driveFileName' in data) || (data.driveFileName is string && data.driveFileName.size() <= 240))
+        && (!('manifestFileId' in data) || (data.manifestFileId is string && data.manifestFileId.size() <= 160))
+        && (!('pinned' in data) || data.pinned is bool)
+        && (!('verifiedAt' in data) || isValidIsoDate(data.verifiedAt));
+    }
+
+    function isValidSyncLog(data) {
+      return data.keys().hasAll(['id', 'timestamp', 'userId', 'userName', 'schoolId', 'module', 'operationType', 'storageTarget', 'status', 'message'])
+        && data.keys().hasOnly(['id', 'timestamp', 'userId', 'userName', 'schoolId', 'module', 'entityId', 'operationType', 'storageTarget', 'status', 'message', 'errorDetail'])
+        && isValidId(data.id)
+        && isValidIsoDate(data.timestamp)
+        && isValidId(data.userId)
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120
+        && isValidSchoolId(data.schoolId)
+        && data.module is string && data.module.size() >= 1 && data.module.size() <= 80
+        && (!('entityId' in data) || (data.entityId is string && data.entityId.size() <= 160))
+        && data.operationType is string && data.operationType.size() >= 1 && data.operationType.size() <= 80
+        && data.storageTarget in ['indexeddb', 'firebase', 'google_drive', 'local_file']
+        && data.status in ['success', 'warning', 'error', 'pending', 'conflict']
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
+        && (!('errorDetail' in data) || (data.errorDetail is string && data.errorDetail.size() <= 600));
+    }
+
     // Connection check document (read-only)
     match /test/connection {
       allow get: if true;
@@ -943,6 +1011,32 @@ service cloud.firestore {
       allow get: if isValidId(revisionId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidId(revisionId) && isValidDocumentRevision(incoming()) && incoming().ownerId == request.auth.uid && incoming().changedByUid == request.auth.uid && incoming().id == revisionId;
+      allow update, delete: if false;
+    }
+
+    // School Backup Configuration (Admin writes only; active same-school teachers read non-secret status)
+    match /systemBackupConfig/{schoolId} {
+      allow get: if isValidSchoolId(schoolId) && (isAdmin() || (isActiveUser() && isSameSchool(schoolId)));
+      allow list: if isAdmin();
+      allow create: if isValidSchoolId(schoolId) && isAdmin() && isValidSchoolBackupConfig(incoming()) && incoming().id == schoolId && incoming().schoolId == schoolId;
+      allow update: if isValidSchoolId(schoolId) && isAdmin() && isValidSchoolBackupConfig(incoming()) && incoming().id == existing().id && incoming().schoolId == existing().schoolId;
+      allow delete: if false;
+    }
+
+    // Verified Backup Manifest Records (Admin manages; active same-school teachers read summary)
+    match /backupRecords/{backupId} {
+      allow get: if isValidId(backupId) && (isAdmin() || (isActiveUser() && isSameSchool(existing().schoolId)));
+      allow list: if isAdmin() || (isActiveUser() && isSameSchool(existing().schoolId));
+      allow create: if isValidId(backupId) && isAdmin() && isValidBackupManifest(incoming()) && incoming().backupId == backupId;
+      allow update: if isValidId(backupId) && isAdmin() && isValidBackupManifest(incoming()) && incoming().backupId == existing().backupId && incoming().schoolId == existing().schoolId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus', 'verificationMessage', 'driveFileId', 'driveFileName', 'manifestFileId', 'fileSizeBytes', 'pinned', 'verifiedAt']);
+      allow delete: if isValidId(backupId) && isAdmin();
+    }
+
+    // Hybrid Sync Activity Logs (append-only; owner or admin read)
+    match /syncLogs/{logId} {
+      allow get: if isValidId(logId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isValidId(logId) && isValidSyncLog(incoming()) && incoming().id == logId && incoming().userId == request.auth.uid;
       allow update, delete: if false;
     }
   }

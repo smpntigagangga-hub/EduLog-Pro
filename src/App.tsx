@@ -50,6 +50,8 @@ import { RapotView } from './components/RapotView';
 import { AdministrasiGuruHub } from './components/administrasi/AdministrasiGuruHub';
 import { AdminView } from './components/AdminView';
 import { BkView, type BkAttendanceRow } from './components/BkView';
+import { DataSaveView } from './components/DataSaveView';
+import { HybridSummaryView } from './components/HybridSummaryView';
 import { F4PrintModal } from './components/F4PrintModal';
 import { ConfirmModal, ToastContainer, type ToastItem, type ToastType } from './components/Toast';
 import { mapExtractedToLegacyEvent } from './utils/calendarAnalyzerEngine';
@@ -59,6 +61,22 @@ import {
 } from './utils/calendarFileDb';
 import { stripUndefinedForFirestore } from './utils/tpAtpPresets';
 import { sanitizeLessonPlanForFirestore } from './utils/rppModels';
+import { appendCloudSyncLog } from './services/dataAdapter';
+import {
+  appendHybridActivityLog,
+  migrateLegacyLocalStorageDrafts,
+  saveLocalBackupRecord,
+} from './services/localHybridDb';
+import {
+  flushHybridSyncQueue,
+  recordConfirmedCloudWrite,
+  recordFailedCloudWrite,
+} from './services/syncEngine';
+import {
+  buildConsistentArchiveSnapshot,
+  type ArchivePayload,
+} from './services/googleDriveBackup';
+import type { HybridModuleKey } from './types/edulog';
 import {
   ADMIN_EMAIL,
   createSafeId,
@@ -186,6 +204,40 @@ function EduLogApp() {
       window.removeEventListener('offline', onOffline);
     };
   }, [notify]);
+
+  // Hybrid IndexedDB migration & automatic Firebase queue flush on reconnect/interval
+  useEffect(() => {
+    if (!currentUser) return;
+    const schoolId = resolveSchoolId(currentUser);
+    void migrateLegacyLocalStorageDrafts({
+      userId: currentUser.uid,
+      schoolId,
+    });
+    if (mode !== 'cloud' || !online || currentUser.status !== 'active') return;
+
+    const triggerFlush = () => {
+      void flushHybridSyncQueue({
+        schoolId,
+        userId: currentUser.uid,
+        userName: currentUser.fullName,
+        includeDueFailures: true,
+      }).then((res) => {
+        if (res.synced > 0) {
+          notify('success', `${res.synced} perubahan tertunda berhasil disinkronkan ke Firebase.`);
+        }
+        if (res.conflicts > 0) {
+          notify(
+            'warning',
+            `${res.conflicts} perubahan mengalami konflik versi. Buka menu Simpan Data untuk meninjau.`,
+          );
+        }
+      });
+    };
+
+    triggerFlush();
+    const timer = window.setInterval(triggerFlush, 45_000);
+    return () => window.clearInterval(timer);
+  }, [currentUser, mode, online, notify]);
 
   // Initial Firebase connection probe, public landing branding fetch & auth subscription
   useEffect(() => {
@@ -2250,6 +2302,17 @@ function EduLogApp() {
       if (!options?.skipRevision) {
         await appendRevision('rpp', cleanRpp.id, cleanRpp.version, summary);
       }
+      if (mode === 'cloud' && currentUser) {
+        void recordConfirmedCloudWrite({
+          userId: currentUser.uid,
+          userName: currentUser.fullName,
+          schoolId: cleanRpp.schoolId,
+          module: 'RPP/RPM',
+          entityId: cleanRpp.id,
+          collectionName: 'lessonPlans',
+          operationType: existingDoc ? 'update' : 'create',
+        });
+      }
       if (!options?.silent) {
         notify('success', `RPP/RPM "${cleanRpp.title}" berhasil disimpan.`);
       }
@@ -2258,6 +2321,21 @@ function EduLogApp() {
       console.error('Gagal menyimpan RPP/RPM:', err);
       const code = extractFirestoreErrorCode(err);
       const message = formatSaveErrorMessage(err, 'Gagal menyimpan RPP/RPM. Silakan coba lagi.');
+      if (mode === 'cloud' && currentUser) {
+        void recordFailedCloudWrite({
+          userId: currentUser.uid,
+          userName: currentUser.fullName,
+          schoolId: userSchoolId,
+          module: 'RPP/RPM',
+          entityId: rpp.id,
+          collectionName: 'lessonPlans',
+          operationType: (snapshot.lessonPlans || []).some((r) => r.id === rpp.id) ? 'update' : 'create',
+          error: err,
+          payload: rpp as unknown as Record<string, unknown>,
+          baseVersion: rpp.version,
+          baseUpdatedAt: rpp.updatedAt,
+        });
+      }
       options?.onError?.(message, code);
       if (!options?.silent) {
         notify('error', message);
@@ -2741,6 +2819,185 @@ function EduLogApp() {
             tps={classTps}
             grades={classGrades}
             notify={notify}
+          />
+        )}
+
+        {activeTab === 'save_data' && currentUser.role !== 'bk' && (
+          <DataSaveView
+            user={currentUser}
+            mode={mode === 'cloud' ? 'cloud' : 'demo'}
+            online={online}
+            snapshot={snapshot}
+            onExecuteRestore={async (
+              archive: ArchivePayload,
+              selectedModules: HybridModuleKey[],
+              overwriteConflicts: boolean,
+            ) => {
+              if (currentUser.role !== 'admin') {
+                return {
+                  ok: false,
+                  restoredCount: 0,
+                  message: 'Hanya Administrator sekolah yang diizinkan memulihkan data.',
+                };
+              }
+              if (archive.manifest.schoolId !== userSchoolId) {
+                return {
+                  ok: false,
+                  restoredCount: 0,
+                  message: `Pemulihan ditolak: ID sekolah arsip (${archive.manifest.schoolId}) berbeda dengan sekolah aktif (${userSchoolId}).`,
+                };
+              }
+              try {
+                // Step 1: Safety pre-restore snapshot saved locally in IndexedDB before touching live data
+                const safety = await buildConsistentArchiveSnapshot({
+                  snapshot,
+                  schoolId: userSchoolId,
+                  schoolName: currentUser.schoolName || 'SMPN 3 Gangga',
+                  actor: currentUser,
+                  backupType: 'pre_restore',
+                  modules: selectedModules,
+                });
+                await saveLocalBackupRecord({
+                  ...safety.manifest,
+                  verificationStatus: 'verified',
+                  verificationMessage: 'Snapshot pengaman otomatis sebelum pemulihan data.',
+                  verifiedAt: new Date().toISOString(),
+                });
+
+                // Step 2: Merge selected modules while preserving entity IDs and skipping newer docs unless overwriteConflicts=true
+                let restoredCount = 0;
+                const nextSnap: AppDataSnapshot = { ...snapshot };
+                const writableCollections = new Set<string>([
+                  'masterClasses',
+                  'masterStudents',
+                  'classes',
+                  'students',
+                  'learningMaterials',
+                  'curriculumPlans',
+                  'tpAtpMappings',
+                  'learningObjectives',
+                  'schoolCalendars',
+                  'teacherCalendarEvents',
+                  'effectiveWeeks',
+                  'lessonPlans',
+                  'teachingSchedules',
+                  'documentTemplates',
+                  'adminArchives',
+                  'attendance',
+                  'grades',
+                  'journals',
+                ]);
+
+                for (const modKey of selectedModules) {
+                  const incomingList = Array.isArray(archive.data[modKey])
+                    ? archive.data[modKey]!
+                    : [];
+                  if (incomingList.length === 0) continue;
+
+                  const currentRaw = (nextSnap as unknown as Record<string, unknown>)[modKey];
+                  const currentList = Array.isArray(currentRaw)
+                    ? [...(currentRaw as Array<Record<string, unknown>>)]
+                    : [];
+                  const byId = new Map<string, Record<string, unknown>>();
+                  for (const item of currentList) {
+                    const id = String(item.id || item.uid || '');
+                    if (id) byId.set(id, item);
+                  }
+
+                  const toWrite: Array<Record<string, unknown> & { id: string }> = [];
+                  for (const rec of incomingList) {
+                    const id = String(rec.id || rec.uid || '');
+                    if (!id) continue;
+                    const cur = byId.get(id);
+                    if (cur && !overwriteConflicts) {
+                      const cUpd = typeof cur.updatedAt === 'string' ? cur.updatedAt : '';
+                      const bUpd = typeof rec.updatedAt === 'string' ? rec.updatedAt : '';
+                      if (cUpd && bUpd && cUpd.localeCompare(bUpd) > 0) continue;
+                    }
+                    byId.set(id, rec);
+                    if (typeof rec.id === 'string') {
+                      toWrite.push(rec as Record<string, unknown> & { id: string });
+                    }
+                  }
+
+                  (nextSnap as unknown as Record<string, unknown>)[modKey] = Array.from(
+                    byId.values(),
+                  );
+
+                  if (mode === 'cloud' && writableCollections.has(modKey)) {
+                    for (let i = 0; i < toWrite.length; i += 5) {
+                      const chunk = toWrite.slice(i, i + 5);
+                      await Promise.all(
+                        chunk.map((item) =>
+                          cloudPutDoc(modKey, stripUndefinedForFirestore(item)),
+                        ),
+                      );
+                    }
+                  }
+                  restoredCount += toWrite.length;
+                }
+
+                if (mode === 'cloud') {
+                  setSnapshot(nextSnap);
+                } else {
+                  updateLocal(() => nextSnap);
+                }
+
+                const logEntry = {
+                  id: createSafeId('hlog'),
+                  timestamp: new Date().toISOString(),
+                  userId: currentUser.uid,
+                  userName: currentUser.fullName,
+                  schoolId: userSchoolId,
+                  module: 'Pemulihan Backup',
+                  entityId: archive.manifest.backupId,
+                  operationType: 'restore_backup',
+                  storageTarget: (mode === 'cloud' ? 'firebase' : 'indexeddb') as 'firebase' | 'indexeddb',
+                  status: 'success' as const,
+                  message: `Pemulihan selesai: ${restoredCount} dokumen dari ${selectedModules.length} modul berhasil dipulihkan (cadangan pengaman tersimpan).`,
+                };
+                await appendHybridActivityLog(logEntry);
+                if (mode === 'cloud') void appendCloudSyncLog(logEntry);
+
+                return {
+                  ok: true,
+                  restoredCount,
+                  message: `${restoredCount} dokumen dari ${selectedModules.length} modul berhasil dipulihkan dengan aman. Cadangan pengaman pra-pemulihan tersimpan.`,
+                };
+              } catch (err) {
+                const msg =
+                  err instanceof Error
+                    ? err.message
+                    : 'Pemulihan gagal di tengah proses. Periksa koneksi lalu coba lagi.';
+                const errLog = {
+                  id: createSafeId('hlog'),
+                  timestamp: new Date().toISOString(),
+                  userId: currentUser.uid,
+                  userName: currentUser.fullName,
+                  schoolId: userSchoolId,
+                  module: 'Pemulihan Backup',
+                  entityId: archive.manifest.backupId,
+                  operationType: 'restore_backup',
+                  storageTarget: (mode === 'cloud' ? 'firebase' : 'indexeddb') as 'firebase' | 'indexeddb',
+                  status: 'error' as const,
+                  message: 'Pemulihan backup terhenti sebelum selesai.',
+                  errorDetail: msg,
+                };
+                await appendHybridActivityLog(errLog);
+                if (mode === 'cloud') void appendCloudSyncLog(errLog);
+                return { ok: false, restoredCount: 0, message: msg };
+              }
+            }}
+            notify={notify}
+          />
+        )}
+
+        {activeTab === 'storage_summary' && currentUser.role !== 'bk' && (
+          <HybridSummaryView
+            user={currentUser}
+            mode={mode === 'cloud' ? 'cloud' : 'demo'}
+            online={online}
+            snapshot={snapshot}
           />
         )}
 

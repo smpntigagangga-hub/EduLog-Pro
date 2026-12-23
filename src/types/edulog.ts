@@ -1055,6 +1055,8 @@ export type NavTab =
   | 'settings'
   | 'administrasi'
   | 'rapot'
+  | 'save_data'
+  | 'storage_summary'
   | 'admin';
 
 export interface PrintOptions {
@@ -1210,4 +1212,294 @@ export const getTodayYmd = (): string => {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+};
+
+// =====================================================================
+// HYBRID STORAGE SYSTEM (Firebase + Google Drive Sekolah + IndexedDB)
+// =====================================================================
+
+export const EDULOG_APP_VERSION = '2.5.0';
+export const EDULOG_SCHEMA_VERSION = '2026.1';
+export const SCHOOL_DRIVE_ROOT_FOLDER = 'EDULOG_PRO_SMPN_3_GANGGA';
+export const SCHOOL_BACKUP_TIMEZONE = 'Asia/Makassar';
+
+export const SCHOOL_DRIVE_SUBFOLDERS = [
+  '00_SYSTEM',
+  '01_DATA_PENGGUNA',
+  '02_DATA_PEMBELAJARAN',
+  '03_ADMINISTRASI_GURU',
+  '04_PENILAIAN_RAPOR',
+  '05_DOKUMEN_LAMPIRAN',
+  '06_BACKUP_HARIAN',
+  '07_BACKUP_MINGGUAN',
+  '08_BACKUP_BULANAN',
+  '09_LOG_SINKRONISASI',
+] as const;
+
+export type SchoolDriveSubfolderName = (typeof SCHOOL_DRIVE_SUBFOLDERS)[number];
+
+export interface DriveFolderMap {
+  rootFolderId: string;
+  rootFolderName: string;
+  subfolders: Partial<Record<SchoolDriveSubfolderName, string>>;
+  initializedAt: string;
+}
+
+export type SyncOperationStatus =
+  | 'local_only'
+  | 'queued'
+  | 'sending'
+  | 'synced'
+  | 'conflict'
+  | 'failed';
+
+export type HybridOperationType = 'create' | 'update' | 'delete';
+
+export type HybridStorageTarget = 'indexeddb' | 'firebase' | 'google_drive' | 'local_file';
+
+export type HybridBackupType = 'manual' | 'daily' | 'weekly' | 'monthly' | 'pre_restore';
+
+export type HybridBackupVerificationStatus =
+  | 'pending'
+  | 'uploading'
+  | 'verified'
+  | 'failed'
+  | 'incomplete';
+
+export type HybridModuleKey =
+  | 'users'
+  | 'masterClasses'
+  | 'masterStudents'
+  | 'classes'
+  | 'students'
+  | 'learningMaterials'
+  | 'curriculumPlans'
+  | 'tpAtpMappings'
+  | 'learningObjectives'
+  | 'schoolCalendars'
+  | 'calendarAnalyses'
+  | 'teacherCalendarEvents'
+  | 'effectiveWeeks'
+  | 'lessonPlans'
+  | 'teachingSchedules'
+  | 'documentTemplates'
+  | 'adminArchives'
+  | 'documentRevisions'
+  | 'attendance'
+  | 'grades'
+  | 'journals'
+  | 'bkCases'
+  | 'auditLogs';
+
+export const HYBRID_BACKUP_MODULES: Array<{
+  key: HybridModuleKey;
+  label: string;
+  folder: SchoolDriveSubfolderName;
+  adminOnly?: boolean;
+}> = [
+  { key: 'users', label: 'Data Pengguna', folder: '01_DATA_PENGGUNA', adminOnly: true },
+  { key: 'masterClasses', label: 'Master Kelas', folder: '01_DATA_PENGGUNA' },
+  { key: 'masterStudents', label: 'Master Siswa', folder: '01_DATA_PENGGUNA' },
+  { key: 'classes', label: 'Kelas Guru', folder: '02_DATA_PEMBELAJARAN' },
+  { key: 'students', label: 'Siswa Kelas', folder: '02_DATA_PEMBELAJARAN' },
+  { key: 'learningMaterials', label: 'Materi Pembelajaran', folder: '02_DATA_PEMBELAJARAN' },
+  { key: 'curriculumPlans', label: 'CP & ATP', folder: '03_ADMINISTRASI_GURU' },
+  { key: 'tpAtpMappings', label: 'Pemetaan TP–ATP', folder: '03_ADMINISTRASI_GURU' },
+  { key: 'learningObjectives', label: 'Tujuan Pembelajaran (TP)', folder: '02_DATA_PEMBELAJARAN' },
+  { key: 'schoolCalendars', label: 'Kalender Pendidikan', folder: '03_ADMINISTRASI_GURU' },
+  { key: 'calendarAnalyses', label: 'Analisis Kalender AI', folder: '03_ADMINISTRASI_GURU', adminOnly: true },
+  { key: 'teacherCalendarEvents', label: 'Agenda Guru', folder: '03_ADMINISTRASI_GURU' },
+  { key: 'effectiveWeeks', label: 'Minggu Efektif', folder: '03_ADMINISTRASI_GURU' },
+  { key: 'lessonPlans', label: 'RPP/RPM, LKPD & Rubrik', folder: '03_ADMINISTRASI_GURU' },
+  { key: 'teachingSchedules', label: 'Jadwal Mengajar', folder: '03_ADMINISTRASI_GURU' },
+  { key: 'documentTemplates', label: 'Template Dokumen', folder: '05_DOKUMEN_LAMPIRAN' },
+  { key: 'adminArchives', label: 'Arsip Dokumen', folder: '05_DOKUMEN_LAMPIRAN' },
+  { key: 'documentRevisions', label: 'Riwayat Revisi', folder: '05_DOKUMEN_LAMPIRAN' },
+  { key: 'attendance', label: 'Kehadiran Siswa', folder: '04_PENILAIAN_RAPOR' },
+  { key: 'grades', label: 'Gradebook & Nilai', folder: '04_PENILAIAN_RAPOR' },
+  { key: 'journals', label: 'Jurnal Mengajar', folder: '02_DATA_PEMBELAJARAN' },
+  { key: 'bkCases', label: 'Kasus BK', folder: '01_DATA_PENGGUNA', adminOnly: true },
+  { key: 'auditLogs', label: 'Log Audit', folder: '09_LOG_SINKRONISASI', adminOnly: true },
+];
+
+export const DEFAULT_BACKUP_MODULES: HybridModuleKey[] = HYBRID_BACKUP_MODULES.map((m) => m.key);
+
+export interface LocalDraftRecord<T = unknown> {
+  draftKey: string;
+  entityId: string;
+  entityType: string;
+  module: string;
+  userId: string;
+  schoolId: string;
+  payload: T;
+  schemaVersion: string;
+  localVersion: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SyncQueueItem {
+  operationId: string;
+  idempotencyKey: string;
+  entityKey: string; // `${collection}:${entityId}`
+  entityId: string;
+  entityType: string;
+  collectionName: string;
+  module: string;
+  userId: string;
+  schoolId: string;
+  operationType: HybridOperationType;
+  payload?: Record<string, unknown>;
+  baseVersion?: number;
+  baseUpdatedAt?: string;
+  syncStatus: SyncOperationStatus;
+  retryCount: number;
+  nextRetryAt?: number;
+  lastError?: string;
+  conflictRemoteData?: Record<string, unknown>;
+  schemaVersion: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface HybridActivityLog {
+  id: string;
+  timestamp: string;
+  userId: string;
+  userName: string;
+  schoolId: string;
+  module: string;
+  entityId?: string;
+  operationType: string;
+  storageTarget: HybridStorageTarget;
+  status: 'success' | 'warning' | 'error' | 'pending' | 'conflict';
+  message: string;
+  errorDetail?: string;
+}
+
+export interface BackupScheduleConfig {
+  timezone: string; // default 'Asia/Makassar'
+  dailyEnabled: boolean;
+  dailyTimeWita: string; // HH:mm
+  weeklyEnabled: boolean;
+  weeklyDay: number; // 0 = Minggu ... 6 = Sabtu
+  weeklyTimeWita: string;
+  monthlyEnabled: boolean;
+  monthlyDay: number; // 1..28
+  monthlyTimeWita: string;
+  retentionDailyDays: number;
+  retentionWeeklyWeeks: number;
+  retentionMonthlyMonths: number;
+  notifyOnBackupError: boolean;
+  notifyOnSyncConflict: boolean;
+  selectedModules: HybridModuleKey[];
+}
+
+export const DEFAULT_BACKUP_SCHEDULE: BackupScheduleConfig = {
+  timezone: SCHOOL_BACKUP_TIMEZONE,
+  dailyEnabled: true,
+  dailyTimeWita: '18:00',
+  weeklyEnabled: true,
+  weeklyDay: 6, // Sabtu
+  weeklyTimeWita: '19:00',
+  monthlyEnabled: true,
+  monthlyDay: 28,
+  monthlyTimeWita: '20:00',
+  retentionDailyDays: 14,
+  retentionWeeklyWeeks: 8,
+  retentionMonthlyMonths: 12,
+  notifyOnBackupError: true,
+  notifyOnSyncConflict: true,
+  selectedModules: DEFAULT_BACKUP_MODULES,
+};
+
+export interface SchoolBackupConfig {
+  id: string; // schoolId
+  schoolId: string;
+  schoolName: string;
+  driveConnected: boolean;
+  driveAccountEmail?: string;
+  driveConnectedAt?: string;
+  driveConnectedByUid?: string;
+  driveConnectedByName?: string;
+  folderMap?: DriveFolderMap;
+  schedule: BackupScheduleConfig;
+  lastBackupAt?: string;
+  lastBackupStatus?: HybridBackupVerificationStatus;
+  lastBackupId?: string;
+  lastSyncAt?: string;
+  updatedAt: string;
+  updatedByUid: string;
+}
+
+export interface BackupManifest {
+  backupId: string;
+  schoolId: string;
+  schoolName: string;
+  createdAt: string;
+  createdByUid: string;
+  createdByName: string;
+  schemaVersion: string;
+  applicationVersion: string;
+  backupType: HybridBackupType;
+  timezone: string;
+  snapshotBoundaryIso: string;
+  modules: HybridModuleKey[];
+  documentCounts: Partial<Record<HybridModuleKey, number>>;
+  totalDocuments: number;
+  fileSizeBytes: number;
+  checksumSha256: string;
+  verificationStatus: HybridBackupVerificationStatus;
+  verificationMessage?: string;
+  storageLocation: 'google_drive' | 'local_indexeddb' | 'local_download';
+  driveFolderId?: string;
+  driveFileId?: string;
+  driveFileName?: string;
+  manifestFileId?: string;
+  pinned?: boolean;
+  verifiedAt?: string;
+}
+
+export interface RestoreSimulationModuleDiff {
+  module: HybridModuleKey;
+  label: string;
+  backupCount: number;
+  currentCount: number;
+  toAdd: number;
+  toUpdate: number;
+  conflicts: number;
+  unchanged: number;
+}
+
+export interface RestoreSimulationResult {
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+  manifest: BackupManifest;
+  diffs: RestoreSimulationModuleDiff[];
+  totalToAdd: number;
+  totalToUpdate: number;
+  totalConflicts: number;
+  totalUnchanged: number;
+  checksumMatched: boolean;
+  schoolIdMatched: boolean;
+  schemaCompatible: boolean;
+}
+
+export const formatWitaDateTime = (iso?: string | null): string => {
+  if (!iso) return '-';
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return `${d.toLocaleString('id-ID', {
+      timeZone: SCHOOL_BACKUP_TIMEZONE,
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    })} WITA`;
+  } catch {
+    return iso;
+  }
 };

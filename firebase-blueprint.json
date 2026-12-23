@@ -730,6 +730,18 @@
     "/documentRevisions/{revisionId}": {
       "schema": { "$ref": "#/entities/DocumentRevision" },
       "description": "Append-oriented revision history entries for administration documents."
+    },
+    "/systemBackupConfig/{schoolId}": {
+      "schema": "object",
+      "description": "Non-secret Google Drive backup configuration, folder IDs, schedule (Asia/Makassar), and retention policy per school (Admin write, same-school teacher read)."
+    },
+    "/backupRecords/{backupId}": {
+      "schema": "object",
+      "description": "Verified backup manifest metadata including SHA-256 checksums, document counts, and Drive file IDs (Admin manage, same-school teacher read)."
+    },
+    "/syncLogs/{logId}": {
+      "schema": "object",
+      "description": "Append-only hybrid synchronization activity logs scoped to userId or Admin."
     }
   }
 }

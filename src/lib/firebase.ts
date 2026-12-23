@@ -1,5 +1,11 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+} from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -10,6 +16,84 @@ export const auth = getAuth(app);
 export const storage = getStorage(app);
 export const googleAuthProvider = new GoogleAuthProvider();
 googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
+
+// Least-privilege Google Workspace OAuth scope for school backup folders/files created by EduLog Pro
+export const GOOGLE_DRIVE_SCOPES = [
+  'https://www.googleapis.com/auth/drive.file',
+] as const;
+
+// Strictly in-memory Drive access token cache (NEVER persisted to localStorage, sessionStorage, or IndexedDB)
+let cachedDriveAccessToken: string | null = null;
+let cachedDriveAccountEmail: string | null = null;
+let cachedDriveTokenExpiryMs: number | null = null;
+let cachedDriveConnectedAt: string | null = null;
+
+onAuthStateChanged(auth, (user) => {
+  if (!user) {
+    clearInMemoryDriveAccessToken();
+  }
+});
+
+export interface DriveTokenInfo {
+  connected: boolean;
+  email: string | null;
+  expiresAtMs: number | null;
+  connectedAt: string | null;
+}
+
+export function getInMemoryDriveAccessToken(): string | null {
+  if (!cachedDriveAccessToken) return null;
+  if (cachedDriveTokenExpiryMs && Date.now() >= cachedDriveTokenExpiryMs - 30_000) {
+    return null;
+  }
+  return cachedDriveAccessToken;
+}
+
+export function getDriveTokenInfo(): DriveTokenInfo {
+  const active = getInMemoryDriveAccessToken();
+  return {
+    connected: Boolean(active),
+    email: active ? cachedDriveAccountEmail : null,
+    expiresAtMs: active ? cachedDriveTokenExpiryMs : null,
+    connectedAt: active ? cachedDriveConnectedAt : null,
+  };
+}
+
+export function clearInMemoryDriveAccessToken(): void {
+  cachedDriveAccessToken = null;
+  cachedDriveAccountEmail = null;
+  cachedDriveTokenExpiryMs = null;
+  cachedDriveConnectedAt = null;
+}
+
+export async function connectGoogleDriveWithPopup(): Promise<{
+  accessToken: string;
+  email: string;
+  connectedAt: string;
+}> {
+  const driveProvider = new GoogleAuthProvider();
+  for (const scope of GOOGLE_DRIVE_SCOPES) {
+    driveProvider.addScope(scope);
+  }
+  driveProvider.setCustomParameters({ prompt: 'select_account consent' });
+
+  const result = await signInWithPopup(auth, driveProvider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  const accessToken = credential?.accessToken;
+  if (!accessToken) {
+    throw new Error('Token akses Google Drive tidak diterima. Pastikan pop-up diizinkan dan coba lagi.');
+  }
+
+  const email = result.user.email || '';
+  const connectedAt = new Date().toISOString();
+  cachedDriveAccessToken = accessToken;
+  cachedDriveAccountEmail = email;
+  // Standard Google OAuth access tokens expire after ~3600s
+  cachedDriveTokenExpiryMs = Date.now() + 55 * 60 * 1000;
+  cachedDriveConnectedAt = connectedAt;
+
+  return { accessToken, email, connectedAt };
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -171,4 +255,7 @@ export async function testConnection(): Promise<boolean> {
 }
 
 export const signInWithGoogle = () => signInWithPopup(auth, googleAuthProvider);
-export const logOutFirebase = () => signOut(auth);
+export const logOutFirebase = async () => {
+  clearInMemoryDriveAccessToken();
+  await signOut(auth);
+};

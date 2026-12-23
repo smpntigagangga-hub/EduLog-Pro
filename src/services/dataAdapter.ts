@@ -51,9 +51,16 @@ import {
   type TeachingJournal,
   type TeachingSchedule,
   type UserProfile,
+  type BackupManifest,
+  type HybridActivityLog,
+  type SchoolBackupConfig,
   MAX_HERO_SLIDES,
 } from '../types/edulog';
 import { resolveSchoolId } from '../utils/adminCalc';
+import {
+  deleteLocalDraftRecord,
+  saveLocalDraftRecord,
+} from './localHybridDb';
 
 const LOCAL_STORAGE_KEY = 'edulog_pro_local_db_v1';
 const DRAFT_PREFIX = 'edulog_pro_draft_';
@@ -235,7 +242,7 @@ export function resetLocalSnapshot(): AppDataSnapshot {
   return seed;
 }
 
-// Offline draft auto-save helpers
+// Offline draft auto-save helpers (sync localStorage compatibility + IndexedDB hybrid mirror)
 export function saveDraft<T>(key: string, payload: T): void {
   try {
     localStorage.setItem(
@@ -243,8 +250,20 @@ export function saveDraft<T>(key: string, payload: T): void {
       JSON.stringify({ payload, savedAt: new Date().toISOString() }),
     );
   } catch {
-    // ignore
+    // ignore localStorage quota errors; IndexedDB mirror below handles larger payloads
   }
+  const obj = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
+  void saveLocalDraftRecord({
+    draftKey: key,
+    entityId: typeof obj?.id === 'string' ? obj.id : key,
+    entityType: key.startsWith('rpp_') ? 'LessonPlan' : 'Draft',
+    module: key.startsWith('rpp_') ? 'RPP/RPM' : 'Administrasi',
+    userId: typeof obj?.ownerId === 'string' ? obj.ownerId : 'local',
+    schoolId: typeof obj?.schoolId === 'string' ? obj.schoolId : 'school_default',
+    payload,
+  }).catch(() => {
+    // non-fatal mirror failure
+  });
 }
 
 export function loadDraft<T>(key: string): { payload: T; savedAt: string } | null {
@@ -263,6 +282,9 @@ export function clearDraft(key: string): void {
   } catch {
     // ignore
   }
+  void deleteLocalDraftRecord(key).catch(() => {
+    // non-fatal mirror delete
+  });
 }
 
 // Cloud Firestore helpers
@@ -743,3 +765,91 @@ export function buildDefaultUserProfile(
     updatedAt: now,
   };
 }
+
+// =====================================================================
+// HYBRID BACKUP CONFIG, MANIFESTS & SYNC LOGS (Cloud Firestore)
+// =====================================================================
+
+export async function fetchCloudBackupConfig(
+  schoolId: string,
+): Promise<SchoolBackupConfig | null> {
+  try {
+    const snap = await getDoc(doc(db, 'systemBackupConfig', schoolId));
+    return snap.exists() ? (snap.data() as SchoolBackupConfig) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCloudBackupConfig(config: SchoolBackupConfig): Promise<void> {
+  const path = `systemBackupConfig/${config.schoolId}`;
+  try {
+    await setDoc(doc(db, 'systemBackupConfig', config.schoolId), stripUndefinedDeep(config));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchCloudBackupRecords(
+  schoolId: string,
+  maxItems = 50,
+): Promise<BackupManifest[]> {
+  try {
+    const q = query(
+      collection(db, 'backupRecords'),
+      where('schoolId', '==', schoolId),
+      limit(maxItems),
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => d.data() as BackupManifest)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  } catch {
+    return [];
+  }
+}
+
+export async function saveCloudBackupRecord(manifest: BackupManifest): Promise<void> {
+  const path = `backupRecords/${manifest.backupId}`;
+  try {
+    await setDoc(doc(db, 'backupRecords', manifest.backupId), stripUndefinedDeep(manifest));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCloudBackupRecord(backupId: string): Promise<void> {
+  const path = `backupRecords/${backupId}`;
+  try {
+    await deleteDoc(doc(db, 'backupRecords', backupId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function appendCloudSyncLog(entry: HybridActivityLog): Promise<void> {
+  try {
+    await setDoc(doc(db, 'syncLogs', entry.id), stripUndefinedDeep(entry));
+  } catch {
+    // non-fatal telemetry write
+  }
+}
+
+export async function fetchCloudSyncLogs(
+  user: UserProfile,
+  maxItems = 150,
+): Promise<HybridActivityLog[]> {
+  try {
+    const isAdmin = user.role === 'admin' || user.email.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+    const q = isAdmin
+      ? query(collection(db, 'syncLogs'), limit(maxItems))
+      : query(collection(db, 'syncLogs'), where('userId', '==', user.uid), limit(maxItems));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => d.data() as HybridActivityLog)
+      .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  } catch {
+    return [];
+  }
+}
+
