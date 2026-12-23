@@ -22,6 +22,7 @@ export enum OperationType {
 
 export interface FirestoreErrorInfo {
   error: string;
+  code?: string;
   operationType: OperationType;
   path: string | null;
   authInfo: {
@@ -37,13 +38,51 @@ export interface FirestoreErrorInfo {
   };
 }
 
+export function extractFirestoreErrorCode(error: unknown): string {
+  if (error && typeof error === 'object') {
+    const directCode = (error as { code?: unknown }).code;
+    if (typeof directCode === 'string' && directCode.trim()) {
+      return directCode.trim().toLowerCase();
+    }
+  }
+  const raw = error instanceof Error ? error.message : String(error ?? '');
+  try {
+    const parsed = JSON.parse(raw) as Partial<FirestoreErrorInfo>;
+    if (parsed && typeof parsed.code === 'string' && parsed.code.trim()) {
+      return parsed.code.trim().toLowerCase();
+    }
+    if (parsed && typeof parsed.error === 'string') {
+      const msg = parsed.error;
+      if (/permission-denied|Missing or insufficient permissions/i.test(msg)) return 'permission-denied';
+      if (/unauthenticated|requires authentication/i.test(msg)) return 'unauthenticated';
+      if (/resource-exhausted|Quota exceeded/i.test(msg)) return 'resource-exhausted';
+      if (/invalid-argument|exceeds the maximum|too large/i.test(msg)) return 'invalid-argument';
+      if (/failed-precondition/i.test(msg)) return 'failed-precondition';
+      if (/deadline-exceeded|timeout/i.test(msg)) return 'deadline-exceeded';
+      if (/offline|unavailable|network|Failed to fetch|ERR_INTERNET/i.test(msg)) return 'unavailable';
+    }
+  } catch {
+    // plain error string
+  }
+  if (/permission-denied|Missing or insufficient permissions/i.test(raw)) return 'permission-denied';
+  if (/unauthenticated|requires authentication/i.test(raw)) return 'unauthenticated';
+  if (/resource-exhausted|Quota exceeded/i.test(raw)) return 'resource-exhausted';
+  if (/invalid-argument|exceeds the maximum|too large/i.test(raw)) return 'invalid-argument';
+  if (/failed-precondition/i.test(raw)) return 'failed-precondition';
+  if (/deadline-exceeded|timeout/i.test(raw)) return 'deadline-exceeded';
+  if (/offline|unavailable|network|Failed to fetch|ERR_INTERNET/i.test(raw)) return 'unavailable';
+  return 'unknown';
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null,
 ): never {
+  const code = extractFirestoreErrorCode(error);
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
+    code,
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,
@@ -66,33 +105,48 @@ export function handleFirestoreError(
 export interface SaveOptions {
   silent?: boolean;
   skipRevision?: boolean;
+  onError?: (message: string, code: string) => void;
 }
 
 export function formatSaveErrorMessage(error: unknown, fallback: string): string {
+  const code = extractFirestoreErrorCode(error);
+  let emailVerified: boolean | null | undefined;
+  let userId: string | null | undefined;
   let raw = error instanceof Error ? error.message : String(error ?? '');
   try {
     const parsed = JSON.parse(raw) as Partial<FirestoreErrorInfo>;
     if (parsed && typeof parsed.error === 'string') {
       raw = parsed.error;
     }
+    emailVerified = parsed?.authInfo?.emailVerified;
+    userId = parsed?.authInfo?.userId;
   } catch {
     // plain error message
   }
 
-  if (/permission-denied|Missing or insufficient permissions/i.test(raw)) {
-    return 'Gagal menyimpan karena aturan izin database menolak perubahan ini. Muat ulang halaman atau hubungi Admin.';
+  if (code === 'unauthenticated' || /unauthenticated|requires authentication/i.test(raw)) {
+    return 'Sesi login Anda tidak aktif atau sudah berakhir. Draf tetap disimpan di perangkat; silakan login ulang lalu tekan Coba Simpan Lagi.';
   }
-  if (/resource-exhausted|Quota exceeded/i.test(raw)) {
-    return 'Kuota harian penyimpanan database sudah penuh. Silakan coba kembali besok.';
+  if (code === 'permission-denied' || /permission-denied|Missing or insufficient permissions/i.test(raw)) {
+    if (!userId && !auth.currentUser) {
+      return 'Sesi login belum siap sehingga database menolak penyimpanan. Draf aman di perangkat; silakan tunggu sebentar atau login ulang lalu tekan Coba Simpan Lagi.';
+    }
+    if (emailVerified === false || auth.currentUser?.emailVerified === false) {
+      return 'Email akun Anda belum terverifikasi sehingga aturan keamanan database menolak penyimpanan. Verifikasi email akun atau login dengan akun Google terverifikasi.';
+    }
+    return 'Aturan keamanan database menolak perubahan ini (cek kepemilikan dokumen, kelengkapan kolom wajib, atau batas panjang data). Draf lokal tetap aman — coba simpan ulang atau periksa detail dokumen.';
   }
-  if (/unauthenticated|requires authentication/i.test(raw)) {
-    return 'Sesi login Anda berakhir. Silakan login kembali lalu simpan ulang.';
+  if (code === 'resource-exhausted' || /resource-exhausted|Quota exceeded/i.test(raw)) {
+    return 'Kuota penyimpanan database harian sementara penuh. Draf Anda tetap disimpan di perangkat; silakan coba kembali nanti.';
   }
-  if (/invalid-argument|exceeds the maximum|too large/i.test(raw)) {
-    return 'Data terlalu besar atau formatnya melewati batas penyimpanan database.';
+  if (code === 'invalid-argument' || /invalid-argument|exceeds the maximum|too large/i.test(raw)) {
+    return 'Format atau ukuran data melewati batas penyimpanan database. Draf lokal tetap aman — ringkas teks yang terlalu panjang lalu coba simpan lagi.';
   }
-  if (/offline|unavailable|network|Failed to fetch|ERR_INTERNET/i.test(raw)) {
-    return 'Koneksi internet terputus. Pastikan perangkat terhubung lalu coba simpan ulang.';
+  if (code === 'failed-precondition' || code === 'deadline-exceeded') {
+    return 'Database sedang sibuk atau prasyarat penyimpanan belum terpenuhi. Draf aman di perangkat — silakan tekan Coba Simpan Lagi.';
+  }
+  if (code === 'unavailable' || /offline|unavailable|network|Failed to fetch|ERR_INTERNET/i.test(raw)) {
+    return 'Koneksi internet atau layanan database sedang tidak tersedia. Draf Anda disimpan sementara di perangkat — tekan Coba Simpan Lagi saat terhubung.';
   }
   return fallback;
 }

@@ -18,6 +18,10 @@ import {
   Copy,
   Check,
   Loader2,
+  Search,
+  RefreshCw,
+  ExternalLink,
+  RotateCcw,
 } from 'lucide-react';
 import type {
   AdminDocStatus,
@@ -43,18 +47,29 @@ import type {
   UserProfile,
 } from '../../types/edulog';
 import { createSafeId } from '../../types/edulog';
+import { auth } from '../../lib/firebase';
+import { resolveSchoolId } from '../../utils/adminCalc';
+import { clearDraft, loadDraft, saveDraft } from '../../services/dataAdapter';
 import {
   buildEmptyExperienceForModel,
   computeTotalMinutes,
   createEmptyRpmData,
   detectDefaultMinutesPerJp,
-  extractRpmContextFromEdulog,
+  extractGradeLevel,
+  filterMaterialsForGradeAndSearch,
+  getElementNamesForTp,
+  getElementsForMaterial,
   getLearningModelSpec,
+  getTpsForMaterialAndElement,
+  GRADE_LEVEL_OPTIONS,
   GRADUATE_DIMENSIONS,
   LEARNING_MODELS,
   normalizeExperienceMinutes,
   pushModuleHistory,
+  resolvePhaseFromGradeLevel,
   syncRpmToFlatLessonPlanFields,
+  type GradeLevel,
+  type MaterialElementLink,
 } from '../../utils/rppModels';
 import {
   generateAlignmentLocally,
@@ -80,8 +95,8 @@ import {
 
 interface RppModularViewProps {
   user: UserProfile;
+  mode?: 'cloud' | 'demo';
   activeClass: SchoolClass | null;
-  userClasses: SchoolClass[];
   tps: LearningObjective[];
   materials: LearningMaterial[];
   curriculumPlans: CurriculumPlan[];
@@ -92,11 +107,17 @@ interface RppModularViewProps {
   onSaveRpp: (
     rpp: LessonPlan,
     summary: string,
-    options?: { silent?: boolean; skipRevision?: boolean },
+    options?: {
+      silent?: boolean;
+      skipRevision?: boolean;
+      onError?: (message: string, code: string) => void;
+    },
   ) => Promise<boolean | void>;
   onDeleteRpp: (id: string) => Promise<void>;
   onArchiveRpp: (rpp: LessonPlan) => Promise<void>;
   onSaveTemplateFromRpp: (rpp: LessonPlan) => Promise<void>;
+  onNavigateToTp?: () => void;
+  onOpenCpTpAtp?: () => void;
   notify: (type: 'success' | 'error' | 'info', message: string) => void;
 }
 
@@ -114,11 +135,10 @@ const STAGES: Array<{ key: StageKey; label: string; shortLabel: string; icon: ty
 
 export function RppModularView({
   user,
+  mode = 'cloud',
   activeClass,
-  userClasses,
   tps,
   materials,
-  curriculumPlans,
   tpAtpMappings,
   effectiveWeeks,
   lessonPlans,
@@ -127,6 +147,8 @@ export function RppModularView({
   onDeleteRpp,
   onArchiveRpp,
   onSaveTemplateFromRpp,
+  onNavigateToTp,
+  onOpenCpTpAtp,
   notify,
 }: RppModularViewProps) {
   const [viewMode, setViewMode] = useState<'dashboard' | 'editor'>('dashboard');
@@ -135,36 +157,51 @@ export function RppModularView({
   const [isEditingMap, setIsEditingMap] = useState<Record<string, boolean>>({});
   const [generatingKey, setGeneratingKey] = useState<string | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
-  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
-  const [isDirty, setIsDirty] = useState(false);
+  const [saveState, setSaveState] = useState<'idle' | 'waiting' | 'saving' | 'saved' | 'error'>('idle');
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [materialSearch, setMaterialSearch] = useState('');
+  const [recoverableBackup, setRecoverableBackup] = useState<{
+    payload: LessonPlan;
+    savedAt: string;
+  } | null>(null);
 
   const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const savingRef = useRef(false);
+  const editVersionRef = useRef(0);
+  const latestDraftRef = useRef<LessonPlan | null>(null);
+  const queuedSaveRef = useRef<{
+    plan: LessonPlan;
+    summary: string;
+    options?: { silent?: boolean; skipRevision?: boolean };
+    version: number;
+    resolvers: Array<(ok: boolean) => void>;
+  } | null>(null);
+
+  useEffect(() => {
+    latestDraftRef.current = draft;
+  }, [draft]);
 
   const defaultMinutesPerJp = detectDefaultMinutesPerJp(user.educationLevel);
 
   const createNewDraft = useCallback((): LessonPlan => {
     const now = new Date().toISOString();
-    const subject = activeClass?.subject || user.subject || 'Bahasa Indonesia';
+    const initialGrade: GradeLevel = extractGradeLevel(activeClass?.name) || 'VII';
     const academicYear = activeCalendar?.academicYear || activeClass?.academicYear || '2025/2026';
     const semester: Semester = activeCalendar?.semester || activeClass?.semester || 'Ganjil';
-    const phase =
-      user.educationLevel === 'SD'
-        ? 'C'
-        : user.educationLevel === 'SMA' || user.educationLevel === 'SMK'
-          ? 'E'
-          : 'D';
+    const phase = resolvePhaseFromGradeLevel(initialGrade);
+    const defaultSubject = user.subject || activeClass?.subject || 'Belum Dipilih';
     const jpCount = 2;
     const totalMinutes = computeTotalMinutes(jpCount, defaultMinutesPerJp);
     return {
       id: createSafeId('rpp'),
       ownerId: user.uid,
-      schoolId: user.schoolId || 'default',
-      title: `RPP/RPM ${subject} — Pertemuan 1`,
-      subject,
+      schoolId: resolveSchoolId(user),
+      title: 'RPP/RPM Baru — Pertemuan 1',
+      subject: defaultSubject,
       phase,
-      classId: activeClass?.id,
-      className: activeClass?.name,
+      classId: undefined,
+      className: initialGrade,
       academicYear,
       semester,
       planScope: 'meeting',
@@ -194,8 +231,12 @@ export function RppModularView({
 
   const openEditor = useCallback(
     (plan: LessonPlan, initialStage: StageKey = 'source') => {
+      const normalizedGrade = extractGradeLevel(plan.className) || 'VII';
       const normalized: LessonPlan = {
         ...plan,
+        classId: undefined,
+        className: normalizedGrade,
+        phase: plan.phase || resolvePhaseFromGradeLevel(normalizedGrade),
         jpCount: plan.jpCount || 2,
         minutesPerJp: plan.minutesPerJp || defaultMinutesPerJp,
         totalMinutes:
@@ -204,6 +245,7 @@ export function RppModularView({
         graduateDimensions: plan.graduateDimensions || [],
         materialIds: plan.materialIds || [],
         materialNames: plan.materialNames || [],
+        tpIds: plan.tpIds || [],
         rpmData:
           plan.rpmData ||
           createEmptyRpmData({
@@ -213,10 +255,25 @@ export function RppModularView({
             totalMinutes: plan.totalMinutes || computeTotalMinutes(2, defaultMinutesPerJp),
           }),
       };
+
+      const localBackup = loadDraft<LessonPlan>(`rpp_${plan.id}`);
+      if (
+        localBackup?.payload &&
+        localBackup.savedAt &&
+        localBackup.savedAt.localeCompare(plan.updatedAt || '') > 0
+      ) {
+        setRecoverableBackup(localBackup);
+      } else {
+        setRecoverableBackup(null);
+      }
+
+      editVersionRef.current = 0;
+      setMaterialSearch('');
       setDraft(normalized);
+      latestDraftRef.current = normalized;
       setActiveStage(initialStage);
-      setIsDirty(false);
       setSaveState('idle');
+      setSaveError(null);
       setViewMode('editor');
     },
     [defaultMinutesPerJp, user],
@@ -230,6 +287,9 @@ export function RppModularView({
     const copy: LessonPlan = {
       ...plan,
       id: createSafeId('rpp'),
+      schoolId: resolveSchoolId(user),
+      classId: undefined,
+      className: extractGradeLevel(plan.className) || 'VII',
       title: `${plan.title.replace(/Pertemuan\s*\d+/i, '').trim()} — ${nextMeetingLabel}`,
       meetingNumber: nextMeetingLabel,
       status: 'draft',
@@ -238,31 +298,66 @@ export function RppModularView({
       createdAt: now,
       updatedAt: now,
     };
-    await onSaveRpp(copy, `Duplikasi untuk ${nextMeetingLabel}`);
-    openEditor(copy, 'identity');
+    const ok = await onSaveRpp(copy, `Duplikasi untuk ${nextMeetingLabel}`);
+    if (ok !== false) {
+      openEditor(copy, 'identity');
+    }
   };
 
-  const edulogCtx = useMemo(() => {
-    if (!draft) return null;
-    return extractRpmContextFromEdulog({
-      subject: draft.subject,
-      phase: draft.phase,
-      academicYear: draft.academicYear,
-      semester: draft.semester,
-      classId: draft.classId,
-      materials,
-      tps,
-      curriculumPlans,
-      tpAtpMappings,
-      effectiveWeeks,
-    });
-  }, [draft, materials, tps, curriculumPlans, tpAtpMappings, effectiveWeeks]);
+  // Current grade level strictly normalized as VII / VIII / IX
+  const currentGradeLevel: GradeLevel = useMemo(
+    () => extractGradeLevel(draft?.className) || 'VII',
+    [draft?.className],
+  );
 
-  const classScopedTps = useMemo(() => {
+  // Stage 1 Step B: Real LearningMaterial options filtered by grade & search (unrestricted materials kept!)
+  const filteredMaterials = useMemo(() => {
     if (!draft) return [];
-    const byClass = draft.classId ? tps.filter((t) => t.classId === draft.classId) : tps;
-    return byClass.length > 0 ? byClass : tps;
-  }, [draft, tps]);
+    return filterMaterialsForGradeAndSearch({
+      materials,
+      gradeLevel: currentGradeLevel,
+      teacherSubject: user.subject,
+      isAdmin: user.role === 'admin',
+      searchQuery: materialSearch,
+    });
+  }, [draft, materials, currentGradeLevel, user.subject, user.role, materialSearch]);
+
+  // Selected material (single primary source driving subject, elements, and TPs)
+  const selectedMaterial = useMemo<LearningMaterial | null>(() => {
+    if (!draft || !draft.materialIds || draft.materialIds.length === 0) return null;
+    const primaryId = draft.materialIds[0];
+    return materials.find((m) => m.id === primaryId) || null;
+  }, [draft, materials]);
+
+  // Stage 1 Step C: Subject automatically derived from selected material (NEVER typed manually!)
+  const autoSubject = useMemo(() => {
+    if (!selectedMaterial) return '';
+    return (selectedMaterial.subject || '').trim();
+  }, [selectedMaterial]);
+
+  // Stage 1 Step D: STRICT ID-based elements linked ONLY to selectedMaterial.id
+  const elementOptions = useMemo<MaterialElementLink[]>(() => {
+    if (!selectedMaterial) return [];
+    return getElementsForMaterial(selectedMaterial, tpAtpMappings, tps);
+  }, [selectedMaterial, tpAtpMappings, tps]);
+
+  const selectedElementOption = useMemo<MaterialElementLink | null>(() => {
+    if (!draft?.element || elementOptions.length === 0) return null;
+    const target = draft.element.trim().toLowerCase();
+    return elementOptions.find((e) => e.element.trim().toLowerCase() === target) || null;
+  }, [draft?.element, elementOptions]);
+
+  // All TPs genuinely connected to selectedMaterial (used for empty-state distinction)
+  const materialAllTps = useMemo(() => {
+    if (!selectedMaterial) return [];
+    return getTpsForMaterialAndElement(selectedMaterial, null, tps);
+  }, [selectedMaterial, tps]);
+
+  // Stage 1 Step E: TPs strictly filtered by selectedMaterial AND selectedElementOption (if chosen)
+  const filteredStageTps = useMemo(() => {
+    if (!selectedMaterial) return [];
+    return getTpsForMaterialAndElement(selectedMaterial, selectedElementOption, tps);
+  }, [selectedMaterial, selectedElementOption, tps]);
 
   const selectedTps = useMemo(() => {
     if (!draft) return [];
@@ -270,64 +365,150 @@ export function RppModularView({
     return tps.filter((t) => set.has(t.id));
   }, [draft, tps]);
 
-  const selectedElementOption = useMemo(() => {
-    if (!draft || !edulogCtx) return null;
-    return (
-      edulogCtx.elementOptions.find(
-        (e) => e.element.toLowerCase() === (draft.element || '').toLowerCase(),
-      ) || null
+  const effectiveWeeksRef = useMemo(() => {
+    if (!draft) return '';
+    const norm = (s?: string) => (s || '').trim().toLowerCase();
+    const targetSubj = autoSubject || draft.subject;
+    const match = effectiveWeeks.find(
+      (ew) =>
+        norm(ew.subject) === norm(targetSubj) &&
+        ew.semester === draft.semester &&
+        ew.academicYear === draft.academicYear,
     );
-  }, [draft, edulogCtx]);
+    return match
+      ? `${match.jpPerWeek} JP/minggu · ${match.meetingsPerWeek} pertemuan/minggu (Kalender v${match.calendarVersion})`
+      : '';
+  }, [draft, autoSubject, effectiveWeeks]);
 
   const mutateDraft = useCallback((updater: (prev: LessonPlan) => LessonPlan) => {
+    editVersionRef.current += 1;
     setDraft((prev) => {
       if (!prev) return prev;
-      return updater(prev);
+      const next = updater(prev);
+      latestDraftRef.current = next;
+      // Always back up locally immediately so work is never lost on network/permission failure
+      saveDraft(`rpp_${next.id}`, next);
+      return next;
     });
-    setIsDirty(true);
-    setSaveState('idle');
+    setSaveError(null);
+    setSaveState('waiting');
   }, []);
 
-  const persistDraft = useCallback(
-    async (planToSave: LessonPlan, summary: string, options?: { silent?: boolean; skipRevision?: boolean }) => {
-      setSaveState('saving');
-      const now = new Date().toISOString();
-      const synced = syncRpmToFlatLessonPlanFields({
-        ...planToSave,
-        version: options?.skipRevision ? planToSave.version : (planToSave.version || 1) + 1,
-        updatedAt: now,
-      });
-      const ok = await onSaveRpp(synced, summary, options);
-      if (ok !== false) {
-        setDraft(synced);
-        setIsDirty(false);
-        setSaveState('saved');
-      } else {
-        setSaveState('error');
+  const drainSaveQueue = useCallback(async () => {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    try {
+      while (queuedSaveRef.current) {
+        const job = queuedSaveRef.current;
+        queuedSaveRef.current = null;
+
+        setSaveState('saving');
+        setSaveError(null);
+
+        // Guard auth readiness in cloud mode before writing
+        if (mode === 'cloud' && !auth.currentUser) {
+          saveDraft(`rpp_${job.plan.id}`, job.plan);
+          const msg =
+            'Sesi login Firebase belum aktif. Draf tersimpan di perangkat; silakan login ulang lalu tekan Coba Simpan Lagi.';
+          setSaveError(msg);
+          setSaveState('error');
+          job.resolvers.forEach((resolve) => resolve(false));
+          break;
+        }
+
+        const now = new Date().toISOString();
+        const synced = syncRpmToFlatLessonPlanFields({
+          ...job.plan,
+          version: job.options?.skipRevision ? Math.max(1, job.plan.version || 1) : (job.plan.version || 1) + 1,
+          updatedAt: now,
+        });
+
+        let capturedErr = '';
+        const ok = await onSaveRpp(synced, job.summary, {
+          ...job.options,
+          onError: (msg) => {
+            capturedErr = msg;
+          },
+        });
+
+        if (ok !== false) {
+          // Only mark as saved & clear local backup if no newer local edits happened while saving
+          if (editVersionRef.current === job.version) {
+            clearDraft(`rpp_${synced.id}`);
+            setDraft((prev) => (prev && prev.id === synced.id ? { ...prev, version: synced.version, updatedAt: synced.updatedAt } : prev));
+            setSaveError(null);
+            setSaveState('saved');
+          } else {
+            setSaveState('waiting');
+          }
+          job.resolvers.forEach((resolve) => resolve(true));
+        } else {
+          // Keep local backup intact so user never loses changes
+          saveDraft(`rpp_${job.plan.id}`, latestDraftRef.current || job.plan);
+          const fallbackMsg =
+            capturedErr ||
+            'Gagal menyimpan ke database. Draf lokal Anda tetap aman — tekan Coba Simpan Lagi.';
+          setSaveError(fallbackMsg);
+          setSaveState('error');
+          job.resolvers.forEach((resolve) => resolve(false));
+        }
       }
-      return ok;
+    } finally {
+      savingRef.current = false;
+    }
+  }, [mode, onSaveRpp]);
+
+  const persistDraft = useCallback(
+    (
+      planToSave: LessonPlan,
+      summary: string,
+      options?: { silent?: boolean; skipRevision?: boolean },
+    ): Promise<boolean> => {
+      return new Promise<boolean>((resolve) => {
+        if (autoSaveTimerRef.current) {
+          clearTimeout(autoSaveTimerRef.current);
+          autoSaveTimerRef.current = null;
+        }
+        const version = editVersionRef.current;
+        saveDraft(`rpp_${planToSave.id}`, planToSave);
+        const existingResolvers = queuedSaveRef.current?.resolvers || [];
+        queuedSaveRef.current = {
+          plan: planToSave,
+          summary,
+          options,
+          version,
+          resolvers: [...existingResolvers, resolve],
+        };
+        void drainSaveQueue();
+      });
     },
-    [onSaveRpp],
+    [drainSaveQueue],
   );
 
-  // Debounced auto-save for seamless editing without lost work
+  // Debounced auto-save: fires only while in 'waiting' state, serialized through drainSaveQueue
   useEffect(() => {
-    if (viewMode !== 'editor' || !draft || !isDirty || generatingKey) return;
+    if (viewMode !== 'editor' || !draft || saveState !== 'waiting' || generatingKey) return;
     if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
     autoSaveTimerRef.current = setTimeout(() => {
-      void persistDraft(draft, 'Simpan otomatis perubahan RPP/RPM', {
+      const current = latestDraftRef.current;
+      if (!current) return;
+      void persistDraft(current, 'Simpan otomatis perubahan RPP/RPM', {
         silent: true,
         skipRevision: true,
       });
-    }, 1800);
+    }, 1500);
     return () => {
-      if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
     };
-  }, [draft, isDirty, viewMode, generatingKey, persistDraft]);
+  }, [draft, saveState, viewMode, generatingKey, persistDraft]);
 
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
     };
   }, []);
 
@@ -680,6 +861,109 @@ export function RppModularView({
     });
   };
 
+  const handleSelectGradeLevel = (grade: GradeLevel) => {
+    mutateDraft((prev) => {
+      const currentMat = prev.materialIds?.[0]
+        ? materials.find((m) => m.id === prev.materialIds?.[0]) || null
+        : null;
+      const matGrade = extractGradeLevel(currentMat?.className);
+      const keepCurrentMat = Boolean(currentMat && (!matGrade || matGrade === grade));
+      return {
+        ...prev,
+        classId: undefined,
+        className: grade,
+        phase: resolvePhaseFromGradeLevel(grade),
+        ...(keepCurrentMat
+          ? {}
+          : {
+              materialIds: [],
+              materialNames: [],
+              unitName: undefined,
+              element: undefined,
+              cpId: undefined,
+              tpIds: [],
+              rpmData: {
+                ...(prev.rpmData || {}),
+                materialDescription: '',
+                learningDesign: {
+                  ...(prev.rpmData?.learningDesign || { selectedModel: 'PBL' }),
+                  cpTextSnapshot: '',
+                  atpSteps: [],
+                },
+              },
+            }),
+      };
+    });
+  };
+
+  const handleSelectMaterial = (mat: LearningMaterial) => {
+    const matElements = getElementsForMaterial(mat, tpAtpMappings, tps);
+    const singleElement = matElements.length === 1 ? matElements[0] : null;
+    const matSubject = (mat.subject || '').trim();
+    mutateDraft((prev) => ({
+      ...prev,
+      classId: undefined,
+      className: currentGradeLevel,
+      phase: resolvePhaseFromGradeLevel(currentGradeLevel),
+      subject: matSubject || prev.subject || 'Belum Diatur',
+      materialIds: [mat.id],
+      materialNames: [mat.name],
+      unitName: mat.name,
+      title: `RPP/RPM ${matSubject ? `${matSubject}: ` : ''}${mat.name} — ${prev.meetingNumber || 'Pertemuan 1'}`,
+      // Strictly clear previous element & TP selection when switching material so nothing leaks!
+      element: singleElement ? singleElement.element : undefined,
+      cpId: singleElement ? singleElement.cpId : undefined,
+      tpIds: [],
+      rpmData: {
+        ...(prev.rpmData || {}),
+        materialDescription: mat.description || '',
+        learningDesign: {
+          ...(prev.rpmData?.learningDesign || { selectedModel: 'PBL' }),
+          cpTextSnapshot: singleElement ? singleElement.cpText : '',
+          atpSteps: singleElement ? singleElement.atpSteps : [],
+        },
+      },
+    }));
+  };
+
+  const handleSelectElement = (opt: MaterialElementLink | null) => {
+    mutateDraft((prev) => {
+      if (!opt) {
+        return {
+          ...prev,
+          element: undefined,
+          cpId: undefined,
+          // Keep only TPs that actually belong to the selected material
+          tpIds: prev.tpIds.filter((id) => materialAllTps.some((tp) => tp.id === id)),
+          rpmData: {
+            ...(prev.rpmData || {}),
+            learningDesign: {
+              ...(prev.rpmData?.learningDesign || { selectedModel: 'PBL' }),
+              cpTextSnapshot: '',
+              atpSteps: [],
+            },
+          },
+        };
+      }
+      const allowedTpIds = new Set(opt.linkedTpIds);
+      return {
+        ...prev,
+        element: opt.element,
+        cpId: opt.cpId,
+        // Drop any previously checked TP that does not belong to this element
+        tpIds: prev.tpIds.filter((id) => allowedTpIds.has(id)),
+        rpmData: {
+          ...(prev.rpmData || {}),
+          learningDesign: {
+            ...(prev.rpmData?.learningDesign || { selectedModel: 'PBL' }),
+            cpTextSnapshot: opt.cpText,
+            atpSteps: opt.atpSteps,
+          },
+        },
+      };
+    });
+  };
+
   return (
     <div className="space-y-4">
       {/* Top Bar */}
@@ -696,13 +980,25 @@ export function RppModularView({
           <div className="min-w-0">
             <h2 className="text-sm sm:text-base font-bold text-slate-900 truncate">{draft.title}</h2>
             <p className="text-xs text-slate-500 mt-0.5 truncate">
-              {draft.subject} · Fase {draft.phase} · {draft.className || 'Semua Kelas'} · {draft.timeAllocation}
+              {autoSubject || draft.subject} · Fase {draft.phase} · Kelas {currentGradeLevel} · {draft.timeAllocation}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <span className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 inline-flex items-center gap-1.5">
+          <span
+            className={`text-[11px] font-medium px-2.5 py-1 rounded-full inline-flex items-center gap-1.5 ${
+              saveState === 'saving'
+                ? 'bg-sky-50 text-sky-700'
+                : saveState === 'saved'
+                  ? 'bg-emerald-50 text-emerald-700'
+                  : saveState === 'error'
+                    ? 'bg-rose-50 text-rose-700'
+                    : saveState === 'waiting'
+                      ? 'bg-amber-50 text-amber-700'
+                      : 'bg-slate-100 text-slate-600'
+            }`}
+          >
             {saveState === 'saving' ? (
               <>
                 <Loader2 className="w-3 h-3 animate-spin" />
@@ -711,16 +1007,30 @@ export function RppModularView({
             ) : saveState === 'saved' ? (
               <>
                 <Check className="w-3 h-3 text-emerald-600" />
-                <span className="text-emerald-700">Tersimpan otomatis</span>
+                <span>Tersimpan otomatis</span>
               </>
             ) : saveState === 'error' ? (
-              <span className="text-rose-600">Gagal simpan otomatis</span>
-            ) : isDirty ? (
-              <span>Belum disimpan</span>
+              <>
+                <AlertTriangle className="w-3 h-3 text-rose-600" />
+                <span>Gagal menyimpan</span>
+              </>
+            ) : saveState === 'waiting' ? (
+              <span>Menunggu penyimpanan</span>
             ) : (
-              <span>Siap</span>
+              <span>Belum ada perubahan</span>
             )}
           </span>
+
+          {saveState === 'error' && (
+            <button
+              type="button"
+              onClick={() => void persistDraft(latestDraftRef.current || draft, 'Coba simpan ulang RPP/RPM')}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 cursor-pointer"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>Coba Simpan Lagi</span>
+            </button>
+          )}
 
           <select
             value={draft.status}
@@ -744,7 +1054,7 @@ export function RppModularView({
 
           <button
             type="button"
-            onClick={() => void persistDraft(draft, 'Simpan manual dokumen RPP/RPM')}
+            onClick={() => void persistDraft(latestDraftRef.current || draft, 'Simpan manual dokumen RPP/RPM')}
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 cursor-pointer"
           >
             <Save className="w-3.5 h-3.5" />
@@ -752,6 +1062,68 @@ export function RppModularView({
           </button>
         </div>
       </div>
+
+      {/* Explicit Save Error Banner (keeps form data safe) */}
+      {saveState === 'error' && saveError && (
+        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-rose-900">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">Gagal menyimpan ke database</p>
+              <p className="mt-0.5">{saveError}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void persistDraft(latestDraftRef.current || draft, 'Coba simpan ulang RPP/RPM')}
+            className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 text-white font-semibold hover:bg-rose-700 cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Coba Simpan Lagi</span>
+          </button>
+        </div>
+      )}
+
+      {/* Recoverable Local Draft Backup Notice */}
+      {recoverableBackup && (
+        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-amber-900">
+          <div className="flex items-start gap-2">
+            <RotateCcw className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">Ditemukan cadangan lokal yang lebih baru</p>
+              <p className="mt-0.5">
+                Tersimpan di perangkat pada{' '}
+                {new Date(recoverableBackup.savedAt).toLocaleString('id-ID')}. Pulihkan jika perubahan terakhir belum sempat masuk ke database.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                clearDraft(`rpp_${draft.id}`);
+                setRecoverableBackup(null);
+              }}
+              className="px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-amber-900 font-medium hover:bg-amber-100 cursor-pointer"
+            >
+              Abaikan
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                editVersionRef.current += 1;
+                setDraft(recoverableBackup.payload);
+                latestDraftRef.current = recoverableBackup.payload;
+                setRecoverableBackup(null);
+                setSaveState('waiting');
+              }}
+              className="px-3 py-1.5 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 cursor-pointer"
+            >
+              Pulihkan Draf
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Horizontal 9-Stage Stepper */}
       <div className="bg-white border border-slate-200 rounded-2xl p-2 overflow-x-auto">
@@ -778,120 +1150,211 @@ export function RppModularView({
         </div>
       </div>
 
-      {/* STAGE 1: Integrasi Data Materi, Elemen, CP, TP & ATP */}
+      {/* STAGE 1: Kelas -> Materi -> Mapel Otomatis -> Elemen -> TP */}
       {activeStage === 'source' && (
         <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-5 shadow-sm">
           <div>
-            <h3 className="text-base font-bold text-slate-900">Tahap 1 — Ambil Data Pembelajaran dari EduLog Pro</h3>
+            <h3 className="text-base font-bold text-slate-900">Tahap 1 — Materi &amp; Tujuan Pembelajaran</h3>
             <p className="text-xs text-slate-600 mt-0.5">
-              Pilih kelas, mata pelajaran, materi, elemen, TP, dan ATP yang sudah tersedia. Sistem tidak akan membuat atau mengubah CP/TP/ATP tanpa persetujuan Anda.
+              Ikuti alur: <strong>Kelas → Materi → Mata Pelajaran (otomatis) → Elemen → TP</strong>. Sistem mengambil data asli dari EduLog Pro tanpa menggandakan atau mengubah TP asli.
             </p>
           </div>
 
-          {edulogCtx && edulogCtx.warnings.length > 0 && (
-            <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 space-y-1">
-              {edulogCtx.warnings.map((w, i) => (
-                <p key={i} className="text-xs text-amber-900 flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                  <span>{w}</span>
-                </p>
-              ))}
+          {/* A. Kelas (Tingkatan Umum: VII, VIII, IX) */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-bold text-slate-800">A. Kelas (Tingkatan Umum)</p>
+              <span className="text-[11px] text-slate-500">Fase {draft.phase} · Disimpan sebagai {currentGradeLevel}</span>
             </div>
-          )}
+            <div className="grid grid-cols-3 gap-2.5">
+              {GRADE_LEVEL_OPTIONS.map((grade) => {
+                const active = currentGradeLevel === grade;
+                return (
+                  <button
+                    key={grade}
+                    type="button"
+                    onClick={() => handleSelectGradeLevel(grade)}
+                    className={`py-2.5 px-3 rounded-xl border text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-emerald-600 border-emerald-600 text-white shadow-sm'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    Kelas {grade}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          {/* B. Materi Pembelajaran (sumber utama seluruh data) */}
+          <div className="space-y-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <p className="text-xs font-bold text-slate-800">
+                B. Materi Pembelajaran ({filteredMaterials.length} tersedia)
+              </p>
+              <div className="relative w-full sm:w-72">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={materialSearch}
+                  onChange={(e) => setMaterialSearch(e.target.value)}
+                  placeholder="Cari materi pembelajaran..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                />
+              </div>
+            </div>
+
+            {filteredMaterials.length === 0 ? (
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-xs text-slate-600 space-y-2">
+                <p>
+                  {materialSearch.trim()
+                    ? `Tidak ada materi yang cocok dengan pencarian "${materialSearch.trim()}" pada Kelas ${currentGradeLevel}.`
+                    : `Belum ada materi pembelajaran di database untuk Kelas ${currentGradeLevel}.`}
+                </p>
+                {onOpenCpTpAtp && (
+                  <button
+                    type="button"
+                    onClick={onOpenCpTpAtp}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 font-semibold hover:bg-slate-100 cursor-pointer"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Kelola Materi di CP, TP &amp; ATP</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-1">
+                {filteredMaterials.map((mat) => {
+                  const picked = selectedMaterial?.id === mat.id;
+                  const matGrade = extractGradeLevel(mat.className);
+                  return (
+                    <button
+                      key={mat.id}
+                      type="button"
+                      onClick={() => handleSelectMaterial(mat)}
+                      className={`text-left p-3 rounded-xl border transition-colors cursor-pointer ${
+                        picked
+                          ? 'bg-emerald-50 border-emerald-500 ring-1 ring-emerald-500/30'
+                          : 'bg-white border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-xs font-bold text-slate-900">{mat.name}</span>
+                        <span className="shrink-0 text-[10px] font-medium px-2 py-0.5 rounded bg-slate-100 text-slate-600">
+                          {matGrade ? `Kelas ${matGrade}` : 'Semua Kelas'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-1 line-clamp-1">
+                        {mat.subject ? `Mapel: ${mat.subject}` : 'Mata pelajaran belum diatur'}
+                        {mat.description ? ` · ${mat.description}` : ''}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* C. Mata Pelajaran Otomatis (read-only dari materi terpilih) */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div className="sm:col-span-1 space-y-1">
+              <p className="font-bold text-slate-800">C. Mata Pelajaran (Otomatis)</p>
+              <div
+                className={`px-3 py-2 rounded-lg border font-semibold ${
+                  selectedMaterial && autoSubject
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-slate-50 border-slate-200 text-slate-500'
+                }`}
+              >
+                {selectedMaterial
+                  ? autoSubject || 'Belum diatur pada materi ini'
+                  : 'Otomatis setelah memilih materi'}
+              </div>
+            </div>
             <label className="space-y-1">
-              <span className="font-semibold text-slate-700">Kelas</span>
+              <span className="font-semibold text-slate-700">Semester</span>
               <select
-                value={draft.classId || ''}
-                onChange={(e) => {
-                  const cls = userClasses.find((c) => c.id === e.target.value);
-                  mutateDraft((p) => ({
-                    ...p,
-                    classId: cls?.id || undefined,
-                    className: cls?.name || undefined,
-                    subject: cls?.subject || p.subject,
-                    academicYear: cls?.academicYear || p.academicYear,
-                    semester: cls?.semester || p.semester,
-                  }));
-                }}
+                value={draft.semester}
+                onChange={(e) => mutateDraft((p) => ({ ...p, semester: e.target.value as Semester }))}
                 className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
               >
-                <option value="">-- Pilih Kelas --</option>
-                {userClasses.map((c) => (
-                  <option key={c.id} value={c.id}>{c.name} ({c.subject})</option>
-                ))}
+                <option value="Ganjil">Ganjil</option>
+                <option value="Genap">Genap</option>
               </select>
             </label>
             <label className="space-y-1">
-              <span className="font-semibold text-slate-700">Mata Pelajaran</span>
+              <span className="font-semibold text-slate-700">Tahun Pelajaran</span>
               <input
                 type="text"
-                value={draft.subject}
-                onChange={(e) => mutateDraft((p) => ({ ...p, subject: e.target.value }))}
+                value={draft.academicYear}
+                onChange={(e) => mutateDraft((p) => ({ ...p, academicYear: e.target.value }))}
                 className="w-full px-3 py-2 border border-slate-200 rounded-lg"
               />
             </label>
-            <label className="space-y-1">
-              <span className="font-semibold text-slate-700">Fase</span>
-              <select
-                value={draft.phase}
-                onChange={(e) => mutateDraft((p) => ({ ...p, phase: e.target.value }))}
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
-              >
-                {['A', 'B', 'C', 'D', 'E', 'F'].map((ph) => (
-                  <option key={ph} value={ph}>Fase {ph}</option>
-                ))}
-              </select>
-            </label>
-            <label className="space-y-1">
-              <span className="font-semibold text-slate-700">Semester / TP</span>
-              <div className="flex gap-1.5">
-                <select
-                  value={draft.semester}
-                  onChange={(e) => mutateDraft((p) => ({ ...p, semester: e.target.value as Semester }))}
-                  className="px-2 py-2 border border-slate-200 rounded-lg bg-white"
-                >
-                  <option value="Ganjil">Ganjil</option>
-                  <option value="Genap">Genap</option>
-                </select>
-                <input
-                  type="text"
-                  value={draft.academicYear}
-                  onChange={(e) => mutateDraft((p) => ({ ...p, academicYear: e.target.value }))}
-                  className="w-full px-2 py-2 border border-slate-200 rounded-lg"
-                />
-              </div>
-            </label>
           </div>
 
-          {/* Element & CP Picker */}
-          {edulogCtx && edulogCtx.elementOptions.length > 0 && (
-            <div className="space-y-2">
-              <p className="text-xs font-semibold text-slate-800">Pilih Elemen &amp; CP (dari CP–TP–ATP)</p>
+          {selectedMaterial && !autoSubject && (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-semibold">Mata pelajaran pada materi ini belum lengkap.</p>
+                <p className="mt-0.5">
+                  Lengkapi mata pelajaran untuk materi <strong>{selectedMaterial.name}</strong> di menu Kelola Materi terlebih dahulu.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* D. Elemen Pembelajaran (strictly linked to selectedMaterial.id) */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-bold text-slate-800">
+                D. Elemen Pembelajaran {selectedMaterial ? `(${elementOptions.length} terhubung)` : ''}
+              </p>
+              {selectedElementOption && elementOptions.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectElement(null)}
+                  className="text-[11px] font-medium text-emerald-700 hover:underline cursor-pointer"
+                >
+                  Tampilkan semua elemen terhubung
+                </button>
+              )}
+            </div>
+
+            {!selectedMaterial ? (
+              <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-xl p-3.5">
+                Pilih materi pembelajaran terlebih dahulu untuk menampilkan elemen yang terhubung.
+              </p>
+            ) : elementOptions.length === 0 ? (
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 text-xs text-amber-900 space-y-2">
+                <p className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    Materi <strong>{selectedMaterial.name}</strong> belum memiliki pemetaan elemen pada tabel CP, TP &amp; ATP. Sistem tidak menampilkan elemen lain atau membuat relasi otomatis.
+                  </span>
+                </p>
+                {onOpenCpTpAtp && (
+                  <button
+                    type="button"
+                    onClick={onOpenCpTpAtp}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 font-semibold hover:bg-amber-100 cursor-pointer"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Buka CP, TP &amp; ATP</span>
+                  </button>
+                )}
+              </div>
+            ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                {edulogCtx.elementOptions.map((opt) => {
-                  const isSelected = (draft.element || '').toLowerCase() === opt.element.toLowerCase();
+                {elementOptions.map((opt) => {
+                  const isSelected = selectedElementOption?.key === opt.key;
                   return (
                     <button
                       key={opt.key}
                       type="button"
-                      onClick={() => {
-                        mutateDraft((p) => ({
-                          ...p,
-                          element: opt.element,
-                          cpId: opt.cpId,
-                          tpIds: opt.linkedTpIds.length > 0 ? opt.linkedTpIds : p.tpIds,
-                          rpmData: {
-                            ...(p.rpmData || {}),
-                            learningDesign: {
-                              ...(p.rpmData?.learningDesign || { selectedModel: 'PBL' }),
-                              cpTextSnapshot: opt.cpText,
-                              atpSteps: opt.atpSteps,
-                            },
-                          },
-                        }));
-                      }}
+                      onClick={() => handleSelectElement(isSelected ? null : opt)}
                       className={`text-left p-3 rounded-xl border transition-colors cursor-pointer ${
                         isSelected
                           ? 'bg-emerald-50 border-emerald-500 ring-1 ring-emerald-500/30'
@@ -900,7 +1363,7 @@ export function RppModularView({
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-bold text-slate-900">{opt.element}</span>
-                        <span className="text-[10px] px-2 py-0.5 rounded bg-slate-100 text-slate-600">
+                        <span className="text-[10px] px-2 py-0.5 rounded bg-slate-100 text-slate-600 shrink-0">
                           {opt.linkedTpIds.length} TP · {opt.atpSteps.length} ATP
                         </span>
                       </div>
@@ -909,72 +1372,64 @@ export function RppModularView({
                   );
                 })}
               </div>
-            </div>
-          )}
+            )}
+          </div>
 
-          {/* Material Picker */}
-          {edulogCtx && edulogCtx.materialOptions.length > 0 && (
-            <div className="space-y-2">
-              <p className="text-xs font-semibold text-slate-800">Pilih Materi Pembelajaran (dari Kelola Materi)</p>
-              <div className="flex flex-wrap gap-2">
-                {edulogCtx.materialOptions.map((m) => {
-                  const picked = (draft.materialIds || []).includes(m.id);
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => {
-                        mutateDraft((p) => {
-                          const ids = p.materialIds || [];
-                          const nextIds = picked ? ids.filter((x) => x !== m.id) : [...ids, m.id];
-                          const nextNames = materials.filter((mm) => nextIds.includes(mm.id)).map((mm) => mm.name);
-                          return {
-                            ...p,
-                            materialIds: nextIds,
-                            materialNames: nextNames,
-                            unitName: nextNames[0] || p.unitName,
-                            title: nextNames[0] ? `RPP/RPM ${p.subject}: ${nextNames[0]} — ${p.meetingNumber || 'Pertemuan 1'}` : p.title,
-                            rpmData: {
-                              ...(p.rpmData || {}),
-                              materialDescription: materials.filter((mm) => nextIds.includes(mm.id)).map((mm) => mm.description).filter(Boolean).join('\n'),
-                            },
-                          };
-                        });
-                      }}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
-                        picked
-                          ? 'bg-emerald-600 text-white border-emerald-600'
-                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                      }`}
-                    >
-                      {m.name}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* TP Multi-Select Picker (never mutates original TP) */}
+          {/* E. Tujuan Pembelajaran (TP) — strictly linked to selectedMaterial & selectedElement */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <p className="text-xs font-semibold text-slate-800">
-                Pilih Tujuan Pembelajaran (TP) — {draft.tpIds.length} terpilih
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-bold text-slate-800">
+                E. Tujuan Pembelajaran (TP) — {draft.tpIds.length} terpilih
               </p>
-              <span className="text-[11px] text-slate-500">Teks asli TP terjaga (tidak diubah)</span>
+              <span className="text-[11px] text-slate-500">Hanya TP asli terhubung ke materi · tidak dimodifikasi</span>
             </div>
-            {classScopedTps.length === 0 ? (
+
+            {!selectedMaterial ? (
               <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-xl p-4">
-                Belum ada TP pada kelas ini. Tambahkan di menu Nilai &amp; TP terlebih dahulu.
+                Pilih materi pembelajaran terlebih dahulu untuk memuat Tujuan Pembelajaran yang sesuai.
               </p>
+            ) : materialAllTps.length === 0 ? (
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-xs text-amber-900 space-y-2.5">
+                <p className="flex items-start gap-2 font-medium">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    Belum ada Tujuan Pembelajaran yang terhubung dengan materi ini. Silakan periksa pengelolaan TP terlebih dahulu.
+                  </span>
+                </p>
+                {onNavigateToTp && (
+                  <button
+                    type="button"
+                    onClick={onNavigateToTp}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 cursor-pointer"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Buka Kelola TP</span>
+                  </button>
+                )}
+              </div>
+            ) : filteredStageTps.length === 0 ? (
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-xs text-slate-600 space-y-2">
+                <p>
+                  Belum ada TP pada materi <strong>{selectedMaterial.name}</strong> yang masuk ke elemen{' '}
+                  <strong>{selectedElementOption?.element}</strong>.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => handleSelectElement(null)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 font-semibold hover:bg-slate-100 cursor-pointer"
+                >
+                  <span>Tampilkan {materialAllTps.length} TP pada materi ini</span>
+                </button>
+              </div>
             ) : (
-              <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
-                {classScopedTps.map((tp) => {
+              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                {filteredStageTps.map((tp) => {
                   const checked = draft.tpIds.includes(tp.id);
+                  const relatedElements = getElementNamesForTp(tp.id, elementOptions);
                   return (
                     <label
                       key={tp.id}
-                      className={`flex items-start gap-2.5 p-3 rounded-xl border text-xs cursor-pointer ${
+                      className={`flex items-start gap-2.5 p-3 rounded-xl border text-xs cursor-pointer transition-colors ${
                         checked ? 'bg-emerald-50/70 border-emerald-400' : 'bg-white border-slate-200 hover:bg-slate-50'
                       }`}
                     >
@@ -982,11 +1437,32 @@ export function RppModularView({
                         type="checkbox"
                         checked={checked}
                         onChange={() => toggleTpSelection(tp.id)}
-                        className="mt-0.5 accent-emerald-600"
+                        className="mt-0.5 accent-emerald-600 shrink-0"
                       />
-                      <div>
-                        <span className="font-bold text-slate-900">{tp.code}</span>
-                        <span className="text-slate-700 ml-1.5">{tp.description}</span>
+                      <div className="space-y-1 min-w-0">
+                        <div>
+                          <span className="font-bold text-slate-900">{tp.code}</span>
+                          <span className="text-slate-700 ml-1.5">{tp.description}</span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 text-[10px]">
+                          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-medium">
+                            Materi: {selectedMaterial.name}
+                          </span>
+                          {relatedElements.length > 0 ? (
+                            relatedElements.map((elName) => (
+                              <span
+                                key={elName}
+                                className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-medium"
+                              >
+                                Elemen: {elName}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-medium">
+                              Belum dipetakan ke elemen
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </label>
                   );
@@ -1087,9 +1563,9 @@ export function RppModularView({
             </label>
           </div>
 
-          {edulogCtx?.effectiveWeeksRef && (
+          {effectiveWeeksRef && (
             <p className="text-[11px] bg-sky-50 border border-sky-200 text-sky-800 rounded-lg px-3 py-2">
-              Referensi Minggu Efektif: <strong>{edulogCtx.effectiveWeeksRef}</strong>
+              Referensi Minggu Efektif: <strong>{effectiveWeeksRef}</strong>
             </p>
           )}
 

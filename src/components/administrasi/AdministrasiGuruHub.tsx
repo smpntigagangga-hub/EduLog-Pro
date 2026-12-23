@@ -62,7 +62,9 @@ interface AdministrasiGuruHubProps {
   activeClass: SchoolClass | null;
   userClasses: SchoolClass[];
   tps: LearningObjective[];
+  allTps?: LearningObjective[];
   materials?: LearningMaterial[];
+  onNavigateToTp?: () => void;
   grades: StudentGrade[];
   journals: TeachingJournal[];
   schoolCalendars: SchoolCalendar[];
@@ -113,7 +115,11 @@ interface AdministrasiGuruHubProps {
   onSaveRpp: (
     rpp: LessonPlan,
     summary: string,
-    options?: { silent?: boolean; skipRevision?: boolean },
+    options?: {
+      silent?: boolean;
+      skipRevision?: boolean;
+      onError?: (message: string, code: string) => void;
+    },
   ) => Promise<boolean | void>;
   onDeleteRpp: (id: string) => Promise<void>;
   onArchiveRpp: (rpp: LessonPlan) => Promise<void>;
@@ -141,7 +147,9 @@ export function AdministrasiGuruHub({
   activeClass,
   userClasses,
   tps,
+  allTps,
   materials = [],
+  onNavigateToTp,
   grades,
   journals,
   schoolCalendars,
@@ -729,9 +737,9 @@ export function AdministrasiGuruHub({
       {subTab === 'rpp' && (
         <RppModularView
           user={user}
+          mode={mode}
           activeClass={activeClass}
-          userClasses={userClasses}
-          tps={tps}
+          tps={allTps ?? tps}
           materials={materials || []}
           curriculumPlans={curriculumPlans}
           tpAtpMappings={tpAtpMappings}
@@ -742,6 +750,8 @@ export function AdministrasiGuruHub({
           onDeleteRpp={onDeleteRpp}
           onArchiveRpp={onArchiveRpp}
           onSaveTemplateFromRpp={onSaveTemplateFromRpp}
+          onNavigateToTp={onNavigateToTp}
+          onOpenCpTpAtp={() => setSubTab('cp_tp_atp')}
           notify={notify}
         />
       )}

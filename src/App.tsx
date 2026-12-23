@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import {
   auth,
+  extractFirestoreErrorCode,
   formatSaveErrorMessage,
   logOutFirebase,
+  OperationType,
   signInWithGoogle,
   testConnection,
   type SaveOptions,
@@ -55,6 +57,7 @@ import {
   deleteFileFromIndexedDb,
 } from './utils/calendarFileDb';
 import { stripUndefinedForFirestore } from './utils/tpAtpPresets';
+import { sanitizeLessonPlanForFirestore } from './utils/rppModels';
 import {
   ADMIN_EMAIL,
   createSafeId,
@@ -2126,13 +2129,43 @@ function EduLogApp() {
     options?: SaveOptions,
   ): Promise<boolean> => {
     try {
-      const cleanRpp = stripUndefinedForFirestore(rpp);
+      const existingDoc = (snapshot.lessonPlans || []).find((r) => r.id === rpp.id) || null;
+      if (mode === 'cloud') {
+        const fbUser = auth.currentUser;
+        if (!fbUser) {
+          const msg =
+            'Sesi login Firebase belum aktif. Draf Anda tetap disimpan di perangkat; silakan login ulang lalu tekan Coba Simpan Lagi.';
+          options?.onError?.(msg, 'unauthenticated');
+          if (!options?.silent) notify('error', msg);
+          return false;
+        }
+        if (fbUser.emailVerified === false) {
+          const msg =
+            'Email akun Anda belum terverifikasi sehingga aturan keamanan database menolak penyimpanan. Draf lokal tetap aman.';
+          options?.onError?.(msg, 'permission-denied');
+          if (!options?.silent) notify('error', msg);
+          return false;
+        }
+      }
+
+      const fallbackOwner = mode === 'cloud' ? auth.currentUser?.uid || currentUser?.uid || rpp.ownerId : currentUser?.uid || rpp.ownerId;
+      const sanitized = sanitizeLessonPlanForFirestore(rpp, {
+        fallbackOwnerId: fallbackOwner,
+        fallbackSchoolId: userSchoolId,
+        existingDoc,
+      });
+      const cleanRpp = stripUndefinedForFirestore(sanitized);
+
       const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
         ...prev,
         lessonPlans: upsertArrayItem(prev.lessonPlans, cleanRpp),
       });
       if (mode === 'cloud') {
-        await cloudPutDoc('lessonPlans', cleanRpp);
+        await cloudPutDoc(
+          'lessonPlans',
+          cleanRpp,
+          existingDoc ? OperationType.UPDATE : OperationType.CREATE,
+        );
         setSnapshot(apply);
       } else {
         updateLocal(apply);
@@ -2146,11 +2179,11 @@ function EduLogApp() {
       return true;
     } catch (err) {
       console.error('Gagal menyimpan RPP/RPM:', err);
+      const code = extractFirestoreErrorCode(err);
+      const message = formatSaveErrorMessage(err, 'Gagal menyimpan RPP/RPM. Silakan coba lagi.');
+      options?.onError?.(message, code);
       if (!options?.silent) {
-        notify(
-          'error',
-          formatSaveErrorMessage(err, 'Gagal menyimpan RPP/RPM. Silakan coba lagi.'),
-        );
+        notify('error', message);
       }
       return false;
     }
@@ -2577,7 +2610,9 @@ function EduLogApp() {
             activeClass={activeClass}
             userClasses={userClasses}
             tps={classTps}
+            allTps={userTps}
             materials={userMaterials}
+            onNavigateToTp={() => setActiveTab('grades')}
             grades={userGrades}
             journals={userJournals}
             schoolCalendars={visibleCalendars}

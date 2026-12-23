@@ -880,3 +880,439 @@ export function countCompletedRpmModules(plan: LessonPlan): {
     total: checks.length,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Tahap 1 Strict Relation Helpers: Kelas (VII/VIII/IX) -> Materi -> Mapel -> Elemen -> TP
+// ---------------------------------------------------------------------------
+
+export const GRADE_LEVEL_OPTIONS = ['VII', 'VIII', 'IX'] as const;
+export type GradeLevel = (typeof GRADE_LEVEL_OPTIONS)[number];
+
+/**
+ * Extracts general grade level ('VII' | 'VIII' | 'IX') from legacy rombel or class labels
+ * such as "VII-A", "Kelas VIII B", "9C", or "VII". Returns null if unrecognizable.
+ */
+export function extractGradeLevel(raw?: string | null): GradeLevel | null {
+  if (!raw) return null;
+  const cleaned = String(raw).trim().toUpperCase().replace(/^KELAS\s+/i, '');
+  if (!cleaned) return null;
+  // Check VIII before VII so VIII never matches VII.
+  if (/(^|[^A-Z])VIII($|[^A-Z])/.test(cleaned)) return 'VIII';
+  if (/(^|[^A-Z])VII($|[^A-Z])/.test(cleaned)) return 'VII';
+  if (/(^|[^A-Z])IX($|[^A-Z])/.test(cleaned)) return 'IX';
+  if (/^8([^0-9]|$)/.test(cleaned)) return 'VIII';
+  if (/^7([^0-9]|$)/.test(cleaned)) return 'VII';
+  if (/^9([^0-9]|$)/.test(cleaned)) return 'IX';
+  return null;
+}
+
+export function resolvePhaseFromGradeLevel(grade: GradeLevel | string): string {
+  const g = extractGradeLevel(grade);
+  if (g === 'VII' || g === 'VIII' || g === 'IX') return 'D';
+  return 'D';
+}
+
+export interface MaterialFilterParams {
+  materials: LearningMaterial[];
+  gradeLevel: GradeLevel;
+  teacherSubject?: string;
+  isAdmin?: boolean;
+  searchQuery?: string;
+}
+
+/**
+ * Filters real LearningMaterial records for Stage 1:
+ * - Respects teacher access (caller passes ownerId-scoped materials; if teacher has a subject
+ *   and is not admin, materials belonging to another explicit subject are excluded ONLY if
+ *   none exist for that subject? No: strict subject scope applies only if teacherSubject is set
+ *   and material.subject is set and matches; materials without subject remain visible with a warning
+ *   so teacher can fix them in Kelola Materi).
+ * - Filters by grade level ONLY when material has recognizable class info (className).
+ * - Keeps materials WITHOUT class restriction visible.
+ * - Matches searchQuery against name and description.
+ */
+export function filterMaterialsForGradeAndSearch(params: MaterialFilterParams): LearningMaterial[] {
+  const { materials, gradeLevel, teacherSubject, isAdmin, searchQuery } = params;
+  const norm = (s?: string) => (s || '').trim().toLowerCase();
+  const q = norm(searchQuery);
+  const teacherSubjNorm = norm(teacherSubject);
+
+  // Deduplicate strictly by material ID
+  const seen = new Set<string>();
+  const uniqueMaterials = materials.filter((m) => {
+    if (!m || !m.id || seen.has(m.id)) return false;
+    seen.add(m.id);
+    return true;
+  });
+
+  return uniqueMaterials
+    .filter((m) => {
+      // Teacher subject access check (do not hide teacher's own materials missing subject so they can inspect/fix)
+      if (!isAdmin && teacherSubjNorm && norm(m.subject) && norm(m.subject) !== teacherSubjNorm) {
+        return false;
+      }
+
+      // Grade level check: keep materials without class info or unrecognizable class label
+      const matGrade = extractGradeLevel(m.className);
+      if (matGrade && matGrade !== gradeLevel) {
+        return false;
+      }
+
+      // Search check
+      if (q) {
+        const hay = `${m.name || ''} ${m.description || ''} ${m.subject || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+
+      return true;
+    })
+    .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'id'));
+}
+
+export interface MaterialElementLink {
+  key: string;
+  element: string;
+  cpId: string;
+  cpText: string;
+  sourceLabel: string;
+  linkedTpIds: string[];
+  atpSteps: RpmAtpLink[];
+  mappingId?: string;
+}
+
+/**
+ * STRICT ID-based element lookup for a selected LearningMaterial.
+ * - Only returns elements genuinely connected to `material.id` via `tpAtpMappings.matrixRows[].materialIds`
+ *   OR legacy `tpAtpMappings` where `doc.materialId === material.id` or mapped via TPs linked to `material.id`.
+ * - NEVER uses free-text/keyword matching.
+ * - NEVER returns unrelated elements from the same subject.
+ * - Returns [] if no mapping exists yet.
+ */
+export function getElementsForMaterial(
+  material: LearningMaterial | null | undefined,
+  tpAtpMappings: TpAtpMappingDoc[],
+  allTeacherTps: LearningObjective[],
+): MaterialElementLink[] {
+  if (!material || !material.id) return [];
+  const matId = material.id;
+  const norm = (s?: string) => (s || '').trim().toLowerCase();
+
+  // Deduplicate TPs linked directly to this material
+  const tpById = new Map<string, LearningObjective>();
+  const matTpIds: string[] = [];
+  allTeacherTps.forEach((tp) => {
+    if (!tp?.id) return;
+    tpById.set(tp.id, tp);
+    if (Array.isArray(tp.materialIds) && tp.materialIds.includes(matId) && !matTpIds.includes(tp.id)) {
+      matTpIds.push(tp.id);
+    }
+  });
+  const matTpIdSet = new Set(matTpIds);
+
+  const byElementNorm = new Map<string, MaterialElementLink>();
+
+  const mergeEntry = (entry: MaterialElementLink) => {
+    const elKey = norm(entry.element);
+    if (!elKey) return;
+    const existing = byElementNorm.get(elKey);
+    if (!existing) {
+      byElementNorm.set(elKey, {
+        ...entry,
+        linkedTpIds: Array.from(new Set(entry.linkedTpIds)),
+      });
+      return;
+    }
+    const mergedTpIds = Array.from(new Set([...existing.linkedTpIds, ...entry.linkedTpIds]));
+    const seenAtp = new Set(existing.atpSteps.map((a) => norm(a.label)));
+    const mergedAtp = [...existing.atpSteps];
+    entry.atpSteps.forEach((step) => {
+      const labelNorm = norm(step.label);
+      if (labelNorm && !seenAtp.has(labelNorm)) {
+        seenAtp.add(labelNorm);
+        mergedAtp.push(step);
+      }
+    });
+    byElementNorm.set(elKey, {
+      ...existing,
+      cpId: existing.cpId || entry.cpId,
+      cpText: existing.cpText || entry.cpText,
+      linkedTpIds: mergedTpIds,
+      atpSteps: mergedAtp,
+    });
+  };
+
+  for (const doc of tpAtpMappings) {
+    if (!doc) continue;
+
+    // Primary: matrixRows linked explicitly by materialId
+    if (Array.isArray(doc.matrixRows) && doc.matrixRows.length > 0) {
+      for (const row of doc.matrixRows) {
+        if (!Array.isArray(row.materialIds) || !row.materialIds.includes(matId)) continue;
+        const excluded = new Set(row.excludedTpIds || []);
+        // Active TPs = TPs linked to this material AND not excluded in this element row
+        const activeTpIds = matTpIds.filter((id) => !excluded.has(id));
+        const tpCodes = activeTpIds
+          .map((id) => tpById.get(id)?.code)
+          .filter((c): c is string => Boolean(c));
+        const atpSteps: RpmAtpLink[] = (row.atpSteps || [])
+          .map((step, idx) => ({
+            id: `${row.id}-atp-${idx + 1}`,
+            label: String(step || '').trim(),
+            element: row.element,
+            tpCodes,
+          }))
+          .filter((s) => s.label.length > 0);
+        mergeEntry({
+          key: `matrix-${doc.id}-${row.id}`,
+          element: row.element.trim(),
+          cpId: doc.cpId || doc.id,
+          cpText: row.cpText || doc.cpText || '',
+          sourceLabel: `Tabel CP–TP–ATP (${doc.subject || material.subject})`,
+          linkedTpIds: activeTpIds,
+          atpSteps,
+          mappingId: doc.id,
+        });
+      }
+      continue;
+    }
+
+    // Legacy mapping doc without matrixRows: strict ID check only
+    if (Array.isArray(doc.elements) && doc.elements.length > 0) {
+      const docLinkedDirectly = doc.materialId === matId;
+      for (const el of doc.elements) {
+        const mappedMatTpIds = (doc.tpMappings || [])
+          .filter((m) => m.primaryElementId === el.id && matTpIdSet.has(m.tpId))
+          .map((m) => m.tpId);
+        if (!docLinkedDirectly && mappedMatTpIds.length === 0) continue;
+        const linkedTpIds = docLinkedDirectly
+          ? Array.from(
+              new Set([
+                ...mappedMatTpIds,
+                ...(mappedMatTpIds.length === 0 ? matTpIds : []),
+              ]),
+            )
+          : mappedMatTpIds;
+        const atpSteps: RpmAtpLink[] = (doc.atpItems || [])
+          .filter((a) => a.elementId === el.id)
+          .map((a) => ({
+            id: a.id,
+            label: String(a.formulation || '').trim(),
+            element: el.name,
+            tpCodes: a.sourceTpCodes || [],
+            estimatedJp: a.estimatedJp,
+          }))
+          .filter((s) => s.label.length > 0);
+        mergeEntry({
+          key: `map-${doc.id}-${el.id}`,
+          element: el.name.trim(),
+          cpId: doc.cpId || doc.id,
+          cpText: el.cpExcerpt || doc.cpText || '',
+          sourceLabel: `Pemetaan TP–ATP (${doc.subject || material.subject})`,
+          linkedTpIds,
+          atpSteps,
+          mappingId: doc.id,
+        });
+      }
+    }
+  }
+
+  return Array.from(byElementNorm.values());
+}
+
+/**
+ * STRICT ID-based TP lookup for Stage 1:
+ * - Only returns real LearningObjective items whose `materialIds` contains `material.id`.
+ * - Deduplicates by `tp.id` so no TP appears twice.
+ * - If an element is selected, restricts strictly to `selectedElement.linkedTpIds`
+ *   (intersected with this material's TPs so cross-material TPs never leak).
+ * - Never fabricates, duplicates, or mutates original TP records.
+ */
+export function getTpsForMaterialAndElement(
+  material: LearningMaterial | null | undefined,
+  selectedElement: MaterialElementLink | null | undefined,
+  allTeacherTps: LearningObjective[],
+): LearningObjective[] {
+  if (!material || !material.id) return [];
+  const matId = material.id;
+  const elementTpSet = selectedElement ? new Set(selectedElement.linkedTpIds) : null;
+
+  const seen = new Set<string>();
+  return allTeacherTps
+    .filter((tp) => {
+      if (!tp || !tp.id || seen.has(tp.id)) return false;
+      const linkedToMaterial = Array.isArray(tp.materialIds) && tp.materialIds.includes(matId);
+      if (!linkedToMaterial) return false;
+      if (elementTpSet && !elementTpSet.has(tp.id)) return false;
+      seen.add(tp.id);
+      return true;
+    })
+    .sort((a, b) =>
+      (a.code || '')
+        .trim()
+        .localeCompare((b.code || '').trim(), 'id', { sensitivity: 'base', numeric: true }),
+    );
+}
+
+/**
+ * Helper to find all element names genuinely mapped to a specific TP (for display badge in Stage 1).
+ */
+export function getElementNamesForTp(
+  tpId: string,
+  elementOptions: MaterialElementLink[],
+): string[] {
+  return elementOptions
+    .filter((opt) => opt.linkedTpIds.includes(tpId))
+    .map((opt) => opt.element);
+}
+
+export interface SanitizeLessonPlanOptions {
+  fallbackOwnerId: string;
+  fallbackSchoolId: string;
+  existingDoc?: Pick<LessonPlan, 'id' | 'ownerId' | 'schoolId' | 'createdAt'> | null;
+}
+
+/**
+ * Sanitizes a LessonPlan payload so it strictly conforms to `firestore.rules` `isValidLessonPlan`
+ * bounds without weakening security rules or breaking legacy documents (`schoolId: 'default'`).
+ */
+export function sanitizeLessonPlanForFirestore(
+  plan: LessonPlan,
+  options: SanitizeLessonPlanOptions,
+): LessonPlan {
+  const now = new Date().toISOString();
+  const validIdRe = /^[a-zA-Z0-9_-]{1,160}$/;
+  const validSchoolRe = /^[a-zA-Z0-9_-]{1,80}$/;
+
+  const safeId = options.existingDoc?.id && validIdRe.test(options.existingDoc.id)
+    ? options.existingDoc.id
+    : validIdRe.test(plan.id || '')
+      ? plan.id
+      : createSafeId('rpp');
+
+  const safeOwnerId = options.existingDoc?.ownerId && validIdRe.test(options.existingDoc.ownerId)
+    ? options.existingDoc.ownerId
+    : validIdRe.test(options.fallbackOwnerId || '')
+      ? options.fallbackOwnerId
+      : plan.ownerId;
+
+  const safeSchoolId = options.existingDoc?.schoolId && validSchoolRe.test(options.existingDoc.schoolId)
+    ? options.existingDoc.schoolId
+    : validSchoolRe.test(options.fallbackSchoolId || '')
+      ? options.fallbackSchoolId
+      : validSchoolRe.test(plan.schoolId || '')
+        ? plan.schoolId
+        : 'school_default';
+
+  const safeIso = (val?: string) =>
+    typeof val === 'string' && val.length >= 10 && val.length <= 40 ? val : now;
+
+  const clampReq = (val: string | undefined, max: number, fallback: string): string => {
+    const trimmed = (val ?? '').trim();
+    const text = trimmed.length > 0 ? trimmed : fallback;
+    return text.length > max ? text.slice(0, max) : text;
+  };
+
+  const clampOpt = (val: string | undefined, max: number): string | undefined => {
+    if (typeof val !== 'string') return undefined;
+    const trimmed = val.trim();
+    if (!trimmed) return undefined;
+    return trimmed.length > max ? trimmed.slice(0, max) : trimmed;
+  };
+
+  const clampNum = (val: unknown, min: number, max: number, fallback: number): number => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, Math.round(n)));
+  };
+
+  const safeStringArray = (arr: unknown, maxLen: number): string[] => {
+    if (!Array.isArray(arr)) return [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of arr) {
+      if (typeof item !== 'string') continue;
+      const t = item.trim();
+      if (!t || seen.has(t)) continue;
+      seen.add(t);
+      out.push(t);
+      if (out.length >= maxLen) break;
+    }
+    return out;
+  };
+
+  const allowedStatuses = new Set(['not_created', 'draft', 'review', 'final', 'needs_update']);
+  const safeStatus = allowedStatuses.has(plan.status) ? plan.status : 'draft';
+  const safeSemester: 'Ganjil' | 'Genap' = plan.semester === 'Genap' ? 'Genap' : 'Ganjil';
+  const safeScope: 'meeting' | 'unit' | 'semester' =
+    plan.planScope === 'unit' || plan.planScope === 'semester' ? plan.planScope : 'meeting';
+
+  const safeJpCount = plan.jpCount !== undefined ? clampNum(plan.jpCount, 0, 100, 2) : undefined;
+  const safeMinutesPerJp = plan.minutesPerJp !== undefined ? clampNum(plan.minutesPerJp, 0, 180, 40) : undefined;
+  const safeTotalMinutes = plan.totalMinutes !== undefined
+    ? clampNum(plan.totalMinutes, 0, 10000, computeTotalMinutes(safeJpCount ?? 2, safeMinutesPerJp ?? 40))
+    : undefined;
+
+  // Keep only at most 20 top-level keys inside rpmData to obey Firestore rule `rpmData.size() <= 20`
+  let safeRpmData = plan.rpmData;
+  if (safeRpmData && typeof safeRpmData === 'object') {
+    const entries = Object.entries(safeRpmData).filter(([, v]) => v !== undefined).slice(0, 20);
+    safeRpmData = Object.fromEntries(entries) as RpmModularData;
+  }
+
+  return {
+    id: safeId,
+    ownerId: safeOwnerId,
+    schoolId: safeSchoolId,
+    title: clampReq(plan.title, 240, `RPP/RPM ${clampReq(plan.subject, 100, 'Umum')}`),
+    subject: clampReq(plan.subject, 120, 'Belum Diatur'),
+    phase: clampReq(plan.phase, 20, 'D'),
+    classId: clampOpt(plan.classId, 160),
+    className: clampOpt(plan.className, 100),
+    academicYear: (() => {
+      const y = (plan.academicYear || '').trim();
+      if (y.length >= 4 && y.length <= 20) return y;
+      return '2025/2026';
+    })(),
+    semester: safeSemester,
+    planScope: safeScope,
+    meetingNumber: clampOpt(plan.meetingNumber, 60),
+    unitName: clampOpt(plan.unitName, 120),
+    element: clampOpt(plan.element, 200),
+    materialIds: safeStringArray(plan.materialIds, 20),
+    materialNames: safeStringArray(plan.materialNames, 20),
+    jpCount: safeJpCount,
+    minutesPerJp: safeMinutesPerJp,
+    totalMinutes: safeTotalMinutes,
+    graduateDimensions: safeStringArray(plan.graduateDimensions, 12),
+    timeAllocation: clampReq(plan.timeAllocation, 80, `${safeJpCount ?? 2} JP × ${safeMinutesPerJp ?? 40} menit`),
+    meetingCount: clampNum(plan.meetingCount, 1, 100, 1),
+    cpId: clampOpt(plan.cpId, 160),
+    atpId: clampOpt(plan.atpId, 160),
+    tpIds: safeStringArray(plan.tpIds, 60),
+    initialKnowledge: clampOpt(plan.initialKnowledge, 2000),
+    p5Profile: clampOpt(plan.p5Profile, 1000),
+    learningModel: clampOpt(plan.learningModel, 300),
+    method: clampOpt(plan.method, 500),
+    media: clampOpt(plan.media, 1000),
+    sources: clampOpt(plan.sources, 1000),
+    essentialQuestions: clampOpt(plan.essentialQuestions, 1500),
+    openingActivity: clampOpt(plan.openingActivity, 3000),
+    coreActivity: clampOpt(plan.coreActivity, 6000),
+    closingActivity: clampOpt(plan.closingActivity, 3000),
+    differentiation: clampOpt(plan.differentiation, 3000),
+    assessment: clampOpt(plan.assessment, 4000),
+    reflection: clampOpt(plan.reflection, 2500),
+    remedialEnrichment: clampOpt(plan.remedialEnrichment, 2500),
+    attachments: clampOpt(plan.attachments, 1500),
+    notes: clampOpt(plan.notes, 1500),
+    rpmData: safeRpmData,
+    status: safeStatus as LessonPlan['status'],
+    calendarVersion:
+      plan.calendarVersion !== undefined ? clampNum(plan.calendarVersion, 0, 10000, 0) : undefined,
+    version: clampNum(plan.version, 1, 10000, 1),
+    isArchived: typeof plan.isArchived === 'boolean' ? plan.isArchived : undefined,
+    createdAt: safeIso(options.existingDoc?.createdAt || plan.createdAt),
+    updatedAt: safeIso(plan.updatedAt || now),
+  };
+}
+
