@@ -662,6 +662,15 @@ export async function cloudPutDoc<T extends { id: string }>(
   }
 }
 
+export async function fetchCloudDocRaw(
+  colName: string,
+  id: string,
+): Promise<Record<string, unknown> | null> {
+  const snap = await getDoc(doc(db, colName, id));
+  if (!snap.exists()) return null;
+  return snap.data() as Record<string, unknown>;
+}
+
 export async function cloudDeleteDoc(colName: string, id: string): Promise<void> {
   const path = `${colName}/${id}`;
   try {

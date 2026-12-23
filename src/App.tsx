@@ -15,6 +15,7 @@ import {
   buildDefaultUserProfile,
   cloudDeleteDoc,
   cloudPutDoc,
+  fetchCloudDocRaw,
   fetchCloudGlobalSettings,
   fetchCloudSnapshotForUser,
   fetchCloudUserProfile,
@@ -2161,11 +2162,87 @@ function EduLogApp() {
         lessonPlans: upsertArrayItem(prev.lessonPlans, cleanRpp),
       });
       if (mode === 'cloud') {
-        await cloudPutDoc(
-          'lessonPlans',
-          cleanRpp,
-          existingDoc ? OperationType.UPDATE : OperationType.CREATE,
-        );
+        try {
+          await cloudPutDoc(
+            'lessonPlans',
+            cleanRpp,
+            existingDoc ? OperationType.UPDATE : OperationType.CREATE,
+          );
+        } catch (writeErr) {
+          const writeCode = extractFirestoreErrorCode(writeErr);
+          if (existingDoc && writeCode === 'permission-denied') {
+            let serverDoc: Record<string, unknown> | null = null;
+            try {
+              serverDoc = await fetchCloudDocRaw('lessonPlans', cleanRpp.id);
+            } catch (readErr) {
+              console.error('Diagnostik baca dokumen RPP server gagal:', readErr);
+            }
+
+            if (serverDoc) {
+              const allowedLessonPlanKeys = new Set([
+                'id', 'ownerId', 'schoolId', 'title', 'subject', 'phase', 'classId', 'className',
+                'academicYear', 'semester', 'planScope', 'meetingNumber', 'unitName', 'element',
+                'materialIds', 'materialNames', 'jpCount', 'minutesPerJp', 'totalMinutes',
+                'graduateDimensions', 'timeAllocation', 'meetingCount', 'cpId', 'atpId', 'tpIds',
+                'initialKnowledge', 'p5Profile', 'learningModel', 'method', 'media', 'sources',
+                'essentialQuestions', 'openingActivity', 'coreActivity', 'closingActivity',
+                'differentiation', 'assessment', 'reflection', 'remedialEnrichment', 'attachments',
+                'notes', 'rpmData', 'status', 'calendarVersion', 'version', 'isArchived',
+                'createdAt', 'updatedAt',
+              ]);
+              const extraServerKeys = Object.keys(serverDoc).filter(
+                (k) => !allowedLessonPlanKeys.has(k),
+              );
+              const immutableDiffs = (['id', 'ownerId', 'schoolId', 'createdAt'] as const).filter(
+                (k) => serverDoc?.[k] !== (cleanRpp as unknown as Record<string, unknown>)[k],
+              );
+
+              console.error('Diagnostik penolakan update RPP/RPM:', {
+                path: `lessonPlans/${cleanRpp.id}`,
+                immutableDiffs,
+                extraServerKeys,
+                serverKeyCount: Object.keys(serverDoc).length,
+                incomingKeyCount: Object.keys(cleanRpp).length,
+                rpmDataKeyCount: cleanRpp.rpmData ? Object.keys(cleanRpp.rpmData).length : 0,
+              });
+
+              if (extraServerKeys.length > 0) {
+                const legacyMsg = `Dokumen RPP lama memiliki kolom yang tidak lagi didukung (${extraServerKeys.join(', ')}). Gunakan tombol Duplikasi untuk menyimpan salinan baru yang bersih — draf lokal tetap aman.`;
+                options?.onError?.(legacyMsg, 'permission-denied');
+                if (!options?.silent) notify('error', legacyMsg);
+                return false;
+              }
+
+              if (immutableDiffs.length > 0) {
+                const resyncedPayload = stripUndefinedForFirestore({
+                  ...cleanRpp,
+                  id: typeof serverDoc.id === 'string' ? serverDoc.id : cleanRpp.id,
+                  ownerId:
+                    typeof serverDoc.ownerId === 'string' ? serverDoc.ownerId : cleanRpp.ownerId,
+                  schoolId:
+                    typeof serverDoc.schoolId === 'string' ? serverDoc.schoolId : cleanRpp.schoolId,
+                  createdAt:
+                    typeof serverDoc.createdAt === 'string'
+                      ? serverDoc.createdAt
+                      : cleanRpp.createdAt,
+                });
+                await cloudPutDoc('lessonPlans', resyncedPayload, OperationType.UPDATE);
+                setSnapshot((prev) => ({
+                  ...prev,
+                  lessonPlans: upsertArrayItem(prev.lessonPlans, resyncedPayload),
+                }));
+                if (!options?.skipRevision) {
+                  await appendRevision('rpp', resyncedPayload.id, resyncedPayload.version, summary);
+                }
+                if (!options?.silent) {
+                  notify('success', `RPP/RPM "${resyncedPayload.title}" berhasil disimpan.`);
+                }
+                return true;
+              }
+            }
+          }
+          throw writeErr;
+        }
         setSnapshot(apply);
       } else {
         updateLocal(apply);
