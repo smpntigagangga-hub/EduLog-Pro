@@ -520,6 +520,61 @@ export default async (req) => {
       });
     }
 
+    // 1d. Modular AI RPP/RPM Generator
+    if (pathname === '/api/rpp/generate-module/start') {
+      const moduleKey = String(body.module ?? '').trim();
+      const ctx = body.context || {};
+      const validModules = new Set(['design', 'experience', 'assessment', 'lkpd', 'rubric', 'alignment']);
+      if (!validModules.has(moduleKey)) {
+        return jsonResponse(req, { error: 'Modul RPP/RPM tidak valid.' }, 400);
+      }
+      const tps = (Array.isArray(ctx.tps) ? ctx.tps : []).filter((t) => t && t.description).slice(0, 20);
+      if (tps.length === 0) {
+        return jsonResponse(req, { error: 'Pilih minimal 1 Tujuan Pembelajaran (TP).' }, 400);
+      }
+      const selectedModel = String(ctx.selectedModel ?? 'PBL').trim();
+      const totalMinutes = Math.max(20, Math.min(2000, Math.round(Number(ctx.totalMinutes) || 80)));
+
+      const systemMap = {
+        design:
+          'Susun Desain Pembelajaran Kurikulum Merdeka/Pembelajaran Mendalam (JSON). Nilai kecocokan selectedModel terhadap KKO TP, rekomendasikan 2-4 Dimensi Profil Lulusan paling relevan, pemanfaatan digital opsional, diferensiasi, pertanyaan pemantik, pengetahuan awal.',
+        experience: `Susun Pengalaman Belajar operasional 3 fase: memahami, mengaplikasi (WAJIB persis mengikuti urutan modelSyntax model "${selectedModel}"), merefleksi. Total durationMinutes semua langkah HARUS ${totalMinutes} menit. Sertakan Mindful/Meaningful/Joyful.`,
+        assessment:
+          'Analisis elemen TP dulu (tpAnalyses), lalu susun diagnostic (2-3 pertanyaan lisan + tujuan + aspek + interpretasi), formative (tabel observasi), summative (selaras kompetensi TP, jangan default presentasi jika TP bukan lisan).',
+        lkpd:
+          'Susun LKPD lengkap 11 komponen (title, subtitle, objective, studentInstructions, toolsAndMaterials, stimulusText, activitySteps, tasks, workspaceTable, expectedProduct, studentReflection).',
+        rubric:
+          'Susun Rubrik skala 1-4 spesifik & teramati. Total weightPercent lkpdCriteria = 100. includePresentationRubric true hanya jika TP menuntut keterampilan lisan/presentasi. Cantumkan rumus (Skor perolehan / Skor maksimal) × 100.',
+        alignment:
+          'Audit keselarasan TP -> Model -> Waktu -> Langkah -> LKPD -> Asesmen -> Rubrik secara jujur (Sesuai | Perlu perbaikan | Belum terukur). Jangan mengklaim Sesuai jika ada komponen kosong/belum terukur.',
+      };
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-3.5-flash-lite',
+        system_instruction: `Anda pakar Kurikulum Merdeka & Pembelajaran Mendalam EduLog Pro. Jawab JSON murni sesuai struktur modul "${moduleKey}".\n${systemMap[moduleKey]}`,
+        input: JSON.stringify({ ...ctx, tps, totalMinutes }),
+        store: false,
+        response_format: { type: 'text', mime_type: 'application/json' },
+      });
+
+      const parsed = JSON.parse((interaction.output_text || '').trim());
+      if (moduleKey === 'rubric') {
+        const tpText = tps.map((t) => `${t.description || ''} ${t.indicators || ''}`).join(' ').toLowerCase();
+        const needsPres = /(berbicara|mempresentasi|menyajikan secara lisan|berargumen|pidato|wawancara|ceramah|debat|diskusi lisan|unjuk kerja lisan)/.test(tpText);
+        if (!needsPres) {
+          parsed.includePresentationRubric = false;
+          parsed.presentationCriteria = [];
+          parsed.presentationRationale =
+            'Rubrik presentasi tidak diaktifkan karena TP yang dipilih tidak secara eksplisit menuntut keterampilan berbicara/presentasi lisan.';
+        }
+      }
+      if (moduleKey === 'alignment') {
+        parsed.checkedAt = new Date().toISOString();
+        parsed.engine = 'ai';
+      }
+      return jsonResponse(req, { status: 'done', result: parsed });
+    }
+
     // 2. Generate natural process-oriented ATP steps (5-column matrix)
     if (pathname === '/api/tp-atp/generate-matrix-atp/start') {
       const subject = String(body.subject ?? 'Umum').trim().slice(0, 120);

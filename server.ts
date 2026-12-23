@@ -1934,6 +1934,699 @@ async function startServer() {
     });
   });
 
+  // ---------------------------------------------------------------------------
+  // Modular AI RPP/RPM Generator (async job polling via /api/tp-atp/job/:jobId)
+  // ---------------------------------------------------------------------------
+  const RPP_VALID_MODULES = new Set([
+    'design',
+    'experience',
+    'assessment',
+    'lkpd',
+    'rubric',
+    'alignment',
+  ]);
+
+  const RPP_SCHEMAS: Record<string, Record<string, unknown>> = {
+    design: {
+      type: 'object',
+      properties: {
+        modelFitStatus: { type: 'string', enum: ['sesuai', 'perlu_penyesuaian'] },
+        modelRationale: { type: 'string' },
+        modelWarning: { type: 'string' },
+        suggestedAlternativeModel: { type: 'string' },
+        pedagogicalStrategy: { type: 'string' },
+        methodDetail: { type: 'string' },
+        partnership: { type: 'string' },
+        learningEnvironment: { type: 'string' },
+        digitalUtilization: { type: 'string' },
+        mediaResources: { type: 'string' },
+        differentiation: { type: 'string' },
+        essentialQuestions: { type: 'string' },
+        initialKnowledge: { type: 'string' },
+        recommendedDimensions: { type: 'array', items: { type: 'string' } },
+        dimensionRecommendationReason: { type: 'string' },
+      },
+      required: [
+        'modelFitStatus',
+        'modelRationale',
+        'pedagogicalStrategy',
+        'methodDetail',
+        'partnership',
+        'learningEnvironment',
+        'digitalUtilization',
+        'mediaResources',
+        'differentiation',
+        'essentialQuestions',
+        'initialKnowledge',
+        'recommendedDimensions',
+        'dimensionRecommendationReason',
+      ],
+    },
+    experience: {
+      type: 'object',
+      properties: {
+        memahami: {
+          type: 'object',
+          properties: {
+            steps: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  syntaxLabel: { type: 'string' },
+                  teacherActivity: { type: 'string' },
+                  studentActivity: { type: 'string' },
+                  mediaResource: { type: 'string' },
+                  durationMinutes: { type: 'number' },
+                  tpLink: { type: 'string' },
+                  assessmentLink: { type: 'string' },
+                  principleTag: { type: 'string' },
+                  specialNote: { type: 'string' },
+                },
+                required: ['syntaxLabel', 'teacherActivity', 'studentActivity', 'mediaResource', 'durationMinutes', 'tpLink', 'assessmentLink', 'principleTag'],
+              },
+            },
+          },
+          required: ['steps'],
+        },
+        mengaplikasi: {
+          type: 'object',
+          properties: {
+            steps: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  syntaxLabel: { type: 'string' },
+                  teacherActivity: { type: 'string' },
+                  studentActivity: { type: 'string' },
+                  mediaResource: { type: 'string' },
+                  durationMinutes: { type: 'number' },
+                  tpLink: { type: 'string' },
+                  assessmentLink: { type: 'string' },
+                  principleTag: { type: 'string' },
+                  specialNote: { type: 'string' },
+                },
+                required: ['syntaxLabel', 'teacherActivity', 'studentActivity', 'mediaResource', 'durationMinutes', 'tpLink', 'assessmentLink', 'principleTag'],
+              },
+            },
+          },
+          required: ['steps'],
+        },
+        merefleksi: {
+          type: 'object',
+          properties: {
+            steps: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  syntaxLabel: { type: 'string' },
+                  teacherActivity: { type: 'string' },
+                  studentActivity: { type: 'string' },
+                  mediaResource: { type: 'string' },
+                  durationMinutes: { type: 'number' },
+                  tpLink: { type: 'string' },
+                  assessmentLink: { type: 'string' },
+                  principleTag: { type: 'string' },
+                  specialNote: { type: 'string' },
+                },
+                required: ['syntaxLabel', 'teacherActivity', 'studentActivity', 'mediaResource', 'durationMinutes', 'tpLink', 'assessmentLink', 'principleTag'],
+              },
+            },
+          },
+          required: ['steps'],
+        },
+        teacherReflection: { type: 'string' },
+        remedialEnrichment: { type: 'string' },
+      },
+      required: ['memahami', 'mengaplikasi', 'merefleksi', 'teacherReflection', 'remedialEnrichment'],
+    },
+    assessment: {
+      type: 'object',
+      properties: {
+        tpAnalyses: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              tpCode: { type: 'string' },
+              tpDescription: { type: 'string' },
+              competency: { type: 'string' },
+              materialObject: { type: 'string' },
+              activityType: { type: 'string' },
+              expectedProductOrPerformance: { type: 'string' },
+              indicators: { type: 'array', items: { type: 'string' } },
+              recommendedSummativeType: { type: 'string' },
+            },
+            required: ['tpCode', 'tpDescription', 'competency', 'materialObject', 'activityType', 'expectedProductOrPerformance', 'indicators', 'recommendedSummativeType'],
+          },
+        },
+        diagnostic: {
+          type: 'object',
+          properties: {
+            summary: { type: 'string' },
+            questions: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  question: { type: 'string' },
+                  purpose: { type: 'string' },
+                  observedAspect: { type: 'string' },
+                  interpretation: { type: 'string' },
+                },
+                required: ['question', 'purpose', 'observedAspect', 'interpretation'],
+              },
+            },
+          },
+          required: ['summary', 'questions'],
+        },
+        formative: {
+          type: 'object',
+          properties: {
+            summary: { type: 'string' },
+            technique: { type: 'string' },
+            observations: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  aspect: { type: 'string' },
+                  indicator: { type: 'string' },
+                  technique: { type: 'string' },
+                  evidenceExample: { type: 'string' },
+                  followUpAction: { type: 'string' },
+                },
+                required: ['aspect', 'indicator', 'technique', 'evidenceExample', 'followUpAction'],
+              },
+            },
+          },
+          required: ['summary', 'technique', 'observations'],
+        },
+        summative: {
+          type: 'object',
+          properties: {
+            alignedType: { type: 'string' },
+            rationale: { type: 'string' },
+            instrumentTitle: { type: 'string' },
+            instructions: { type: 'string' },
+            tasks: { type: 'array', items: { type: 'string' } },
+            expectedProduct: { type: 'string' },
+            answerKeyOrCriteria: { type: 'string' },
+          },
+          required: ['alignedType', 'rationale', 'instrumentTitle', 'instructions', 'tasks', 'expectedProduct', 'answerKeyOrCriteria'],
+        },
+      },
+      required: ['tpAnalyses', 'diagnostic', 'formative', 'summative'],
+    },
+    lkpd: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        subtitle: { type: 'string' },
+        objective: { type: 'string' },
+        studentInstructions: { type: 'array', items: { type: 'string' } },
+        toolsAndMaterials: { type: 'array', items: { type: 'string' } },
+        stimulusText: { type: 'string' },
+        activitySteps: { type: 'array', items: { type: 'string' } },
+        tasks: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              number: { type: 'number' },
+              prompt: { type: 'string' },
+              responseHint: { type: 'string' },
+            },
+            required: ['number', 'prompt'],
+          },
+        },
+        workspaceTable: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            columns: { type: 'array', items: { type: 'string' } },
+            rows: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
+          },
+          required: ['title', 'columns', 'rows'],
+        },
+        expectedProduct: { type: 'string' },
+        studentReflection: { type: 'array', items: { type: 'string' } },
+      },
+      required: [
+        'title',
+        'objective',
+        'studentInstructions',
+        'toolsAndMaterials',
+        'stimulusText',
+        'activitySteps',
+        'tasks',
+        'workspaceTable',
+        'expectedProduct',
+        'studentReflection',
+      ],
+    },
+    rubric: {
+      type: 'object',
+      properties: {
+        scoreFormulaNote: { type: 'string' },
+        lkpdRubricTitle: { type: 'string' },
+        lkpdCriteria: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              aspect: { type: 'string' },
+              indicator: { type: 'string' },
+              tpLink: { type: 'string' },
+              weightPercent: { type: 'number' },
+              level1: { type: 'string' },
+              level2: { type: 'string' },
+              level3: { type: 'string' },
+              level4: { type: 'string' },
+            },
+            required: ['aspect', 'indicator', 'tpLink', 'weightPercent', 'level1', 'level2', 'level3', 'level4'],
+          },
+        },
+        includePresentationRubric: { type: 'boolean' },
+        presentationRationale: { type: 'string' },
+        presentationCriteria: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              aspect: { type: 'string' },
+              indicator: { type: 'string' },
+              tpLink: { type: 'string' },
+              weightPercent: { type: 'number' },
+              level1: { type: 'string' },
+              level2: { type: 'string' },
+              level3: { type: 'string' },
+              level4: { type: 'string' },
+            },
+            required: ['aspect', 'indicator', 'tpLink', 'weightPercent', 'level1', 'level2', 'level3', 'level4'],
+          },
+        },
+        teacherScoringNotes: { type: 'string' },
+      },
+      required: ['scoreFormulaNote', 'lkpdRubricTitle', 'lkpdCriteria', 'includePresentationRubric', 'presentationRationale', 'presentationCriteria'],
+    },
+    alignment: {
+      type: 'object',
+      properties: {
+        overallStatus: { type: 'string', enum: ['Sesuai', 'Perlu perbaikan', 'Belum terukur'] },
+        overallScorePercent: { type: 'number' },
+        summary: { type: 'string' },
+        checks: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              dimension: { type: 'string' },
+              sourceRef: { type: 'string' },
+              targetRef: { type: 'string' },
+              status: { type: 'string', enum: ['Sesuai', 'Perlu perbaikan', 'Belum terukur'] },
+              finding: { type: 'string' },
+              recommendation: { type: 'string' },
+            },
+            required: ['dimension', 'sourceRef', 'targetRef', 'status', 'finding', 'recommendation'],
+          },
+        },
+      },
+      required: ['overallStatus', 'overallScorePercent', 'summary', 'checks'],
+    },
+  };
+
+  function normalizePrincipleTag(raw: unknown): string {
+    const s = String(raw ?? '').toLowerCase();
+    const hasM = s.includes('mindful');
+    const hasMe = s.includes('meaningful');
+    const hasJ = s.includes('joyful');
+    if (hasM && hasMe) return 'Mindful & Meaningful';
+    if (hasMe && hasJ) return 'Meaningful & Joyful';
+    if (hasM && hasJ) return 'Mindful & Joyful';
+    if (hasJ) return 'Joyful';
+    if (hasM) return 'Mindful';
+    return 'Meaningful';
+  }
+
+  function normalizeStepDurationsToTotal(
+    phases: Record<'memahami' | 'mengaplikasi' | 'merefleksi', Array<Record<string, unknown>>>,
+    targetMinutes: number,
+  ) {
+    const target = Math.max(20, Math.round(targetMinutes || 80));
+    const keys: Array<'memahami' | 'mengaplikasi' | 'merefleksi'> = ['memahami', 'mengaplikasi', 'merefleksi'];
+    const refs: Array<{ key: 'memahami' | 'mengaplikasi' | 'merefleksi'; idx: number; raw: number }> = [];
+    for (const key of keys) {
+      phases[key].forEach((step, idx) => {
+        refs.push({ key, idx, raw: Math.max(2, Number(step.durationMinutes) || 5) });
+      });
+    }
+    if (refs.length === 0) return;
+    const rawSum = refs.reduce((a, r) => a + r.raw, 0);
+    const minStep = target >= refs.length * 3 ? 3 : 1;
+    const scaled = refs.map((r) => Math.max(minStep, Math.round((r.raw / rawSum) * target)));
+    let delta = target - scaled.reduce((a, v) => a + v, 0);
+    const order = refs
+      .map((r, i) => ({ i, key: r.key, v: scaled[i] }))
+      .sort((a, b) => {
+        if (a.key === 'mengaplikasi' && b.key !== 'mengaplikasi') return -1;
+        if (b.key === 'mengaplikasi' && a.key !== 'mengaplikasi') return 1;
+        return b.v - a.v;
+      });
+    let g = 0;
+    while (delta !== 0 && g < 200) {
+      const p = order[g % order.length];
+      if (delta > 0) {
+        scaled[p.i] += 1;
+        delta -= 1;
+      } else if (scaled[p.i] > minStep) {
+        scaled[p.i] -= 1;
+        delta += 1;
+      }
+      g += 1;
+    }
+    refs.forEach((r, i) => {
+      phases[r.key][r.idx].durationMinutes = scaled[i];
+    });
+  }
+
+  function normalizeRubricWeightsTo100(criteria: Array<Record<string, unknown>>) {
+    if (criteria.length === 0) return;
+    const raw = criteria.map((c) => Math.max(1, Math.round(Number(c.weightPercent) || 0)));
+    const sum = raw.reduce((a, v) => a + v, 0);
+    const scaled = raw.map((v) => Math.max(5, Math.round((v / sum) * 100)));
+    let delta = 100 - scaled.reduce((a, v) => a + v, 0);
+    let idx = 0;
+    while (delta !== 0 && idx < 100) {
+      const pos = idx % scaled.length;
+      if (delta > 0) {
+        scaled[pos] += 1;
+        delta -= 1;
+      } else if (scaled[pos] > 5) {
+        scaled[pos] -= 1;
+        delta += 1;
+      }
+      idx += 1;
+    }
+    criteria.forEach((c, i) => {
+      c.weightPercent = scaled[i];
+    });
+  }
+
+  app.post('/api/rpp/generate-module/start', express.json({ limit: '512kb' }), (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const moduleKey = String(body.module ?? '').trim();
+    if (!RPP_VALID_MODULES.has(moduleKey)) {
+      res.status(400).json({ error: 'Modul RPP/RPM tidak valid.' });
+      return;
+    }
+    const ctx = ((body.context || {}) as Record<string, unknown>);
+    const selectedModel = String(ctx.selectedModel ?? 'PBL').trim().slice(0, 80);
+    const customModelName = String(ctx.customModelName ?? '').trim().slice(0, 100);
+    const modelSyntax = (Array.isArray(ctx.modelSyntax) ? ctx.modelSyntax : [])
+      .map((x) => String(x ?? '').trim().slice(0, 140))
+      .filter(Boolean)
+      .slice(0, 10);
+    const totalMinutes = Math.max(20, Math.min(2000, Math.round(Number(ctx.totalMinutes) || 80)));
+
+    const tps = (Array.isArray(ctx.tps) ? ctx.tps : [])
+      .slice(0, 20)
+      .map((t) => {
+        const o = (t || {}) as Record<string, unknown>;
+        return {
+          id: String(o.id ?? '').trim().slice(0, 120),
+          code: String(o.code ?? '').trim().slice(0, 40),
+          description: String(o.description ?? '').trim().slice(0, 600),
+          indicators: String(o.indicators ?? '').trim().slice(0, 600),
+        };
+      })
+      .filter((t) => t.description);
+
+    if (tps.length === 0) {
+      res.status(400).json({ error: 'Pilih minimal 1 Tujuan Pembelajaran (TP) terlebih dahulu.' });
+      return;
+    }
+
+    startTpAtpJob(res, async (ai) => {
+      const moduleInstructions: Record<string, string> = {
+        design: [
+          'Anda adalah pakar desain pembelajaran Kurikulum Merdeka dan Pembelajaran Mendalam (Deep Learning).',
+          'Tugas: Susun modul DESAIN PEMBELAJARAN (Praktik Pedagogis, Kemitraan, Lingkungan, Pemanfaatan Digital, Media, Diferensiasi, Pertanyaan Pemantik, Pengetahuan Awal, dan Rekomendasi Dimensi Profil Lulusan).',
+          'ATURAN KETAT:',
+          '1. Nilai apakah `selectedModel` cocok dengan kata kerja operasional (KKO) dan produk pada `tps`. Jika kurang cocok, isi `modelFitStatus: "perlu_penyesuaian"`, jelaskan secara jujur di `modelWarning`, dan usulkan model alternatif di `suggestedAlternativeModel`.',
+          '2. Gunakan istilah 8 Dimensi Profil Lulusan resmi: "Keimanan dan Ketakwaan terhadap Tuhan YME", "Kewargaan", "Penalaran Kritis", "Kreativitas", "Kolaborasi", "Kemandirian", "Kesehatan", "Komunikasi". Rekomendasikan hanya 2–4 dimensi yang PALING relevan (jangan pilih semua 8).',
+          '3. Pemanfaatan digital harus bersifat opsional/realistis (tetap jalan jika fasilitas minim).',
+          '4. Bahasa Indonesia formal, konkret, langsung dapat dipakai guru SMP/SD/SMA.',
+        ].join('\n'),
+        experience: [
+          'Anda adalah praktisi Pembelajaran Mendalam (Mindful, Meaningful, Joyful) untuk EduLog Pro.',
+          'Tugas: Susun modul PENGALAMAN BELAJAR operasional dalam 3 fase wajib: `memahami` (Pendahuluan), `mengaplikasi` (Kegiatan Inti), dan `merefleksi` (Penutup).',
+          `ATURAN SINTAKS: Fase \`mengaplikasi\` WAJIB mengikuti urutan sintaks model "${selectedModel === 'Lainnya' ? customModelName || 'Model Kustom' : selectedModel}" yang diberikan di \`modelSyntax\` secara PERSIS (satu step per sintaks).`,
+          `ATURAN WAKTU: Total \`durationMinutes\` seluruh step di \`memahami\` + \`mengaplikasi\` + \`merefleksi\` HARUS tepat sama dengan ${totalMinutes} menit.`,
+          'ATURAN KUALITAS:',
+          '- Tulis `teacherActivity` dan `studentActivity` secara konkret dan operasional (sebut topik materi dan aksi nyata, bukan kalimat klise/generik).',
+          '- Integrasikan prinsip Mindful (kesadaran/fokus), Meaningful (konteks nyata/alasan), dan Joyful (interaktif/apresiasi/ice breaking ringan) secara alami.',
+          '- Cantumkan tautan `tpLink` (kode TP) dan `assessmentLink` pada setiap langkah.',
+          '- Sertakan `teacherReflection` dan `remedialEnrichment` yang aplikatif.',
+        ].join('\n'),
+        assessment: [
+          'Anda adalah pakar asesmen autentik Kurikulum Merdeka.',
+          'Tugas: Lakukan ANALISIS ELEMEN setiap TP terlebih dahulu (`tpAnalyses`: kompetensi, objek/materi, aktivitas, produk/unjuk kerja, indikator, bentuk sumatif yang tepat), lalu susun:',
+          '1. `diagnostic` (Asesmen Awal): tepat 2–3 pertanyaan lisan pemantik + tujuan + aspek diamati + interpretasi hasil.',
+          '2. `formative` (Asesmen Formatif): 3–4 baris tabel observasi proses yang relevan dengan TP dan langkah belajar.',
+          '3. `summative` (Asesmen Sumatif): WAJIB selaras dengan kompetensi dominan TP (Menulis→Produk/Karya tertulis, Berbicara→Unjuk kerja lisan/presentasi, Menyimak→Pemahaman simakan, Membaca/Memirsa→Analisis teks). JANGAN otomatis memilih presentasi jika TP tidak menuntut keterampilan berbicara.',
+        ].join('\n'),
+        lkpd: [
+          'Anda adalah perancang Lembar Kerja Peserta Didik (LKPD) bermutu tinggi untuk EduLog Pro.',
+          'Tugas: Susun LKPD lengkap 11 komponen sesuai struktur JSON: title, subtitle, objective, studentInstructions, toolsAndMaterials, stimulusText (stimulus kontekstual nyata & kaya, bukan kalimat kosong), activitySteps, tasks (minimal 3 tugas bertahap dari mudah ke HOTS sesuai TP), workspaceTable (tabel kerja siswa siap cetak dengan kolom & baris bermakna), expectedProduct, dan studentReflection (3 pertanyaan refleksi).',
+          'Selaraskan langsung dengan TP, materi, dan model pembelajaran yang dipilih guru.',
+        ].join('\n'),
+        rubric: [
+          'Anda adalah pakar penilaian rubrik autentik Kurikulum Merdeka.',
+          'Tugas: Susun RUBRIK PENILAIAN skala 1–4 yang spesifik, teramati, dan terukur per indikator (1 Kurang, 2 Cukup, 3 Baik, 4 Sangat Baik).',
+          'ATURAN KETAT:',
+          '1. Buat 4–5 kriteria `lkpdCriteria` yang mengacu langsung pada TP dan LKPD, dengan deskriptor level 1–4 yang JELAS perbedaannya secara kualitatif/kuantitatif (hindari kalimat malas seperti "baik/sangat baik" tanpa bukti teramati).',
+          '2. Total `weightPercent` di `lkpdCriteria` harus berjumlah 100.',
+          '3. Set `includePresentationRubric: true` dan isi `presentationCriteria` (bobot total 100) HANYA jika TP secara eksplisit menuntut keterampilan berbicara/presentasi/unjuk kerja lisan. Jika tidak, set `false` dan `presentationCriteria: []` lalu jelaskan alasannya di `presentationRationale`.',
+          '4. Cantumkan rumus transparan: "Nilai akhir = (Skor perolehan / Skor maksimal) × 100" di `scoreFormulaNote`.',
+        ].join('\n'),
+        alignment: [
+          'Anda adalah auditor kualitas perangkat ajar (Learning Alignment Checker) EduLog Pro.',
+          'Tugas: Periksa secara JUJUR, KRITIS, dan mendalam keselarasan antara:',
+          '1. TP → Desain & Model Pembelajaran',
+          '2. Alokasi Waktu → Langkah Pembelajaran',
+          '3. TP → Langkah Pengalaman Belajar',
+          '4. TP → LKPD',
+          '5. TP → Indikator Asesmen (Awal, Formatif, Sumatif)',
+          '6. Asesmen & LKPD → Rubrik Penilaian',
+          'ATURAN KEJUJURAN: Beri status "Sesuai" | "Perlu perbaikan" | "Belum terukur". JANGAN pernah memberi "Sesuai" jika ada komponen yang kosong, tidak terukur, keterampilan TP tidak muncul di asesmen/rubrik, atau waktu tidak seimbang.',
+        ].join('\n'),
+      };
+
+      const promptPayload = JSON.stringify({
+        ...ctx,
+        tps,
+        modelSyntax: modelSyntax.length > 0 ? modelSyntax : undefined,
+        totalMinutes,
+      });
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-3.5-flash-lite',
+        system_instruction: moduleInstructions[moduleKey],
+        input: `Hasilkan modul "${moduleKey}" secara lengkap, kontekstual, dan siap dipakai guru berdasarkan data EduLog Pro berikut:\n${promptPayload}`,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: RPP_SCHEMAS[moduleKey],
+        },
+      });
+
+      const rawJson = (interaction.output_text || '').trim();
+      if (!rawJson) {
+        return { ok: false, statusCode: 502, error: 'AI tidak mengembalikan data modul. Silakan coba ulang.' };
+      }
+
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(rawJson) as Record<string, unknown>;
+      } catch {
+        return { ok: false, statusCode: 502, error: 'Respons AI tidak dalam format JSON yang valid. Silakan coba lagi.' };
+      }
+
+      const makeId = (prefix: string, idx: number) => `${prefix}-${Date.now().toString(36)}-${idx}`;
+
+      if (moduleKey === 'design') {
+        return {
+          ok: true,
+          statusCode: 200,
+          data: {
+            selectedModel: selectedModel as string,
+            customModelName: customModelName || undefined,
+            modelFitStatus: parsed.modelFitStatus === 'perlu_penyesuaian' ? 'perlu_penyesuaian' : 'sesuai',
+            modelRationale: String(parsed.modelRationale ?? '').trim(),
+            modelWarning: String(parsed.modelWarning ?? '').trim() || undefined,
+            suggestedAlternativeModel: String(parsed.suggestedAlternativeModel ?? '').trim() || undefined,
+            pedagogicalStrategy: String(parsed.pedagogicalStrategy ?? '').trim(),
+            methodDetail: String(parsed.methodDetail ?? '').trim(),
+            partnership: String(parsed.partnership ?? '').trim(),
+            learningEnvironment: String(parsed.learningEnvironment ?? '').trim(),
+            digitalUtilization: String(parsed.digitalUtilization ?? '').trim(),
+            mediaResources: String(parsed.mediaResources ?? '').trim(),
+            differentiation: String(parsed.differentiation ?? '').trim(),
+            essentialQuestions: String(parsed.essentialQuestions ?? '').trim(),
+            initialKnowledge: String(parsed.initialKnowledge ?? '').trim(),
+            recommendedDimensions: Array.isArray(parsed.recommendedDimensions)
+              ? parsed.recommendedDimensions.map((d) => String(d ?? '').trim()).filter(Boolean).slice(0, 5)
+              : [],
+            dimensionRecommendationReason: String(parsed.dimensionRecommendationReason ?? '').trim(),
+            cpTextSnapshot: String(ctx.cpText ?? '').trim(),
+          },
+        };
+      }
+
+      if (moduleKey === 'experience') {
+        const mapSteps = (phaseObj: unknown, prefix: string) => {
+          const steps = Array.isArray((phaseObj as Record<string, unknown>)?.steps)
+            ? ((phaseObj as Record<string, unknown>).steps as Array<Record<string, unknown>>)
+            : [];
+          return steps.slice(0, 10).map((s, idx) => ({
+            id: makeId(prefix, idx),
+            syntaxLabel: String(s.syntaxLabel ?? `Langkah ${idx + 1}`).trim(),
+            teacherActivity: String(s.teacherActivity ?? '').trim(),
+            studentActivity: String(s.studentActivity ?? '').trim(),
+            mediaResource: String(s.mediaResource ?? 'LKPD & buku teks').trim(),
+            durationMinutes: Math.max(2, Math.round(Number(s.durationMinutes) || 10)),
+            tpLink: String(s.tpLink ?? tps[0]?.code ?? 'TP').trim(),
+            assessmentLink: String(s.assessmentLink ?? 'Observasi Formatif').trim(),
+            principleTag: normalizePrincipleTag(s.principleTag),
+            specialNote: String(s.specialNote ?? '').trim() || undefined,
+          }));
+        };
+        const rawPhases = {
+          memahami: mapSteps(parsed.memahami, 'mem'),
+          mengaplikasi: mapSteps(parsed.mengaplikasi, 'apl'),
+          merefleksi: mapSteps(parsed.merefleksi, 'ref'),
+        };
+        normalizeStepDurationsToTotal(rawPhases, totalMinutes);
+        return {
+          ok: true,
+          statusCode: 200,
+          data: {
+            memahami: {
+              title: 'Memahami (Pendahuluan)',
+              subtitle: 'Menghadirkan kesadaran penuh, koneksi bermakna, dan kesiapan belajar',
+              principleFocus: 'Mindful & Meaningful',
+              steps: rawPhases.memahami,
+            },
+            mengaplikasi: {
+              title: 'Mengaplikasi (Kegiatan Inti)',
+              subtitle: `Sintaks ${selectedModel === 'Lainnya' ? customModelName || 'Model Kustom' : selectedModel}`,
+              principleFocus: 'Meaningful & Joyful',
+              steps: rawPhases.mengaplikasi,
+            },
+            merefleksi: {
+              title: 'Merefleksi (Penutup)',
+              subtitle: 'Penguatan makna, refleksi diri, apresiasi, dan tindak lanjut',
+              principleFocus: 'Mindful & Joyful',
+              steps: rawPhases.merefleksi,
+            },
+            teacherReflection: String(parsed.teacherReflection ?? '').trim(),
+            remedialEnrichment: String(parsed.remedialEnrichment ?? '').trim(),
+          },
+        };
+      }
+
+      if (moduleKey === 'rubric') {
+        const mapCriteria = (list: unknown, prefix: string) =>
+          (Array.isArray(list) ? list : []).slice(0, 8).map((c, idx) => {
+            const o = (c || {}) as Record<string, unknown>;
+            return {
+              id: makeId(prefix, idx),
+              aspect: String(o.aspect ?? `Aspek ${idx + 1}`).trim(),
+              indicator: String(o.indicator ?? '').trim(),
+              tpLink: String(o.tpLink ?? tps[0]?.code ?? 'TP').trim(),
+              weightPercent: Math.max(5, Math.round(Number(o.weightPercent) || 25)),
+              level1: String(o.level1 ?? '').trim(),
+              level2: String(o.level2 ?? '').trim(),
+              level3: String(o.level3 ?? '').trim(),
+              level4: String(o.level4 ?? '').trim(),
+            };
+          });
+        const lkpdCriteria = mapCriteria(parsed.lkpdCriteria, 'rlk');
+        normalizeRubricWeightsTo100(lkpdCriteria);
+        const tpCombinedText = tps.map((t) => `${t.description} ${t.indicators}`).join(' ').toLowerCase();
+        const tpNeedsPresentation =
+          /(berbicara|mempresentasi|menyajikan secara lisan|berargumen|pidato|wawancara|ceramah|debat|diskusi lisan|unjuk kerja lisan)/.test(
+            tpCombinedText,
+          );
+        const includePres = Boolean(parsed.includePresentationRubric) && tpNeedsPresentation;
+        const presCriteria = includePres ? mapCriteria(parsed.presentationCriteria, 'rpr') : [];
+        if (presCriteria.length > 0) normalizeRubricWeightsTo100(presCriteria);
+        return {
+          ok: true,
+          statusCode: 200,
+          data: {
+            scoreFormulaNote:
+              String(parsed.scoreFormulaNote ?? '').trim() ||
+              'Nilai akhir = (Skor perolehan / Skor maksimal) × 100. Total bobot kriteria = 100%.',
+            lkpdRubricTitle: String(parsed.lkpdRubricTitle ?? 'Rubrik Penilaian LKPD').trim(),
+            lkpdCriteria,
+            includePresentationRubric: includePres && presCriteria.length > 0,
+            presentationRationale:
+              includePres && presCriteria.length > 0
+                ? String(parsed.presentationRationale ?? '').trim()
+                : 'Rubrik presentasi tidak diaktifkan karena TP yang dipilih tidak secara eksplisit menuntut keterampilan berbicara/presentasi lisan.',
+            presentationCriteria: presCriteria,
+            teacherScoringNotes: String(parsed.teacherScoringNotes ?? '').trim() || undefined,
+          },
+        };
+      }
+
+      if (moduleKey === 'alignment') {
+        const checks = (Array.isArray(parsed.checks) ? parsed.checks : []).slice(0, 10).map((item) => {
+          const o = (item || {}) as Record<string, unknown>;
+          const st = String(o.status ?? '');
+          const status =
+            st === 'Sesuai' || st === 'Perlu perbaikan' || st === 'Belum terukur' ? st : 'Perlu perbaikan';
+          return {
+            dimension: String(o.dimension ?? '').trim(),
+            sourceRef: String(o.sourceRef ?? '').trim(),
+            targetRef: String(o.targetRef ?? '').trim(),
+            status,
+            finding: String(o.finding ?? '').trim(),
+            recommendation: String(o.recommendation ?? '').trim(),
+          };
+        });
+        const sesuaiCount = checks.filter((c) => c.status === 'Sesuai').length;
+        const hasUnmeasured = checks.some((c) => c.status === 'Belum terukur');
+        const score = checks.length > 0 ? Math.round((sesuaiCount / checks.length) * 100) : 0;
+        const overallStatus = hasUnmeasured
+          ? 'Belum terukur'
+          : sesuaiCount === checks.length && checks.length > 0
+            ? 'Sesuai'
+            : 'Perlu perbaikan';
+        return {
+          ok: true,
+          statusCode: 200,
+          data: {
+            overallStatus,
+            overallScorePercent: score,
+            summary: String(parsed.summary ?? '').trim(),
+            checks,
+            checkedAt: new Date().toISOString(),
+            engine: 'ai',
+          },
+        };
+      }
+
+      // assessment & lkpd return structured JSON directly matching schema
+      return { ok: true, statusCode: 200, data: parsed };
+    });
+  });
+
   app.use(express.json({ limit: '128kb' }));
 
   app.post('/api/ai/assist', async (req, res) => {

@@ -54,6 +54,7 @@ import {
   deleteCalendarFileFromCloud,
   deleteFileFromIndexedDb,
 } from './utils/calendarFileDb';
+import { stripUndefinedForFirestore } from './utils/tpAtpPresets';
 import {
   ADMIN_EMAIL,
   createSafeId,
@@ -2119,19 +2120,40 @@ function EduLogApp() {
     });
   };
 
-  const handleSaveRpp = async (rpp: LessonPlan, summary: string) => {
-    const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
-      ...prev,
-      lessonPlans: upsertArrayItem(prev.lessonPlans, rpp),
-    });
-    if (mode === 'cloud') {
-      await cloudPutDoc('lessonPlans', rpp);
-      setSnapshot(apply);
-    } else {
-      updateLocal(apply);
+  const handleSaveRpp = async (
+    rpp: LessonPlan,
+    summary: string,
+    options?: SaveOptions,
+  ): Promise<boolean> => {
+    try {
+      const cleanRpp = stripUndefinedForFirestore(rpp);
+      const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+        ...prev,
+        lessonPlans: upsertArrayItem(prev.lessonPlans, cleanRpp),
+      });
+      if (mode === 'cloud') {
+        await cloudPutDoc('lessonPlans', cleanRpp);
+        setSnapshot(apply);
+      } else {
+        updateLocal(apply);
+      }
+      if (!options?.skipRevision) {
+        await appendRevision('rpp', cleanRpp.id, cleanRpp.version, summary);
+      }
+      if (!options?.silent) {
+        notify('success', `RPP/RPM "${cleanRpp.title}" berhasil disimpan.`);
+      }
+      return true;
+    } catch (err) {
+      console.error('Gagal menyimpan RPP/RPM:', err);
+      if (!options?.silent) {
+        notify(
+          'error',
+          formatSaveErrorMessage(err, 'Gagal menyimpan RPP/RPM. Silakan coba lagi.'),
+        );
+      }
+      return false;
     }
-    await appendRevision('rpp', rpp.id, rpp.version, summary);
-    notify('success', `RPP "${rpp.title}" berhasil disimpan.`);
   };
 
   const handleDeleteRpp = async (id: string) => {

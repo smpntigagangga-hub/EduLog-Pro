@@ -502,6 +502,225 @@ export interface CurriculumPlan {
   updatedAt: string;
 }
 
+export type RpmModelKey =
+  | 'PBL'
+  | 'PjBL'
+  | 'Discovery Learning'
+  | 'Inquiry Learning'
+  | 'Cooperative Learning'
+  | 'CTL'
+  | 'Direct Instruction'
+  | 'Lainnya';
+
+export type RpmModuleKey =
+  | 'identity'
+  | 'design'
+  | 'experience'
+  | 'assessment'
+  | 'lkpd'
+  | 'rubric'
+  | 'alignment';
+
+export interface RpmAtpLink {
+  id: string;
+  label: string;
+  element?: string;
+  tpCodes?: string[];
+  estimatedJp?: number;
+}
+
+export interface RpmLearningDesign {
+  selectedModel: RpmModelKey;
+  customModelName?: string;
+  modelFitStatus?: 'sesuai' | 'perlu_penyesuaian';
+  modelRationale?: string;
+  modelWarning?: string;
+  suggestedAlternativeModel?: string;
+  pedagogicalStrategy?: string;
+  methodDetail?: string;
+  partnership?: string;
+  learningEnvironment?: string;
+  digitalUtilization?: string;
+  mediaResources?: string;
+  differentiation?: string;
+  essentialQuestions?: string;
+  initialKnowledge?: string;
+  recommendedDimensions?: string[];
+  dimensionRecommendationReason?: string;
+  atpSteps?: RpmAtpLink[];
+  cpTextSnapshot?: string;
+}
+
+export interface RpmActivityStep {
+  id: string;
+  syntaxLabel: string;
+  teacherActivity: string;
+  studentActivity: string;
+  mediaResource: string;
+  durationMinutes: number;
+  tpLink: string;
+  assessmentLink: string;
+  principleTag: 'Mindful' | 'Meaningful' | 'Joyful' | 'Mindful & Meaningful' | 'Meaningful & Joyful' | 'Mindful & Joyful';
+  specialNote?: string;
+}
+
+export interface RpmPhaseBlock {
+  title: string;
+  subtitle: string;
+  principleFocus: string;
+  steps: RpmActivityStep[];
+}
+
+export interface RpmLearningExperience {
+  memahami: RpmPhaseBlock;
+  mengaplikasi: RpmPhaseBlock;
+  merefleksi: RpmPhaseBlock;
+  teacherReflection?: string;
+  remedialEnrichment?: string;
+}
+
+export interface RpmTpElementAnalysis {
+  tpCode: string;
+  tpDescription: string;
+  competency: string;
+  materialObject: string;
+  activityType: string;
+  expectedProductOrPerformance: string;
+  indicators: string[];
+  recommendedSummativeType: string;
+}
+
+export interface RpmDiagnosticQuestion {
+  question: string;
+  purpose: string;
+  observedAspect: string;
+  interpretation: string;
+}
+
+export interface RpmFormativeObservation {
+  aspect: string;
+  indicator: string;
+  technique: string;
+  evidenceExample: string;
+  followUpAction: string;
+}
+
+export interface RpmAssessmentModule {
+  tpAnalyses: RpmTpElementAnalysis[];
+  diagnostic: {
+    summary: string;
+    questions: RpmDiagnosticQuestion[];
+  };
+  formative: {
+    summary: string;
+    technique: string;
+    observations: RpmFormativeObservation[];
+  };
+  summative: {
+    alignedType: string;
+    rationale: string;
+    instrumentTitle: string;
+    instructions: string;
+    tasks: string[];
+    expectedProduct: string;
+    answerKeyOrCriteria: string;
+  };
+}
+
+export interface RpmLkpdModule {
+  title: string;
+  subtitle?: string;
+  objective: string;
+  studentInstructions: string[];
+  toolsAndMaterials: string[];
+  stimulusText: string;
+  activitySteps: string[];
+  tasks: Array<{
+    number: number;
+    prompt: string;
+    responseHint?: string;
+  }>;
+  workspaceTable: {
+    title: string;
+    columns: string[];
+    rows: string[][];
+  };
+  expectedProduct: string;
+  studentReflection: string[];
+}
+
+export interface RpmRubricCriterion {
+  id: string;
+  aspect: string;
+  indicator: string;
+  tpLink: string;
+  weightPercent: number;
+  level1: string;
+  level2: string;
+  level3: string;
+  level4: string;
+}
+
+export interface RpmRubricModule {
+  scoreFormulaNote: string;
+  lkpdRubricTitle: string;
+  lkpdCriteria: RpmRubricCriterion[];
+  includePresentationRubric: boolean;
+  presentationRationale: string;
+  presentationCriteria: RpmRubricCriterion[];
+  teacherScoringNotes?: string;
+}
+
+export interface RpmAlignmentItem {
+  dimension: string;
+  sourceRef: string;
+  targetRef: string;
+  status: 'Sesuai' | 'Perlu perbaikan' | 'Belum terukur';
+  finding: string;
+  recommendation: string;
+}
+
+export interface RpmAlignmentReport {
+  overallStatus: 'Sesuai' | 'Perlu perbaikan' | 'Belum terukur';
+  overallScorePercent: number;
+  summary: string;
+  checks: RpmAlignmentItem[];
+  checkedAt: string;
+  engine?: 'ai' | 'local';
+}
+
+export interface RpmModuleHistoryEntry {
+  id: string;
+  savedAt: string;
+  label: string;
+  engine?: 'ai' | 'manual' | 'local';
+  snapshot: unknown;
+}
+
+export interface RpmModuleMeta {
+  updatedAt?: string;
+  engine?: 'ai' | 'manual' | 'local';
+  history?: RpmModuleHistoryEntry[];
+}
+
+export interface RpmModularData {
+  workflowStatus?: 'draf' | 'sedang_ai' | 'siap_tinjau' | 'disetujui' | 'perlu_revisi';
+  approvedAt?: string;
+  materialDescription?: string;
+  teacherNip?: string;
+  schoolName?: string;
+  teacherName?: string;
+  effectiveWeeksRef?: string;
+  learningDesign?: RpmLearningDesign;
+  learningExperience?: RpmLearningExperience;
+  assessmentModule?: RpmAssessmentModule;
+  lkpd?: RpmLkpdModule;
+  rubric?: RpmRubricModule;
+  alignmentReport?: RpmAlignmentReport;
+  moduleMeta?: Partial<Record<RpmModuleKey, RpmModuleMeta>>;
+  printPackage?: 'rpp_only' | 'rpp_lkpd' | 'rpp_assessment' | 'full_package';
+}
+
 export interface LessonPlan {
   id: string;
   ownerId: string;
@@ -516,12 +735,19 @@ export interface LessonPlan {
   planScope: 'meeting' | 'unit' | 'semester';
   meetingNumber?: string;
   unitName?: string;
+  element?: string;
+  materialIds?: string[];
+  materialNames?: string[];
+  jpCount?: number;
+  minutesPerJp?: number;
+  totalMinutes?: number;
+  graduateDimensions?: string[];
   timeAllocation: string;
   meetingCount: number;
   cpId?: string;
   atpId?: string;
   tpIds: string[];
-  // 18 Editable Modular RPP Sections
+  // 18 Editable Modular RPP Sections (kept synced for backward compatibility & archive)
   initialKnowledge?: string;
   p5Profile?: string;
   learningModel?: string;
@@ -538,6 +764,8 @@ export interface LessonPlan {
   remedialEnrichment?: string;
   attachments?: string;
   notes?: string;
+  // Structured RPM/RPP Modular Generator data (native Firestore map)
+  rpmData?: RpmModularData;
   status: AdminDocStatus;
   calendarVersion?: number;
   version: number;

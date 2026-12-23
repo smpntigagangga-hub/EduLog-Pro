@@ -556,7 +556,7 @@ service cloud.firestore {
 
     function isValidLessonPlan(data) {
       return data.keys().hasAll(['id', 'ownerId', 'schoolId', 'title', 'subject', 'phase', 'academicYear', 'semester', 'planScope', 'timeAllocation', 'meetingCount', 'tpIds', 'status', 'version', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'schoolId', 'title', 'subject', 'phase', 'classId', 'className', 'academicYear', 'semester', 'planScope', 'meetingNumber', 'unitName', 'timeAllocation', 'meetingCount', 'cpId', 'atpId', 'tpIds', 'initialKnowledge', 'p5Profile', 'learningModel', 'method', 'media', 'sources', 'essentialQuestions', 'openingActivity', 'coreActivity', 'closingActivity', 'differentiation', 'assessment', 'reflection', 'remedialEnrichment', 'attachments', 'notes', 'status', 'calendarVersion', 'version', 'isArchived', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'schoolId', 'title', 'subject', 'phase', 'classId', 'className', 'academicYear', 'semester', 'planScope', 'meetingNumber', 'unitName', 'element', 'materialIds', 'materialNames', 'jpCount', 'minutesPerJp', 'totalMinutes', 'graduateDimensions', 'timeAllocation', 'meetingCount', 'cpId', 'atpId', 'tpIds', 'initialKnowledge', 'p5Profile', 'learningModel', 'method', 'media', 'sources', 'essentialQuestions', 'openingActivity', 'coreActivity', 'closingActivity', 'differentiation', 'assessment', 'reflection', 'remedialEnrichment', 'attachments', 'notes', 'rpmData', 'status', 'calendarVersion', 'version', 'isArchived', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.ownerId)
         && isValidSchoolId(data.schoolId)
@@ -570,6 +570,13 @@ service cloud.firestore {
         && data.planScope in ['meeting', 'unit', 'semester']
         && (!('meetingNumber' in data) || (data.meetingNumber is string && data.meetingNumber.size() <= 60))
         && (!('unitName' in data) || (data.unitName is string && data.unitName.size() <= 120))
+        && (!('element' in data) || (data.element is string && data.element.size() <= 200))
+        && (!('materialIds' in data) || (data.materialIds is list && data.materialIds.size() <= 20 && (data.materialIds.size() == 0 || data.materialIds[0] is string)))
+        && (!('materialNames' in data) || (data.materialNames is list && data.materialNames.size() <= 20 && (data.materialNames.size() == 0 || data.materialNames[0] is string)))
+        && (!('jpCount' in data) || isValidNumberRange(data.jpCount, 0, 100))
+        && (!('minutesPerJp' in data) || isValidNumberRange(data.minutesPerJp, 0, 180))
+        && (!('totalMinutes' in data) || isValidNumberRange(data.totalMinutes, 0, 10000))
+        && (!('graduateDimensions' in data) || (data.graduateDimensions is list && data.graduateDimensions.size() <= 12 && (data.graduateDimensions.size() == 0 || data.graduateDimensions[0] is string)))
         && data.timeAllocation is string && data.timeAllocation.size() <= 80
         && isValidNumberRange(data.meetingCount, 1, 100)
         && (!('cpId' in data) || (data.cpId is string && data.cpId.size() <= 160))
@@ -591,6 +598,7 @@ service cloud.firestore {
         && (!('remedialEnrichment' in data) || (data.remedialEnrichment is string && data.remedialEnrichment.size() <= 2500))
         && (!('attachments' in data) || (data.attachments is string && data.attachments.size() <= 1500))
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1500))
+        && (!('rpmData' in data) || (data.rpmData is map && data.rpmData.size() <= 20))
         && isValidAdminStatus(data.status)
         && (!('calendarVersion' in data) || isValidNumberRange(data.calendarVersion, 0, 10000))
         && isValidNumberRange(data.version, 1, 10000)
@@ -899,7 +907,7 @@ service cloud.firestore {
       allow get: if isValidId(planId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidId(planId) && isValidLessonPlan(incoming()) && incoming().ownerId == request.auth.uid && incoming().id == planId;
-      allow update: if isVerifiedUser() && isValidId(planId) && isValidLessonPlan(incoming()) && incoming().ownerId == existing().ownerId && incoming().schoolId == existing().schoolId && incoming().id == existing().id && incoming().createdAt == existing().createdAt && (isOwner(existing().ownerId) || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subject', 'phase', 'classId', 'className', 'academicYear', 'semester', 'planScope', 'meetingNumber', 'unitName', 'timeAllocation', 'meetingCount', 'cpId', 'atpId', 'tpIds', 'initialKnowledge', 'p5Profile', 'learningModel', 'method', 'media', 'sources', 'essentialQuestions', 'openingActivity', 'coreActivity', 'closingActivity', 'differentiation', 'assessment', 'reflection', 'remedialEnrichment', 'attachments', 'notes', 'status', 'calendarVersion', 'version', 'isArchived', 'updatedAt']);
+      allow update: if isVerifiedUser() && isValidId(planId) && isValidLessonPlan(incoming()) && incoming().ownerId == existing().ownerId && incoming().schoolId == existing().schoolId && incoming().id == existing().id && incoming().createdAt == existing().createdAt && (isOwner(existing().ownerId) || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subject', 'phase', 'classId', 'className', 'academicYear', 'semester', 'planScope', 'meetingNumber', 'unitName', 'element', 'materialIds', 'materialNames', 'jpCount', 'minutesPerJp', 'totalMinutes', 'graduateDimensions', 'timeAllocation', 'meetingCount', 'cpId', 'atpId', 'tpIds', 'initialKnowledge', 'p5Profile', 'learningModel', 'method', 'media', 'sources', 'essentialQuestions', 'openingActivity', 'coreActivity', 'closingActivity', 'differentiation', 'assessment', 'reflection', 'remedialEnrichment', 'attachments', 'notes', 'rpmData', 'status', 'calendarVersion', 'version', 'isArchived', 'updatedAt']);
       allow delete: if isVerifiedUser() && isValidId(planId) && (isOwner(existing().ownerId) || isAdmin());
     }
 

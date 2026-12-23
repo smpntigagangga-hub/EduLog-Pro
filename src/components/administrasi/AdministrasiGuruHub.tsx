@@ -110,7 +110,11 @@ interface AdministrasiGuruHubProps {
   onDeleteTp: (tpId: string) => void;
   onSaveMaterial?: (material: LearningMaterial) => Promise<void>;
   onDeleteMaterial?: (materialId: string) => void;
-  onSaveRpp: (rpp: LessonPlan, summary: string) => Promise<void>;
+  onSaveRpp: (
+    rpp: LessonPlan,
+    summary: string,
+    options?: { silent?: boolean; skipRevision?: boolean },
+  ) => Promise<boolean | void>;
   onDeleteRpp: (id: string) => Promise<void>;
   onArchiveRpp: (rpp: LessonPlan) => Promise<void>;
   onSaveTemplateFromRpp: (rpp: LessonPlan) => Promise<void>;
@@ -726,8 +730,12 @@ export function AdministrasiGuruHub({
         <RppModularView
           user={user}
           activeClass={activeClass}
+          userClasses={userClasses}
           tps={tps}
+          materials={materials || []}
           curriculumPlans={curriculumPlans}
+          tpAtpMappings={tpAtpMappings}
+          effectiveWeeks={effectiveWeeks}
           lessonPlans={lessonPlans}
           activeCalendar={activeCalendar}
           onSaveRpp={onSaveRpp}
