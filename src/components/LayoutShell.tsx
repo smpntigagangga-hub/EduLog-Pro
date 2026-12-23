@@ -24,7 +24,6 @@ import {
   WifiOff,
   Cloud,
   HardDrive,
-  DatabaseBackup,
   Activity,
 } from 'lucide-react';
 import type { NavTab, SchoolClass, UserProfile } from '../types/edulog';
@@ -144,16 +143,6 @@ const NAV_ITEMS: Array<{
     iconColor: 'text-lime-600 dark:text-lime-400',
     activeBg: 'bg-gradient-to-r from-lime-600 to-emerald-600 text-white shadow-sm',
     mobileActive: 'text-lime-600 dark:text-lime-400',
-    roles: ['admin', 'guru'],
-  },
-  {
-    id: 'save_data',
-    label: 'Simpan Data',
-    short: 'Simpan',
-    icon: DatabaseBackup,
-    iconColor: 'text-emerald-600 dark:text-emerald-400',
-    activeBg: 'bg-gradient-to-r from-emerald-600 to-cyan-600 text-white shadow-sm',
-    mobileActive: 'text-emerald-600 dark:text-emerald-400',
     roles: ['admin', 'guru'],
   },
   {

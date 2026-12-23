@@ -556,7 +556,7 @@ service cloud.firestore {
 
     function isValidLessonPlan(data) {
       return data.keys().hasAll(['id', 'ownerId', 'schoolId', 'title', 'subject', 'phase', 'academicYear', 'semester', 'planScope', 'timeAllocation', 'meetingCount', 'tpIds', 'status', 'version', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'schoolId', 'title', 'subject', 'phase', 'classId', 'className', 'academicYear', 'semester', 'planScope', 'meetingNumber', 'unitName', 'element', 'materialIds', 'materialNames', 'jpCount', 'minutesPerJp', 'totalMinutes', 'graduateDimensions', 'timeAllocation', 'meetingCount', 'cpId', 'atpId', 'tpIds', 'initialKnowledge', 'p5Profile', 'learningModel', 'method', 'media', 'sources', 'essentialQuestions', 'openingActivity', 'coreActivity', 'closingActivity', 'differentiation', 'assessment', 'reflection', 'remedialEnrichment', 'attachments', 'notes', 'rpmData', 'status', 'calendarVersion', 'version', 'isArchived', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'schoolId', 'title', 'subject', 'phase', 'classId', 'className', 'academicYear', 'semester', 'planScope', 'meetingNumber', 'unitName', 'element', 'materialIds', 'materialNames', 'jpCount', 'minutesPerJp', 'totalMinutes', 'graduateDimensions', 'timeAllocation', 'meetingCount', 'cpId', 'atpId', 'tpIds', 'initialKnowledge', 'p5Profile', 'learningModel', 'method', 'media', 'sources', 'essentialQuestions', 'openingActivity', 'coreActivity', 'closingActivity', 'differentiation', 'assessment', 'reflection', 'remedialEnrichment', 'attachments', 'notes', 'rpmData', 'status', 'calendarVersion', 'version', 'isArchived', 'driveFileId', 'driveFolderId', 'driveWebViewLink', 'driveSyncedAt', 'driveSyncStatus', 'driveChecksumSha256', 'storageMode', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.ownerId)
         && isValidSchoolId(data.schoolId)
@@ -603,6 +603,13 @@ service cloud.firestore {
         && (!('calendarVersion' in data) || isValidNumberRange(data.calendarVersion, 0, 10000))
         && isValidNumberRange(data.version, 1, 10000)
         && (!('isArchived' in data) || data.isArchived is bool)
+        && (!('driveFileId' in data) || (data.driveFileId is string && data.driveFileId.size() <= 160))
+        && (!('driveFolderId' in data) || (data.driveFolderId is string && data.driveFolderId.size() <= 160))
+        && (!('driveWebViewLink' in data) || (data.driveWebViewLink is string && data.driveWebViewLink.size() <= 500 && data.driveWebViewLink.matches('^https://.*')))
+        && (!('driveSyncedAt' in data) || isValidIsoDate(data.driveSyncedAt))
+        && (!('driveSyncStatus' in data) || data.driveSyncStatus in ['synced', 'pending_drive', 'error'])
+        && (!('driveChecksumSha256' in data) || (data.driveChecksumSha256 is string && data.driveChecksumSha256.matches('^[a-f0-9]{64}$')))
+        && (!('storageMode' in data) || data.storageMode in ['google_drive', 'hybrid', 'firebase'])
         && isValidIsoDate(data.createdAt)
         && isValidIsoDate(data.updatedAt);
     }
@@ -675,7 +682,7 @@ service cloud.firestore {
 
     function isValidSchoolBackupConfig(data) {
       return data.keys().hasAll(['id', 'schoolId', 'schoolName', 'driveConnected', 'schedule', 'updatedAt', 'updatedByUid'])
-        && data.keys().hasOnly(['id', 'schoolId', 'schoolName', 'driveConnected', 'driveAccountEmail', 'driveConnectedAt', 'driveConnectedByUid', 'driveConnectedByName', 'folderMap', 'schedule', 'lastBackupAt', 'lastBackupStatus', 'lastBackupId', 'lastSyncAt', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly(['id', 'schoolId', 'schoolName', 'driveConnected', 'driveAccountEmail', 'driveConnectedAt', 'driveConnectedByUid', 'driveConnectedByName', 'folderMap', 'rppFolderId', 'rppFolderUrl', 'schedule', 'lastBackupAt', 'lastBackupStatus', 'lastBackupId', 'lastSyncAt', 'updatedAt', 'updatedByUid'])
         && isValidSchoolId(data.id)
         && isValidSchoolId(data.schoolId)
         && data.schoolName is string && data.schoolName.size() >= 1 && data.schoolName.size() <= 160
@@ -685,6 +692,8 @@ service cloud.firestore {
         && (!('driveConnectedByUid' in data) || (data.driveConnectedByUid is string && data.driveConnectedByUid.size() <= 128))
         && (!('driveConnectedByName' in data) || (data.driveConnectedByName is string && data.driveConnectedByName.size() <= 120))
         && (!('folderMap' in data) || (data.folderMap is map && data.folderMap.size() <= 8))
+        && (!('rppFolderId' in data) || (data.rppFolderId is string && data.rppFolderId.size() <= 160))
+        && (!('rppFolderUrl' in data) || (data.rppFolderUrl is string && data.rppFolderUrl.size() <= 500 && data.rppFolderUrl.matches('^https://.*')))
         && data.schedule is map && data.schedule.size() <= 20
         && (!('lastBackupAt' in data) || isValidIsoDate(data.lastBackupAt))
         && (!('lastBackupStatus' in data) || data.lastBackupStatus in ['pending', 'uploading', 'verified', 'failed', 'incomplete'])
@@ -975,7 +984,7 @@ service cloud.firestore {
       allow get: if isValidId(planId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidId(planId) && isValidLessonPlan(incoming()) && incoming().ownerId == request.auth.uid && incoming().id == planId;
-      allow update: if isVerifiedUser() && isValidId(planId) && isValidLessonPlan(incoming()) && incoming().ownerId == existing().ownerId && incoming().schoolId == existing().schoolId && incoming().id == existing().id && incoming().createdAt == existing().createdAt && (isOwner(existing().ownerId) || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subject', 'phase', 'classId', 'className', 'academicYear', 'semester', 'planScope', 'meetingNumber', 'unitName', 'element', 'materialIds', 'materialNames', 'jpCount', 'minutesPerJp', 'totalMinutes', 'graduateDimensions', 'timeAllocation', 'meetingCount', 'cpId', 'atpId', 'tpIds', 'initialKnowledge', 'p5Profile', 'learningModel', 'method', 'media', 'sources', 'essentialQuestions', 'openingActivity', 'coreActivity', 'closingActivity', 'differentiation', 'assessment', 'reflection', 'remedialEnrichment', 'attachments', 'notes', 'rpmData', 'status', 'calendarVersion', 'version', 'isArchived', 'updatedAt']);
+      allow update: if isVerifiedUser() && isValidId(planId) && isValidLessonPlan(incoming()) && incoming().ownerId == existing().ownerId && incoming().schoolId == existing().schoolId && incoming().id == existing().id && incoming().createdAt == existing().createdAt && (isOwner(existing().ownerId) || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subject', 'phase', 'classId', 'className', 'academicYear', 'semester', 'planScope', 'meetingNumber', 'unitName', 'element', 'materialIds', 'materialNames', 'jpCount', 'minutesPerJp', 'totalMinutes', 'graduateDimensions', 'timeAllocation', 'meetingCount', 'cpId', 'atpId', 'tpIds', 'initialKnowledge', 'p5Profile', 'learningModel', 'method', 'media', 'sources', 'essentialQuestions', 'openingActivity', 'coreActivity', 'closingActivity', 'differentiation', 'assessment', 'reflection', 'remedialEnrichment', 'attachments', 'notes', 'rpmData', 'status', 'calendarVersion', 'version', 'isArchived', 'driveFileId', 'driveFolderId', 'driveWebViewLink', 'driveSyncedAt', 'driveSyncStatus', 'driveChecksumSha256', 'storageMode', 'updatedAt']);
       allow delete: if isVerifiedUser() && isValidId(planId) && (isOwner(existing().ownerId) || isAdmin());
     }
 

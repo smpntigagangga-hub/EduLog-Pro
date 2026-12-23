@@ -13,6 +13,8 @@ import {
   Clock,
   FilePenLine,
   Sparkles,
+  Cloud,
+  ExternalLink,
 } from 'lucide-react';
 import type { LessonPlan } from '../../../types/edulog';
 import { ADMIN_STATUS_META } from '../../../utils/adminCalc';
@@ -269,6 +271,34 @@ export function RppDashboard({
                         Keselarasan: {alignStatus}
                       </span>
                     )}
+                    {plan.driveSyncStatus === 'synced' && plan.driveWebViewLink ? (
+                      <a
+                        href={plan.driveWebViewLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium hover:bg-emerald-100"
+                        title="Buka file JSON RPP di Google Drive sekolah"
+                      >
+                        <Cloud className="w-3 h-3" />
+                        <span>Tersimpan di Drive</span>
+                        <ExternalLink className="w-2.5 h-2.5" />
+                      </a>
+                    ) : plan.driveSyncStatus === 'synced' ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium">
+                        <Cloud className="w-3 h-3" />
+                        <span>Tersimpan di Drive</span>
+                      </span>
+                    ) : plan.driveSyncStatus === 'pending_drive' ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 border border-amber-200 font-medium">
+                        <Cloud className="w-3 h-3" />
+                        <span>Antre Drive Sekolah</span>
+                      </span>
+                    ) : plan.driveSyncStatus === 'error' ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 font-medium">
+                        <Cloud className="w-3 h-3" />
+                        <span>Gagal ke Drive</span>
+                      </span>
+                    ) : null}
                   </div>
 
                   <div className="mt-3">

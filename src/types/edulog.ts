@@ -766,6 +766,14 @@ export interface LessonPlan {
   notes?: string;
   // Structured RPM/RPP Modular Generator data (native Firestore map)
   rpmData?: RpmModularData;
+  // School Google Drive Modular RPP storage linkage
+  driveFileId?: string;
+  driveFolderId?: string;
+  driveWebViewLink?: string;
+  driveSyncedAt?: string;
+  driveSyncStatus?: 'synced' | 'pending_drive' | 'error';
+  driveChecksumSha256?: string;
+  storageMode?: 'google_drive' | 'hybrid' | 'firebase';
   status: AdminDocStatus;
   calendarVersion?: number;
   version: number;
@@ -1423,6 +1431,8 @@ export interface SchoolBackupConfig {
   driveConnectedByUid?: string;
   driveConnectedByName?: string;
   folderMap?: DriveFolderMap;
+  rppFolderId?: string;
+  rppFolderUrl?: string;
   schedule: BackupScheduleConfig;
   lastBackupAt?: string;
   lastBackupStatus?: HybridBackupVerificationStatus;

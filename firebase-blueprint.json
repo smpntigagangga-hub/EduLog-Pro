@@ -547,6 +547,13 @@
         "calendarVersion": { "type": "number" },
         "version": { "type": "number" },
         "isArchived": { "type": "boolean" },
+        "driveFileId": { "type": "string", "maxLength": 160 },
+        "driveFolderId": { "type": "string", "maxLength": 160 },
+        "driveWebViewLink": { "type": "string", "maxLength": 500 },
+        "driveSyncedAt": { "type": "string", "format": "date-time" },
+        "driveSyncStatus": { "type": "string", "enum": ["synced", "pending_drive", "error"] },
+        "driveChecksumSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "storageMode": { "type": "string", "enum": ["google_drive", "hybrid", "firebase"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

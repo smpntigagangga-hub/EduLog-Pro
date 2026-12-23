@@ -6,6 +6,8 @@ import {
   CloudOff,
   Database,
   Download,
+  ExternalLink,
+  FileText,
   FolderCheck,
   FolderPlus,
   HardDrive,
@@ -30,10 +32,13 @@ import {
   disconnectSchoolDriveAccount,
   downloadArchiveJsonFile,
   downloadDriveFileText,
+  ensureRppModularFolder,
+  getDriveFolderUrl,
   initializeSchoolDriveFolders,
   parseAndSimulateRestore,
   runDataIntegrityCheck,
   runGoogleDriveBackup,
+  syncAllLessonPlansToDrive,
   type ArchivePayload,
   type DataIntegrityReport,
 } from '../services/googleDriveBackup';
@@ -72,6 +77,7 @@ import {
   type BackupManifest,
   type HybridBackupType,
   type HybridModuleKey,
+  type LessonPlan,
   type RestoreSimulationResult,
   type SchoolBackupConfig,
   type SyncQueueItem,
@@ -91,6 +97,8 @@ interface DataSaveViewProps {
     selectedModules: HybridModuleKey[],
     overwriteConflicts: boolean,
   ) => Promise<{ ok: boolean; restoredCount: number; message: string }>;
+  onBackupConfigChanged?: (cfg: SchoolBackupConfig) => void;
+  onSyncRppMetadata?: (syncedPlans: LessonPlan[]) => Promise<void>;
   notify: (type: 'success' | 'error' | 'info' | 'warning', msg: string) => void;
 }
 
@@ -102,6 +110,8 @@ export function DataSaveView({
   online,
   snapshot,
   onExecuteRestore,
+  onBackupConfigChanged,
+  onSyncRppMetadata,
   notify,
 }: DataSaveViewProps) {
   const isAdmin = user.role === 'admin';
@@ -165,13 +175,15 @@ export function DataSaveView({
     if (mode === 'cloud') {
       const remote = await fetchCloudBackupConfig(schoolId);
       if (remote) {
-        setConfig({
+        const normalized: SchoolBackupConfig = {
           ...remote,
           schedule: { ...DEFAULT_BACKUP_SCHEDULE, ...(remote.schedule || {}) },
-        });
+        };
+        setConfig(normalized);
+        onBackupConfigChanged?.(normalized);
       }
     }
-  }, [mode, schoolId]);
+  }, [mode, onBackupConfigChanged, schoolId]);
 
   useEffect(() => {
     void loadConfig();
@@ -193,28 +205,40 @@ export function DataSaveView({
       updatedByUid: user.uid,
     };
     setConfig(clean);
+    onBackupConfigChanged?.(clean);
     if (mode === 'cloud' && isAdmin) {
       await saveCloudBackupConfig(clean);
     }
   };
 
+  const rppDriveStats = useMemo(() => {
+    const plans = snapshot.lessonPlans || [];
+    const synced = plans.filter((p) => p.driveSyncStatus === 'synced' && Boolean(p.driveFileId)).length;
+    const error = plans.filter((p) => p.driveSyncStatus === 'error').length;
+    const pending = Math.max(0, plans.length - synced - error);
+    return { total: plans.length, synced, pending, error };
+  }, [snapshot.lessonPlans]);
+
   // ======================== GOOGLE DRIVE ACTIONS ========================
 
   const handleConnectDrive = async () => {
     if (!isAdmin) return;
-    setBusyLabel('Menghubungkan ke akun Google resmi sekolah...');
+    setBusyLabel('Menghubungkan ke 1 akun Google Drive resmi sekolah (akun login tetap)...');
     try {
       const res = await connectSchoolDriveAccount();
       setDriveSession(getDriveTokenInfo());
       const folders = await initializeSchoolDriveFolders(config.folderMap);
+      const rppFolder = await ensureRppModularFolder(folders, config.rppFolderId);
       const nextCfg: SchoolBackupConfig = {
         ...config,
         driveConnected: true,
-        driveAccountEmail: res.email,
+        driveAccountEmail: res.email || config.driveAccountEmail,
         driveConnectedAt: res.connectedAt,
         driveConnectedByUid: user.uid,
         driveConnectedByName: user.fullName,
         folderMap: folders,
+        rppFolderId: rppFolder.folderId,
+        rppFolderUrl: rppFolder.folderUrl,
       };
       await persistConfig(nextCfg);
       const logEntry = {
@@ -227,11 +251,14 @@ export function DataSaveView({
         operationType: 'connect_drive',
         storageTarget: 'google_drive' as const,
         status: 'success' as const,
-        message: `Akun Google Drive (${res.email}) terhubung dan struktur folder ${SCHOOL_DRIVE_ROOT_FOLDER} terverifikasi.`,
+        message: `Akun Google Drive (${res.email || 'resmi sekolah'}) terhubung tanpa mengganti akun login. Folder ${SCHOOL_DRIVE_ROOT_FOLDER} & RPP_MODULAR siap digunakan.`,
       };
       await appendHybridActivityLog(logEntry);
       if (mode === 'cloud') void appendCloudSyncLog(logEntry);
-      notify('success', `Google Drive (${res.email}) terhubung & folder siap digunakan.`);
+      notify(
+        'success',
+        `Google Drive (${res.email || 'resmi sekolah'}) terhubung! Akun login Anda (${user.email}) tetap aktif.`,
+      );
     } catch (err) {
       notify(
         'error',
@@ -259,13 +286,82 @@ export function DataSaveView({
 
   const handleInitFolders = async () => {
     if (!isAdmin) return;
-    setBusyLabel('Memverifikasi & membuat folder pusat sekolah tanpa duplikat...');
+    setBusyLabel('Memverifikasi & membuat folder pusat sekolah serta RPP_MODULAR...');
     try {
       const folders = await initializeSchoolDriveFolders(config.folderMap);
-      await persistConfig({ ...config, folderMap: folders });
-      notify('success', `Folder ${SCHOOL_DRIVE_ROOT_FOLDER} dan 10 subfolder terverifikasi.`);
+      const rppFolder = await ensureRppModularFolder(folders, config.rppFolderId);
+      await persistConfig({
+        ...config,
+        folderMap: folders,
+        rppFolderId: rppFolder.folderId,
+        rppFolderUrl: rppFolder.folderUrl,
+      });
+      notify(
+        'success',
+        `Folder ${SCHOOL_DRIVE_ROOT_FOLDER}, 10 subfolder, dan 03_ADMINISTRASI_GURU/RPP_MODULAR terverifikasi.`,
+      );
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Gagal memeriksa folder Drive.');
+    } finally {
+      setBusyLabel(null);
+    }
+  };
+
+  const handleSyncRppToDrive = async () => {
+    if (!isAdmin) return;
+    const tokenInfo = getDriveTokenInfo();
+    if (!tokenInfo.connected) {
+      notify(
+        'warning',
+        'Aktifkan koneksi Google Drive resmi sekolah terlebih dahulu sebelum menyinkronkan RPP guru.',
+      );
+      return;
+    }
+    const plans = snapshot.lessonPlans || [];
+    if (plans.length === 0) {
+      notify('info', 'Belum ada dokumen RPP/RPM yang perlu disinkronkan.');
+      return;
+    }
+    setBusyLabel('Menyinkronkan seluruh RPP/RPM guru ke Google Drive sekolah...');
+    try {
+      const folders = config.folderMap?.rootFolderId
+        ? config.folderMap
+        : await initializeSchoolDriveFolders(config.folderMap);
+      const result = await syncAllLessonPlansToDrive({
+        plans,
+        folderMap: folders,
+        actor: user,
+        schoolId,
+        rppFolderId: config.rppFolderId,
+        onProgress: (msg) => setBusyLabel(msg),
+      });
+      await persistConfig({
+        ...config,
+        folderMap: folders,
+        rppFolderId: result.rppFolderId,
+        rppFolderUrl: result.rppFolderUrl,
+        lastSyncAt: new Date().toISOString(),
+      });
+      if (result.syncedPlans.length > 0 && onSyncRppMetadata) {
+        await onSyncRppMetadata(result.syncedPlans);
+      }
+      await refreshLocalState();
+      if (result.failedCount > 0) {
+        notify(
+          'warning',
+          `Sinkronisasi RPP selesai: ${result.syncedCount} berhasil, ${result.failedCount} gagal.`,
+        );
+      } else {
+        notify(
+          'success',
+          `${result.syncedCount} dokumen RPP/RPM berhasil disimpan ke Google Drive sekolah (03_ADMINISTRASI_GURU/RPP_MODULAR).`,
+        );
+      }
+    } catch (err) {
+      notify(
+        'error',
+        err instanceof Error ? err.message : 'Gagal menyinkronkan RPP ke Google Drive sekolah.',
+      );
     } finally {
       setBusyLabel(null);
     }
@@ -775,9 +871,10 @@ export function DataSaveView({
               A. Koneksi Google Drive Resmi Sekolah
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Folder pusat: <strong>{SCHOOL_DRIVE_ROOT_FOLDER}</strong> · Izin minimum{' '}
-              <code>drive.file</code> (token hanya disimpan di memori sesi, tidak pernah ditulis ke
-              localStorage atau arsip).
+              1 akun Google Drive resmi sekolah untuk seluruh guru · Folder pusat:{' '}
+              <strong>{SCHOOL_DRIVE_ROOT_FOLDER}</strong> · Izin minimum <code>drive.file</code>.
+              Menghubungkan Drive <strong>tidak mengganti akun login Anda</strong> (
+              <code>{user.email}</code>), dan token hanya disimpan di memori sesi.
             </p>
           </div>
           {isAdmin ? (
@@ -826,12 +923,74 @@ export function DataSaveView({
           )}
         </div>
 
+        {/* RPP Modular Archive Sync Block */}
+        <div className="rounded-xl border border-indigo-200/70 dark:border-indigo-900/60 bg-indigo-50/50 dark:bg-indigo-950/20 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-800 dark:text-indigo-300">
+              <FileText className="w-4 h-4" />
+              Arsip RPP Modular di Drive Sekolah (03_ADMINISTRASI_GURU / RPP_MODULAR)
+            </div>
+            <p className="text-[11px] text-slate-600 dark:text-slate-300">
+              Total: <strong>{rppDriveStats.total}</strong> · Tersimpan di Drive:{' '}
+              <strong className="text-emerald-700 dark:text-emerald-400">{rppDriveStats.synced}</strong> ·{' '}
+              Antre Drive Sekolah:{' '}
+              <strong className={rppDriveStats.pending > 0 ? 'text-amber-700 dark:text-amber-400' : ''}>
+                {rppDriveStats.pending}
+              </strong>
+              {rppDriveStats.error > 0 && (
+                <>
+                  {' '}
+                  · Gagal:{' '}
+                  <strong className="text-rose-600 dark:text-rose-400">{rppDriveStats.error}</strong>
+                </>
+              )}
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Saat guru menyimpan RPP dari perangkat lain tanpa sesi Drive aktif, draf tersimpan aman di antrean dan dapat dicerminkan ke 1 Drive sekolah ini dengan satu klik.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {(config.rppFolderUrl || getDriveFolderUrl(config.rppFolderId)) && (
+              <a
+                href={config.rppFolderUrl || getDriveFolderUrl(config.rppFolderId)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-50"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Buka Folder RPP
+              </a>
+            )}
+            <button
+              onClick={handleSyncRppToDrive}
+              disabled={Boolean(busyLabel) || !isAdmin || !driveSession.connected}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+            >
+              <Cloud className="w-3.5 h-3.5" />
+              Sinkronkan RPP Guru ke Drive Sekolah
+            </button>
+          </div>
+        </div>
+
         {/* Folder status grid */}
         {config.folderMap?.rootFolderId && (
           <div className="pt-3 border-t border-slate-100 dark:border-slate-800">
-            <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400 mb-2">
-              <FolderCheck className="w-4 h-4" />
-              Struktur Folder Terverifikasi (ID Pusat: <code>{config.folderMap.rootFolderId}</code>)
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                <FolderCheck className="w-4 h-4" />
+                Struktur Folder Terverifikasi (ID Pusat: <code>{config.folderMap.rootFolderId}</code>)
+              </div>
+              {getDriveFolderUrl(config.folderMap.rootFolderId) && (
+                <a
+                  href={getDriveFolderUrl(config.folderMap.rootFolderId)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  Buka Folder Pusat
+                </a>
+              )}
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
               {SCHOOL_DRIVE_SUBFOLDERS.map((name) => {

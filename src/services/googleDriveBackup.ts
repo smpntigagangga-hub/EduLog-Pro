@@ -3,6 +3,7 @@ import {
   connectGoogleDriveWithPopup,
   getDriveTokenInfo,
   getInMemoryDriveAccessToken,
+  revokeInMemoryDriveAccessToken,
 } from '../lib/firebase';
 import {
   createSafeId,
@@ -17,6 +18,7 @@ import {
   type DriveFolderMap,
   type HybridBackupType,
   type HybridModuleKey,
+  type LessonPlan,
   type RestoreSimulationModuleDiff,
   type RestoreSimulationResult,
   type SchoolBackupConfig,
@@ -120,7 +122,7 @@ export async function connectSchoolDriveAccount(): Promise<{
 }
 
 export function disconnectSchoolDriveAccount(): void {
-  clearInMemoryDriveAccessToken();
+  revokeInMemoryDriveAccessToken();
 }
 
 export async function checkSchoolDriveConnection(): Promise<{
@@ -906,3 +908,276 @@ export function runDataIntegrityCheck(snapshot: AppDataSnapshot): DataIntegrityR
     },
   };
 }
+
+// =====================================================================
+// RPP / RPM MODULAR STORAGE ON SINGLE OFFICIAL SCHOOL GOOGLE DRIVE
+// =====================================================================
+
+const DRIVE_ID_SAFE_RE = /^[a-zA-Z0-9_-]{4,200}$/;
+export const RPP_MODULAR_DRIVE_FOLDER = 'RPP_MODULAR';
+
+export function getDriveFolderUrl(folderId?: string): string | undefined {
+  const id = String(folderId || '').trim();
+  if (!DRIVE_ID_SAFE_RE.test(id)) return undefined;
+  return `https://drive.google.com/drive/folders/${encodeURIComponent(id)}`;
+}
+
+export function getDriveFileUrl(fileId?: string): string | undefined {
+  const id = String(fileId || '').trim();
+  if (!DRIVE_ID_SAFE_RE.test(id)) return undefined;
+  return `https://drive.google.com/file/d/${encodeURIComponent(id)}/view`;
+}
+
+export function buildRppDriveFileName(plan: Pick<LessonPlan, 'id' | 'subject' | 'title'>): string {
+  const safeId = String(plan.id || 'rpp')
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 80);
+  return `rpp_${safeId}.json`;
+}
+
+async function verifyDriveFileExists(fileId?: string): Promise<boolean> {
+  if (!fileId || !DRIVE_ID_SAFE_RE.test(fileId)) return false;
+  try {
+    const res = await driveFetch(
+      `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?fields=id,trashed,mimeType`,
+    );
+    if (!res.ok) return false;
+    const data = (await res.json()) as { trashed?: boolean; mimeType?: string };
+    return data.trashed !== true && data.mimeType !== FOLDER_MIME;
+  } catch {
+    return false;
+  }
+}
+
+async function findFileByNameInFolder(fileName: string, folderId: string): Promise<string | null> {
+  const safeName = escapeDriveQueryValue(fileName);
+  const safeFolder = escapeDriveQueryValue(folderId);
+  const q = `name = '${safeName}' and '${safeFolder}' in parents and mimeType != '${FOLDER_MIME}' and trashed = false`;
+  const url = `${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=5&supportsAllDrives=true`;
+  const res = await driveFetch(url);
+  if (!res.ok) return null;
+  const data = (await res.json()) as { files?: Array<{ id: string; name: string }> };
+  return data.files && data.files.length > 0 ? data.files[0].id : null;
+}
+
+async function updateJsonFileInDrive(params: {
+  fileId: string;
+  fileName: string;
+  contentText: string;
+}): Promise<{ id: string; name: string; size: number }> {
+  const boundary = `edulog_patch_${Date.now().toString(36)}`;
+  const metadata = {
+    name: params.fileName,
+    mimeType: 'application/json',
+  };
+  const body =
+    `--${boundary}\r\n` +
+    `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+    `${JSON.stringify(metadata)}\r\n` +
+    `--${boundary}\r\n` +
+    `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+    `${params.contentText}\r\n` +
+    `--${boundary}--`;
+
+  const res = await driveFetch(
+    `${DRIVE_UPLOAD_BASE}/files/${encodeURIComponent(params.fileId)}?uploadType=multipart&fields=id,name,size`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': `multipart/related; boundary=${boundary}`,
+      },
+      body,
+    },
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Gagal memperbarui file RPP di Google Drive (${res.status}): ${errText}`);
+  }
+  const data = (await res.json()) as { id: string; name: string; size?: string };
+  return {
+    id: data.id,
+    name: data.name,
+    size: Number(data.size || new TextEncoder().encode(params.contentText).byteLength),
+  };
+}
+
+/**
+ * Idempotently locates or creates `EDULOG_PRO_SMPN_3_GANGGA/03_ADMINISTRASI_GURU/RPP_MODULAR`.
+ */
+export async function ensureRppModularFolder(
+  folderMap: DriveFolderMap,
+  cachedRppFolderId?: string,
+): Promise<{ folderId: string; folderUrl: string }> {
+  if (cachedRppFolderId && (await verifyFolderExistsById(cachedRppFolderId))) {
+    return {
+      folderId: cachedRppFolderId,
+      folderUrl: getDriveFolderUrl(cachedRppFolderId) || '',
+    };
+  }
+  const adminParentId =
+    folderMap.subfolders?.['03_ADMINISTRASI_GURU'] || folderMap.rootFolderId;
+  if (!adminParentId) {
+    throw new Error('Struktur folder Google Drive sekolah belum diinisialisasi.');
+  }
+  let folderId = await findFolderByName(RPP_MODULAR_DRIVE_FOLDER, adminParentId);
+  if (!folderId) {
+    folderId = await createFolder(RPP_MODULAR_DRIVE_FOLDER, adminParentId);
+  }
+  return {
+    folderId,
+    folderUrl: getDriveFolderUrl(folderId) || '',
+  };
+}
+
+export interface SaveLessonPlanToDriveResult {
+  driveFileId: string;
+  driveFolderId: string;
+  driveWebViewLink: string;
+  driveSyncedAt: string;
+  driveChecksumSha256: string;
+  fileName: string;
+}
+
+/**
+ * Saves one RPP Modular JSON document directly into the connected official school Google Drive.
+ * Updates the existing file in-place when `plan.driveFileId` is valid (zero duplicate files).
+ */
+export async function saveLessonPlanToDrive(params: {
+  plan: LessonPlan;
+  folderMap: DriveFolderMap;
+  rppFolderId?: string;
+}): Promise<SaveLessonPlanToDriveResult> {
+  const { folderId } = await ensureRppModularFolder(params.folderMap, params.rppFolderId);
+  const fileName = buildRppDriveFileName(params.plan);
+  const syncedAt = new Date().toISOString();
+
+  // Strip sensitive fields before writing to Google Drive
+  const payload = stripSensitiveFieldsDeep({
+    ...params.plan,
+    driveFolderId: folderId,
+    driveSyncedAt: syncedAt,
+    driveSyncStatus: 'synced' as const,
+    storageMode: 'google_drive' as const,
+  });
+  const contentText = JSON.stringify(payload, null, 2);
+  const checksum = await computeSha256Hex(contentText);
+
+  let targetFileId: string | null = null;
+  if (params.plan.driveFileId && (await verifyDriveFileExists(params.plan.driveFileId))) {
+    targetFileId = params.plan.driveFileId;
+  } else {
+    targetFileId = await findFileByNameInFolder(fileName, folderId);
+  }
+
+  const uploaded = targetFileId
+    ? await updateJsonFileInDrive({ fileId: targetFileId, fileName, contentText })
+    : await uploadJsonFileToDrive({ fileName, folderId, contentText });
+
+  return {
+    driveFileId: uploaded.id,
+    driveFolderId: folderId,
+    driveWebViewLink: getDriveFileUrl(uploaded.id) || '',
+    driveSyncedAt: syncedAt,
+    driveChecksumSha256: checksum,
+    fileName: uploaded.name,
+  };
+}
+
+export async function loadLessonPlanFromDrive(driveFileId: string): Promise<LessonPlan> {
+  if (!DRIVE_ID_SAFE_RE.test(String(driveFileId || '').trim())) {
+    throw new Error('ID file Google Drive RPP tidak valid.');
+  }
+  const text = await downloadDriveFileText(driveFileId);
+  const parsed = JSON.parse(text) as LessonPlan;
+  if (!parsed || typeof parsed !== 'object' || !parsed.id) {
+    throw new Error('Isi file RPP dari Google Drive tidak sesuai format EduLog Pro.');
+  }
+  return parsed;
+}
+
+export async function deleteLessonPlanFromDrive(driveFileId: string): Promise<void> {
+  if (!DRIVE_ID_SAFE_RE.test(String(driveFileId || '').trim())) return;
+  await deleteDriveFile(driveFileId);
+}
+
+/**
+ * Mirrors all teachers' RPP Modular records into the single official school Google Drive folder.
+ * Used by Admin when teachers saved drafts from devices without an active Drive session token.
+ */
+export async function syncAllLessonPlansToDrive(params: {
+  plans: LessonPlan[];
+  folderMap: DriveFolderMap;
+  actor: UserProfile;
+  schoolId: string;
+  rppFolderId?: string;
+  onProgress?: (msg: string) => void;
+}): Promise<{
+  syncedPlans: LessonPlan[];
+  syncedCount: number;
+  failedCount: number;
+  rppFolderId: string;
+  rppFolderUrl: string;
+  errors: string[];
+}> {
+  params.onProgress?.('Memastikan folder 03_ADMINISTRASI_GURU/RPP_MODULAR tersedia...');
+  const folderInfo = await ensureRppModularFolder(params.folderMap, params.rppFolderId);
+  const syncedPlans: LessonPlan[] = [];
+  const errors: string[] = [];
+  let syncedCount = 0;
+  let failedCount = 0;
+
+  for (let i = 0; i < params.plans.length; i += 1) {
+    const plan = params.plans[i];
+    params.onProgress?.(
+      `Menyinkronkan RPP (${i + 1}/${params.plans.length}): ${plan.title || plan.id}...`,
+    );
+    try {
+      const res = await saveLessonPlanToDrive({
+        plan,
+        folderMap: params.folderMap,
+        rppFolderId: folderInfo.folderId,
+      });
+      syncedPlans.push({
+        ...plan,
+        driveFileId: res.driveFileId,
+        driveFolderId: res.driveFolderId,
+        driveWebViewLink: res.driveWebViewLink,
+        driveSyncedAt: res.driveSyncedAt,
+        driveChecksumSha256: res.driveChecksumSha256,
+        driveSyncStatus: 'synced',
+        storageMode: 'google_drive',
+      });
+      syncedCount += 1;
+    } catch (err) {
+      failedCount += 1;
+      errors.push(
+        `${plan.title || plan.id}: ${err instanceof Error ? err.message : 'Gagal unggah ke Drive'}`,
+      );
+    }
+  }
+
+  await appendHybridActivityLog({
+    id: createSafeId('hlog'),
+    timestamp: new Date().toISOString(),
+    userId: params.actor.uid,
+    userName: params.actor.fullName,
+    schoolId: params.schoolId,
+    module: 'RPP Modular',
+    entityId: folderInfo.folderId,
+    operationType: 'sync_rpp_to_drive',
+    storageTarget: 'google_drive',
+    status: failedCount === 0 ? 'success' : 'error',
+    message: `Sinkronisasi RPP ke Drive sekolah: ${syncedCount} berhasil, ${failedCount} gagal.`,
+    errorDetail: errors.length > 0 ? errors.slice(0, 3).join(' | ') : undefined,
+  });
+
+  return {
+    syncedPlans,
+    syncedCount,
+    failedCount,
+    rppFolderId: folderInfo.folderId,
+    rppFolderUrl: folderInfo.folderUrl,
+    errors,
+  };
+}
+

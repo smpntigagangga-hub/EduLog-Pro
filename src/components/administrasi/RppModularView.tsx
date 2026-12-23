@@ -22,6 +22,8 @@ import {
   RefreshCw,
   ExternalLink,
   RotateCcw,
+  Cloud,
+  Download,
 } from 'lucide-react';
 import type {
   AdminDocStatus,
@@ -40,6 +42,7 @@ import type {
   RpmModuleKey,
   RpmModularData,
   RpmRubricModule,
+  SchoolBackupConfig,
   SchoolCalendar,
   SchoolClass,
   Semester,
@@ -47,9 +50,11 @@ import type {
   UserProfile,
 } from '../../types/edulog';
 import { createSafeId } from '../../types/edulog';
-import { auth } from '../../lib/firebase';
+import { auth, getInMemoryDriveAccessToken } from '../../lib/firebase';
 import { resolveSchoolId } from '../../utils/adminCalc';
 import { clearDraft, loadDraft, saveDraft } from '../../services/dataAdapter';
+import { getLocalDraftRecord } from '../../services/localHybridDb';
+import { loadLessonPlanFromDrive } from '../../services/googleDriveBackup';
 import {
   buildEmptyExperienceForModel,
   computeTotalMinutes,
@@ -119,6 +124,7 @@ interface RppModularViewProps {
   onSaveTemplateFromRpp: (rpp: LessonPlan) => Promise<void>;
   onNavigateToTp?: () => void;
   onOpenCpTpAtp?: () => void;
+  schoolBackupConfig?: SchoolBackupConfig | null;
   notify: (type: 'success' | 'error' | 'info', message: string) => void;
 }
 
@@ -150,6 +156,7 @@ export function RppModularView({
   onSaveTemplateFromRpp,
   onNavigateToTp,
   onOpenCpTpAtp,
+  schoolBackupConfig,
   notify,
 }: RppModularViewProps) {
   const [viewMode, setViewMode] = useState<'dashboard' | 'editor'>('dashboard');
@@ -182,6 +189,49 @@ export function RppModularView({
   useEffect(() => {
     latestDraftRef.current = draft;
   }, [draft]);
+
+  // Keep open draft's Google Drive metadata synchronized when parent updates lessonPlans
+  useEffect(() => {
+    if (!draft) return;
+    const latest = lessonPlans.find((p) => p.id === draft.id);
+    if (!latest) return;
+    if (
+      latest.driveFileId !== draft.driveFileId ||
+      latest.driveSyncStatus !== draft.driveSyncStatus ||
+      latest.driveWebViewLink !== draft.driveWebViewLink ||
+      latest.driveSyncedAt !== draft.driveSyncedAt
+    ) {
+      setDraft((prev) =>
+        prev && prev.id === latest.id
+          ? {
+              ...prev,
+              driveFileId: latest.driveFileId,
+              driveFolderId: latest.driveFolderId,
+              driveWebViewLink: latest.driveWebViewLink,
+              driveSyncedAt: latest.driveSyncedAt,
+              driveSyncStatus: latest.driveSyncStatus,
+              driveChecksumSha256: latest.driveChecksumSha256,
+              storageMode: latest.storageMode,
+            }
+          : prev,
+      );
+    }
+  }, [lessonPlans, draft]);
+
+  const handleDownloadRppJson = useCallback((plan: LessonPlan) => {
+    const safeName = (plan.title || plan.id || 'rpp_modular')
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .slice(0, 60);
+    const json = JSON.stringify(plan, null, 2);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `edulog_${safeName}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    notify('success', 'File JSON RPP/RPM berhasil diunduh ke perangkat Anda.');
+  }, [notify]);
 
   const defaultMinutesPerJp = detectDefaultMinutesPerJp(user.educationLevel);
 
@@ -276,6 +326,56 @@ export function RppModularView({
       setSaveState('idle');
       setSaveError(null);
       setViewMode('editor');
+
+      // Check IndexedDB draft asynchronously for lossless recovery (e.g. if Firestore only held compact index)
+      void getLocalDraftRecord<LessonPlan>(`rpp_${plan.id}`).then((idbRec) => {
+        if (!idbRec?.payload) return;
+        const idbNewer = (idbRec.updatedAt || '').localeCompare(plan.updatedAt || '') > 0;
+        const missingRpmData = !normalized.rpmData?.learningDesign && !normalized.rpmData?.learningExperience;
+        if (idbNewer || (missingRpmData && Boolean(idbRec.payload.rpmData))) {
+          if (editVersionRef.current === 0 && latestDraftRef.current?.id === plan.id) {
+            if (missingRpmData && idbRec.payload.rpmData) {
+              const restored = { ...normalized, rpmData: idbRec.payload.rpmData };
+              setDraft(restored);
+              latestDraftRef.current = restored;
+            } else if (idbNewer) {
+              setRecoverableBackup({ payload: idbRec.payload, savedAt: idbRec.updatedAt });
+            }
+          }
+        }
+      });
+
+      // Hydrate latest lossless RPP JSON directly from connected school Google Drive when available
+      if (plan.driveFileId && getInMemoryDriveAccessToken()) {
+        void loadLessonPlanFromDrive(plan.driveFileId)
+          .then((drivePlan) => {
+            if (editVersionRef.current !== 0 || latestDraftRef.current?.id !== plan.id) return;
+            const driveNewer =
+              (drivePlan.updatedAt || '').localeCompare(plan.updatedAt || '') >= 0;
+            const localMissingRpm =
+              !latestDraftRef.current?.rpmData?.learningDesign &&
+              Boolean(drivePlan.rpmData?.learningDesign);
+            if (driveNewer || localMissingRpm) {
+              const merged: LessonPlan = {
+                ...normalized,
+                ...drivePlan,
+                id: plan.id,
+                ownerId: plan.ownerId,
+                schoolId: plan.schoolId,
+                driveFileId: plan.driveFileId,
+                driveFolderId: drivePlan.driveFolderId || plan.driveFolderId,
+                driveWebViewLink: drivePlan.driveWebViewLink || plan.driveWebViewLink,
+                driveSyncStatus: 'synced',
+                storageMode: 'google_drive',
+              };
+              setDraft(merged);
+              latestDraftRef.current = merged;
+            }
+          })
+          .catch(() => {
+            // Non-fatal; editor keeps Firestore/IndexedDB copy safely
+          });
+      }
     },
     [defaultMinutesPerJp, user],
   );
@@ -1100,6 +1200,54 @@ export function RppModularView({
             <option value="needs_update">Status: Perlu Revisi</option>
             <option value="final">Status: Final / Disetujui</option>
           </select>
+
+          {draft.driveSyncStatus === 'synced' && draft.driveWebViewLink ? (
+            <a
+              href={draft.driveWebViewLink}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 inline-flex items-center gap-1 hover:bg-emerald-100"
+              title="Buka dokumen RPP di Google Drive resmi sekolah"
+            >
+              <Cloud className="w-3 h-3" />
+              <span>Drive</span>
+              <ExternalLink className="w-2.5 h-2.5" />
+            </a>
+          ) : draft.driveSyncStatus === 'pending_drive' ? (
+            <span
+              className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-amber-50 text-amber-700 border border-amber-200 inline-flex items-center gap-1"
+              title="Tersimpan aman; Admin dapat menyinkronkan ke 1 Drive resmi sekolah dari Panel Admin → Simpan Data"
+            >
+              <Cloud className="w-3 h-3" />
+              <span>Antre Drive</span>
+            </span>
+          ) : draft.driveSyncStatus === 'error' ? (
+            <span
+              className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200 inline-flex items-center gap-1"
+              title="Unggah ke Drive belum berhasil; data tetap aman di draf lokal"
+            >
+              <Cloud className="w-3 h-3" />
+              <span>Gagal Drive</span>
+            </span>
+          ) : schoolBackupConfig?.driveConnected ? (
+            <span
+              className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 inline-flex items-center gap-1"
+              title={`Terhubung ke Drive sekolah (${schoolBackupConfig.driveAccountEmail || 'resmi'})`}
+            >
+              <Cloud className="w-3 h-3" />
+              <span>Drive Siap</span>
+            </span>
+          ) : null}
+
+          <button
+            type="button"
+            onClick={() => handleDownloadRppJson(latestDraftRef.current || draft)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 text-xs font-medium hover:bg-slate-50 cursor-pointer"
+            title="Unduh cadangan JSON RPP/RPM lengkap ke perangkat"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Unduh JSON</span>
+          </button>
 
           <button
             type="button"

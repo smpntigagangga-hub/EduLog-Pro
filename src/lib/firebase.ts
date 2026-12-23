@@ -66,30 +66,180 @@ export function clearInMemoryDriveAccessToken(): void {
   cachedDriveConnectedAt = null;
 }
 
+interface GisTokenResponse {
+  access_token?: string;
+  expires_in?: number | string;
+  error?: string;
+  error_description?: string;
+}
+
+interface GisTokenClient {
+  requestAccessToken: (overrideConfig?: { prompt?: string }) => void;
+}
+
+interface GoogleGisGlobal {
+  accounts?: {
+    oauth2?: {
+      initTokenClient: (config: {
+        client_id: string;
+        scope: string;
+        prompt?: string;
+        callback: (response: GisTokenResponse) => void;
+        error_callback?: (error: { type?: string; message?: string }) => void;
+      }) => GisTokenClient;
+      revoke?: (token: string, done?: () => void) => void;
+    };
+  };
+}
+
+let gisScriptPromise: Promise<void> | null = null;
+
+function loadGoogleIdentityServicesScript(): Promise<void> {
+  if (typeof window === 'undefined') {
+    return Promise.reject(new Error('Google Identity Services hanya tersedia di browser.'));
+  }
+  const g = (window as unknown as { google?: GoogleGisGlobal }).google;
+  if (g?.accounts?.oauth2?.initTokenClient) {
+    return Promise.resolve();
+  }
+  if (gisScriptPromise) return gisScriptPromise;
+
+  gisScriptPromise = new Promise<void>((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[src="https://accounts.google.com/gsi/client"]',
+    );
+    if (existing) {
+      existing.addEventListener('load', () => resolve(), { once: true });
+      existing.addEventListener(
+        'error',
+        () => {
+          gisScriptPromise = null;
+          reject(new Error('Gagal memuat skrip otorisasi Google Drive. Periksa koneksi atau pemblokir iklan.'));
+        },
+        { once: true },
+      );
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.defer = true;
+    script.onload = () => resolve();
+    script.onerror = () => {
+      gisScriptPromise = null;
+      reject(new Error('Gagal memuat skrip otorisasi Google Drive. Periksa koneksi atau pemblokir iklan.'));
+    };
+    document.head.appendChild(script);
+  });
+
+  return gisScriptPromise;
+}
+
+export function revokeInMemoryDriveAccessToken(): void {
+  const tok = cachedDriveAccessToken;
+  clearInMemoryDriveAccessToken();
+  if (tok && typeof window !== 'undefined') {
+    const g = (window as unknown as { google?: GoogleGisGlobal }).google;
+    try {
+      g?.accounts?.oauth2?.revoke?.(tok);
+    } catch {
+      // non-fatal revoke failure
+    }
+  }
+}
+
+/**
+ * Connects ONE official school Google Drive account using standalone Google Identity Services
+ * (OAuth2 token popup) — completely isolated from Firebase Authentication so the currently
+ * logged-in Admin/teacher account NEVER switches.
+ * The access token is kept strictly in memory (never written to localStorage, sessionStorage,
+ * IndexedDB, or Firestore).
+ */
 export async function connectGoogleDriveWithPopup(): Promise<{
   accessToken: string;
   email: string;
   connectedAt: string;
 }> {
-  const driveProvider = new GoogleAuthProvider();
-  for (const scope of GOOGLE_DRIVE_SCOPES) {
-    driveProvider.addScope(scope);
+  const clientId = String(
+    (firebaseConfig as { oAuthClientId?: string }).oAuthClientId || '',
+  ).trim();
+  if (!clientId) {
+    throw new Error(
+      'Konfigurasi oAuthClientId Google Drive belum tersedia di firebase-applet-config.json.',
+    );
   }
-  driveProvider.setCustomParameters({ prompt: 'select_account consent' });
 
-  const result = await signInWithPopup(auth, driveProvider);
-  const credential = GoogleAuthProvider.credentialFromResult(result);
-  const accessToken = credential?.accessToken;
+  await loadGoogleIdentityServicesScript();
+
+  const oauth2 = (window as unknown as { google?: GoogleGisGlobal }).google?.accounts?.oauth2;
+  if (!oauth2?.initTokenClient) {
+    throw new Error(
+      'Layanan Google Identity Services tidak siap. Muat ulang halaman atau nonaktifkan pemblokir pop-up lalu coba lagi.',
+    );
+  }
+
+  const tokenResp = await new Promise<GisTokenResponse>((resolve, reject) => {
+    const client = oauth2.initTokenClient({
+      client_id: clientId,
+      scope: GOOGLE_DRIVE_SCOPES.join(' '),
+      prompt: 'select_account consent',
+      callback: (response) => {
+        if (response.error) {
+          reject(
+            new Error(
+              response.error_description ||
+                `Otorisasi Google Drive dibatalkan atau gagal (${response.error}).`,
+            ),
+          );
+          return;
+        }
+        resolve(response);
+      },
+      error_callback: (err) => {
+        reject(
+          new Error(
+            err?.type === 'popup_closed'
+              ? 'Jendela pemilihan akun Google Drive ditutup sebelum selesai.'
+              : err?.type === 'popup_failed_to_open'
+                ? 'Pop-up Google Drive diblokir browser. Izinkan pop-up untuk situs ini lalu coba lagi.'
+                : err?.message || 'Gagal membuka jendela izin Google Drive.',
+          ),
+        );
+      },
+    });
+    client.requestAccessToken({ prompt: 'select_account consent' });
+  });
+
+  const accessToken = tokenResp.access_token;
   if (!accessToken) {
-    throw new Error('Token akses Google Drive tidak diterima. Pastikan pop-up diizinkan dan coba lagi.');
+    throw new Error(
+      'Token akses Google Drive tidak diterima. Pastikan pop-up diizinkan dan coba lagi.',
+    );
   }
 
-  const email = result.user.email || '';
+  // Resolve the connected Drive account email without touching Firebase Auth
+  let email = '';
+  try {
+    const aboutRes = await fetch(
+      'https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName)',
+      { headers: { Authorization: `Bearer ${accessToken}` } },
+    );
+    if (aboutRes.ok) {
+      const aboutData = (await aboutRes.json()) as {
+        user?: { emailAddress?: string; displayName?: string };
+      };
+      email = String(aboutData.user?.emailAddress || '').trim();
+    }
+  } catch {
+    // non-fatal; Drive email will stay empty if /about is blocked
+  }
+
+  const expiresSec = Math.max(60, Number(tokenResp.expires_in) || 3300);
   const connectedAt = new Date().toISOString();
   cachedDriveAccessToken = accessToken;
   cachedDriveAccountEmail = email;
-  // Standard Google OAuth access tokens expire after ~3600s
-  cachedDriveTokenExpiryMs = Date.now() + 55 * 60 * 1000;
+  cachedDriveTokenExpiryMs = Date.now() + expiresSec * 1000;
   cachedDriveConnectedAt = connectedAt;
 
   return { accessToken, email, connectedAt };

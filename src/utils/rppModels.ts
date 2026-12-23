@@ -1303,6 +1303,30 @@ export function sanitizeLessonPlanForFirestore(
     }
   }
 
+  const safeDriveUrl = (val?: string): string | undefined => {
+    if (typeof val !== 'string') return undefined;
+    const trimmed = val.trim();
+    if (!trimmed || trimmed.length > 500) return undefined;
+    return trimmed.startsWith('https://') ? trimmed : undefined;
+  };
+  const safeChecksum = (val?: string): string | undefined => {
+    if (typeof val !== 'string') return undefined;
+    const trimmed = val.trim().toLowerCase();
+    return /^[a-f0-9]{64}$/.test(trimmed) ? trimmed : undefined;
+  };
+  const safeDriveSyncStatus =
+    plan.driveSyncStatus === 'synced' ||
+    plan.driveSyncStatus === 'pending_drive' ||
+    plan.driveSyncStatus === 'error'
+      ? plan.driveSyncStatus
+      : undefined;
+  const safeStorageMode =
+    plan.storageMode === 'google_drive' ||
+    plan.storageMode === 'hybrid' ||
+    plan.storageMode === 'firebase'
+      ? plan.storageMode
+      : undefined;
+
   return {
     id: safeId,
     ownerId: safeOwnerId,
@@ -1355,8 +1379,35 @@ export function sanitizeLessonPlanForFirestore(
       plan.calendarVersion !== undefined ? clampNum(plan.calendarVersion, 0, 10000, 0) : undefined,
     version: clampNum(plan.version, 1, 10000, 1),
     isArchived: typeof plan.isArchived === 'boolean' ? plan.isArchived : undefined,
+    driveFileId: clampOpt(plan.driveFileId, 160),
+    driveFolderId: clampOpt(plan.driveFolderId, 160),
+    driveWebViewLink: safeDriveUrl(plan.driveWebViewLink),
+    driveSyncedAt: plan.driveSyncedAt ? safeIso(plan.driveSyncedAt) : undefined,
+    driveSyncStatus: safeDriveSyncStatus,
+    driveChecksumSha256: safeChecksum(plan.driveChecksumSha256),
+    storageMode: safeStorageMode,
     createdAt: safeIso(options.existingDoc?.createdAt || plan.createdAt),
     updatedAt: safeIso(plan.updatedAt || now),
+  };
+}
+
+/**
+ * Builds a compact Firestore metadata index entry ONLY as a last-resort fallback when
+ * the full lossless RPP/RPM JSON is already safely saved in Google Drive or IndexedDB
+ * and exceeds Firestore's 1 MiB document size ceiling.
+ */
+export function buildCompactLessonPlanIndex(
+  plan: LessonPlan,
+  options: SanitizeLessonPlanOptions,
+): LessonPlan {
+  const sanitized = sanitizeLessonPlanForFirestore(plan, options);
+  const { rpmData: _omitRpmData, ...rest } = sanitized;
+  void _omitRpmData;
+  return {
+    ...rest,
+    notes: rest.notes
+      ? `${rest.notes.slice(0, 1300)}`
+      : 'Isi lengkap RPP/RPM tersimpan aman di Google Drive Sekolah / draf lokal perangkat ini.',
   };
 }
 

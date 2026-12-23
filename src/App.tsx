@@ -4,6 +4,7 @@ import {
   auth,
   extractFirestoreErrorCode,
   formatSaveErrorMessage,
+  getInMemoryDriveAccessToken,
   logOutFirebase,
   OperationType,
   signInWithGoogle,
@@ -15,6 +16,7 @@ import {
   buildDefaultUserProfile,
   cloudDeleteDoc,
   cloudPutDoc,
+  fetchCloudBackupConfig,
   fetchCloudDocRaw,
   fetchCloudGlobalSettings,
   fetchCloudSnapshotForUser,
@@ -29,6 +31,7 @@ import {
   saveCachedDeveloperProfile,
   saveCachedHeroSlides,
   saveCloudGlobalSettings,
+  saveDraft,
   saveLocalSnapshot,
   savePublicDeveloperProfile,
   savePublicHeroSlides,
@@ -50,7 +53,6 @@ import { RapotView } from './components/RapotView';
 import { AdministrasiGuruHub } from './components/administrasi/AdministrasiGuruHub';
 import { AdminView } from './components/AdminView';
 import { BkView, type BkAttendanceRow } from './components/BkView';
-import { DataSaveView } from './components/DataSaveView';
 import { HybridSummaryView } from './components/HybridSummaryView';
 import { F4PrintModal } from './components/F4PrintModal';
 import { ConfirmModal, ToastContainer, type ToastItem, type ToastType } from './components/Toast';
@@ -60,7 +62,10 @@ import {
   deleteFileFromIndexedDb,
 } from './utils/calendarFileDb';
 import { stripUndefinedForFirestore } from './utils/tpAtpPresets';
-import { sanitizeLessonPlanForFirestore } from './utils/rppModels';
+import {
+  buildCompactLessonPlanIndex,
+  sanitizeLessonPlanForFirestore,
+} from './utils/rppModels';
 import { appendCloudSyncLog } from './services/dataAdapter';
 import {
   appendHybridActivityLog,
@@ -74,9 +79,11 @@ import {
 } from './services/syncEngine';
 import {
   buildConsistentArchiveSnapshot,
+  deleteLessonPlanFromDrive,
+  saveLessonPlanToDrive,
   type ArchivePayload,
 } from './services/googleDriveBackup';
-import type { HybridModuleKey } from './types/edulog';
+import type { HybridModuleKey, SchoolBackupConfig } from './types/edulog';
 import {
   ADMIN_EMAIL,
   createSafeId,
@@ -147,7 +154,10 @@ function EduLogApp() {
   const [heroSlides, setHeroSlides] = useState<HeroSlide[]>(() => loadCachedHeroSlides());
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
-  const [adminInitialSection, setAdminInitialSection] = useState<'teachers' | 'master' | 'settings' | 'logs'>('teachers');
+  const [adminInitialSection, setAdminInitialSection] = useState<
+    'teachers' | 'master' | 'settings' | 'logs' | 'storage'
+  >('teachers');
+  const [schoolBackupConfig, setSchoolBackupConfig] = useState<SchoolBackupConfig | null>(null);
   const [selectedClassId, setSelectedClassId] = useState<string>('');
   const [autoOpenJournal, setAutoOpenJournal] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
@@ -213,6 +223,15 @@ function EduLogApp() {
       userId: currentUser.uid,
       schoolId,
     });
+    if (mode === 'cloud' && online && currentUser.status === 'active') {
+      void fetchCloudBackupConfig(schoolId)
+        .then((cfg) => {
+          if (cfg) setSchoolBackupConfig(cfg);
+        })
+        .catch(() => {
+          // non-fatal
+        });
+    }
     if (mode !== 'cloud' || !online || currentUser.status !== 'active') return;
 
     const triggerFlush = () => {
@@ -228,7 +247,7 @@ function EduLogApp() {
         if (res.conflicts > 0) {
           notify(
             'warning',
-            `${res.conflicts} perubahan mengalami konflik versi. Buka menu Simpan Data untuk meninjau.`,
+            `${res.conflicts} perubahan mengalami konflik versi. Admin dapat meninjaunya di Panel Admin → Simpan Data.`,
           );
         }
       });
@@ -238,6 +257,17 @@ function EduLogApp() {
     const timer = window.setInterval(triggerFlush, 45_000);
     return () => window.clearInterval(timer);
   }, [currentUser, mode, online, notify]);
+
+  // Redirect legacy save_data route directly into Panel Admin → Simpan Data & Drive (Admin only)
+  useEffect(() => {
+    if (activeTab !== 'save_data' || !currentUser) return;
+    if (currentUser.role === 'admin') {
+      setAdminInitialSection('storage');
+      setActiveTab('admin');
+    } else {
+      setActiveTab('storage_summary');
+    }
+  }, [activeTab, currentUser]);
 
   // Initial Firebase connection probe, public landing branding fetch & auth subscription
   useEffect(() => {
@@ -2202,7 +2232,62 @@ function EduLogApp() {
       }
 
       const fallbackOwner = mode === 'cloud' ? auth.currentUser?.uid || currentUser?.uid || rpp.ownerId : currentUser?.uid || rpp.ownerId;
-      const sanitized = sanitizeLessonPlanForFirestore(rpp, {
+      let candidatePlan: LessonPlan = {
+        ...rpp,
+        driveFileId: rpp.driveFileId || existingDoc?.driveFileId,
+        driveFolderId: rpp.driveFolderId || existingDoc?.driveFolderId,
+        driveWebViewLink: rpp.driveWebViewLink || existingDoc?.driveWebViewLink,
+      };
+
+      // Step 1: Always keep lossless local copy in IndexedDB/localStorage so nothing is ever lost
+      saveDraft(`rpp_${candidatePlan.id}`, candidatePlan);
+
+      // Step 2: Save full JSON directly into the single connected official school Google Drive when active
+      let savedToDrive = false;
+      const driveTokenActive = Boolean(getInMemoryDriveAccessToken());
+      const driveFolderMap = schoolBackupConfig?.folderMap;
+      if (driveTokenActive && driveFolderMap?.rootFolderId) {
+        try {
+          const driveRes = await saveLessonPlanToDrive({
+            plan: candidatePlan,
+            folderMap: driveFolderMap,
+            rppFolderId: schoolBackupConfig?.rppFolderId,
+          });
+          candidatePlan = {
+            ...candidatePlan,
+            driveFileId: driveRes.driveFileId,
+            driveFolderId: driveRes.driveFolderId,
+            driveWebViewLink: driveRes.driveWebViewLink,
+            driveSyncedAt: driveRes.driveSyncedAt,
+            driveChecksumSha256: driveRes.driveChecksumSha256,
+            driveSyncStatus: 'synced',
+            storageMode: 'google_drive',
+          };
+          savedToDrive = true;
+          saveDraft(`rpp_${candidatePlan.id}`, candidatePlan);
+        } catch (driveErr) {
+          console.warn('Unggah RPP ke Google Drive sekolah belum berhasil, lanjut cadangan hybrid:', driveErr);
+          candidatePlan = {
+            ...candidatePlan,
+            driveSyncStatus: 'error',
+            storageMode: 'hybrid',
+          };
+        }
+      } else if (schoolBackupConfig?.driveConnected) {
+        candidatePlan = {
+          ...candidatePlan,
+          driveSyncStatus: 'pending_drive',
+          storageMode: 'hybrid',
+        };
+      } else {
+        candidatePlan = {
+          ...candidatePlan,
+          driveSyncStatus: candidatePlan.driveFileId ? candidatePlan.driveSyncStatus : undefined,
+          storageMode: candidatePlan.storageMode || 'firebase',
+        };
+      }
+
+      const sanitized = sanitizeLessonPlanForFirestore(candidatePlan, {
         fallbackOwnerId: fallbackOwner,
         fallbackSchoolId: userSchoolId,
         existingDoc,
@@ -2222,6 +2307,36 @@ function EduLogApp() {
           );
         } catch (writeErr) {
           const writeCode = extractFirestoreErrorCode(writeErr);
+          // Fallback: if Firestore rejects oversized document while Drive/IndexedDB already holds the full JSON,
+          // store compact metadata index so dashboard, cross-device links & preview never break!
+          if (writeCode === 'invalid-argument' && (savedToDrive || Boolean(candidatePlan.rpmData))) {
+            const compactPayload = stripUndefinedForFirestore(
+              buildCompactLessonPlanIndex(candidatePlan, {
+                fallbackOwnerId: fallbackOwner,
+                fallbackSchoolId: userSchoolId,
+                existingDoc,
+              }),
+            );
+            await cloudPutDoc(
+              'lessonPlans',
+              compactPayload,
+              existingDoc ? OperationType.UPDATE : OperationType.CREATE,
+            );
+            setSnapshot((prev) => ({
+              ...prev,
+              lessonPlans: upsertArrayItem(prev.lessonPlans, candidatePlan),
+            }));
+            if (!options?.silent) {
+              notify(
+                'success',
+                savedToDrive
+                  ? `RPP/RPM "${cleanRpp.title}" tersimpan penuh di Google Drive sekolah & indeks database.`
+                  : `RPP/RPM "${cleanRpp.title}" tersimpan lengkap di perangkat ini & indeks database.`,
+              );
+            }
+            return true;
+          }
+
           if (existingDoc && writeCode === 'permission-denied') {
             let serverDoc: Record<string, unknown> | null = null;
             try {
@@ -2240,6 +2355,8 @@ function EduLogApp() {
                 'essentialQuestions', 'openingActivity', 'coreActivity', 'closingActivity',
                 'differentiation', 'assessment', 'reflection', 'remedialEnrichment', 'attachments',
                 'notes', 'rpmData', 'status', 'calendarVersion', 'version', 'isArchived',
+                'driveFileId', 'driveFolderId', 'driveWebViewLink', 'driveSyncedAt',
+                'driveSyncStatus', 'driveChecksumSha256', 'storageMode',
                 'createdAt', 'updatedAt',
               ]);
               const extraServerKeys = Object.keys(serverDoc).filter(
@@ -2287,11 +2404,27 @@ function EduLogApp() {
                   await appendRevision('rpp', resyncedPayload.id, resyncedPayload.version, summary);
                 }
                 if (!options?.silent) {
-                  notify('success', `RPP/RPM "${resyncedPayload.title}" berhasil disimpan.`);
+                  notify(
+                    'success',
+                    savedToDrive
+                      ? `RPP/RPM "${resyncedPayload.title}" berhasil disimpan ke Google Drive sekolah.`
+                      : `RPP/RPM "${resyncedPayload.title}" berhasil disimpan.`,
+                  );
                 }
                 return true;
               }
             }
+          }
+          // Even if Firestore update failed, Drive save already succeeded!
+          if (savedToDrive) {
+            setSnapshot(apply);
+            if (!options?.silent) {
+              notify(
+                'warning',
+                `RPP/RPM "${cleanRpp.title}" berhasil disimpan ke Google Drive sekolah, tetapi indeks database belum terperbarui (${writeCode}).`,
+              );
+            }
+            return true;
           }
           throw writeErr;
         }
@@ -2314,7 +2447,14 @@ function EduLogApp() {
         });
       }
       if (!options?.silent) {
-        notify('success', `RPP/RPM "${cleanRpp.title}" berhasil disimpan.`);
+        notify(
+          'success',
+          savedToDrive
+            ? `RPP/RPM "${cleanRpp.title}" berhasil disimpan ke Google Drive sekolah.`
+            : candidatePlan.driveSyncStatus === 'pending_drive'
+              ? `RPP/RPM "${cleanRpp.title}" tersimpan & masuk antrean Google Drive sekolah.`
+              : `RPP/RPM "${cleanRpp.title}" berhasil disimpan.`,
+        );
       }
       return true;
     } catch (err) {
@@ -2344,6 +2484,31 @@ function EduLogApp() {
     }
   };
 
+  const handleSyncRppMetadata = async (syncedPlans: LessonPlan[]) => {
+    if (syncedPlans.length === 0) return;
+    const syncedById = new Map(syncedPlans.map((p) => [p.id, p]));
+    if (mode === 'cloud') {
+      for (const plan of syncedPlans) {
+        const sanitized = sanitizeLessonPlanForFirestore(plan, {
+          fallbackOwnerId: plan.ownerId,
+          fallbackSchoolId: plan.schoolId,
+          existingDoc: plan,
+        });
+        try {
+          await cloudPutDoc('lessonPlans', stripUndefinedForFirestore(sanitized), OperationType.UPDATE);
+        } catch (err) {
+          console.warn('Gagal memperbarui metadata Drive RPP di Firestore:', plan.id, err);
+        }
+      }
+    }
+    const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+      ...prev,
+      lessonPlans: (prev.lessonPlans || []).map((p) => syncedById.get(p.id) || p),
+    });
+    if (mode === 'cloud') setSnapshot(apply);
+    else updateLocal(apply);
+  };
+
   const handleDeleteRpp = async (id: string) => {
     setConfirmState({
       open: true,
@@ -2352,6 +2517,12 @@ function EduLogApp() {
       danger: true,
       onConfirm: async () => {
         setConfirmState((s) => ({ ...s, open: false }));
+        const target = (snapshot.lessonPlans || []).find((r) => r.id === id);
+        if (target?.driveFileId && getInMemoryDriveAccessToken()) {
+          void deleteLessonPlanFromDrive(target.driveFileId).catch(() => {
+            // non-fatal Drive cleanup error
+          });
+        }
         if (mode === 'cloud') await cloudDeleteDoc('lessonPlans', id);
         const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
           ...prev,
@@ -2807,6 +2978,7 @@ function EduLogApp() {
             onDeleteArchive={handleDeleteArchive}
             onUseTemplate={handleUseTemplate}
             onDeleteTemplate={handleDeleteTemplate}
+            schoolBackupConfig={schoolBackupConfig}
             notify={notify}
           />
         )}
@@ -2822,12 +2994,58 @@ function EduLogApp() {
           />
         )}
 
-        {activeTab === 'save_data' && currentUser.role !== 'bk' && (
-          <DataSaveView
+        {activeTab === 'storage_summary' && currentUser.role !== 'bk' && (
+          <HybridSummaryView
             user={currentUser}
             mode={mode === 'cloud' ? 'cloud' : 'demo'}
             online={online}
             snapshot={snapshot}
+          />
+        )}
+
+        {activeTab === 'bk' && (currentUser.role === 'bk' || currentUser.role === 'admin') && (
+          <BkView
+            user={currentUser}
+            snapshot={snapshot}
+            onSaveAssignedClasses={(classNames) =>
+              handleUpdateBkAssignedClasses(currentUser.uid, classNames)
+            }
+            onSaveBkCase={handleSaveBkCase}
+            onDeleteBkCase={handleDeleteBkCase}
+            onOpenBkPrint={(payload) => {
+              setBkPrintPayload({
+                rows: payload.rows,
+                cases: payload.cases,
+                classFilterLabel: payload.classFilterLabel,
+                rangeLabel: payload.rangeLabel,
+              });
+              setPrintDocType(payload.docType);
+              setPrintOpen(true);
+            }}
+            notify={notify}
+          />
+        )}
+
+        {activeTab === 'admin' && currentUser.role === 'admin' && (
+          <AdminView
+            key={adminInitialSection}
+            snapshot={snapshot}
+            currentUser={currentUser}
+            mode={mode === 'cloud' ? 'cloud' : 'demo'}
+            online={online}
+            initialSection={adminInitialSection}
+            onUpdateTeacherStatus={handleUpdateTeacherStatus}
+            onUpdateTeacherRole={handleUpdateTeacherRole}
+            onUpdateBkAssignedClasses={handleUpdateBkAssignedClasses}
+            onSaveGlobalSettings={handleSaveGlobalSettings}
+            heroSlides={heroSlides}
+            onSaveHeroSlides={handleSaveHeroSlides}
+            onSaveMasterClass={handleSaveMasterClass}
+            onDeleteMasterClass={handleDeleteMasterClass}
+            onSaveMasterStudent={handleSaveMasterStudent}
+            onBulkImportMasterStudents={handleBulkImportMasterStudents}
+            onDeleteMasterStudent={handleDeleteMasterStudent}
+            onSeedMasterData={mode === 'cloud' ? handleSeedMasterCloud : undefined}
             onExecuteRestore={async (
               archive: ArchivePayload,
               selectedModules: HybridModuleKey[],
@@ -2848,7 +3066,6 @@ function EduLogApp() {
                 };
               }
               try {
-                // Step 1: Safety pre-restore snapshot saved locally in IndexedDB before touching live data
                 const safety = await buildConsistentArchiveSnapshot({
                   snapshot,
                   schoolId: userSchoolId,
@@ -2864,7 +3081,6 @@ function EduLogApp() {
                   verifiedAt: new Date().toISOString(),
                 });
 
-                // Step 2: Merge selected modules while preserving entity IDs and skipping newer docs unless overwriteConflicts=true
                 let restoredCount = 0;
                 const nextSnap: AppDataSnapshot = { ...snapshot };
                 const writableCollections = new Set<string>([
@@ -2988,61 +3204,8 @@ function EduLogApp() {
                 return { ok: false, restoredCount: 0, message: msg };
               }
             }}
-            notify={notify}
-          />
-        )}
-
-        {activeTab === 'storage_summary' && currentUser.role !== 'bk' && (
-          <HybridSummaryView
-            user={currentUser}
-            mode={mode === 'cloud' ? 'cloud' : 'demo'}
-            online={online}
-            snapshot={snapshot}
-          />
-        )}
-
-        {activeTab === 'bk' && (currentUser.role === 'bk' || currentUser.role === 'admin') && (
-          <BkView
-            user={currentUser}
-            snapshot={snapshot}
-            onSaveAssignedClasses={(classNames) =>
-              handleUpdateBkAssignedClasses(currentUser.uid, classNames)
-            }
-            onSaveBkCase={handleSaveBkCase}
-            onDeleteBkCase={handleDeleteBkCase}
-            onOpenBkPrint={(payload) => {
-              setBkPrintPayload({
-                rows: payload.rows,
-                cases: payload.cases,
-                classFilterLabel: payload.classFilterLabel,
-                rangeLabel: payload.rangeLabel,
-              });
-              setPrintDocType(payload.docType);
-              setPrintOpen(true);
-            }}
-            notify={notify}
-          />
-        )}
-
-        {activeTab === 'admin' && currentUser.role === 'admin' && (
-          <AdminView
-            key={adminInitialSection}
-            snapshot={snapshot}
-            currentUser={currentUser}
-            mode={mode === 'cloud' ? 'cloud' : 'demo'}
-            initialSection={adminInitialSection}
-            onUpdateTeacherStatus={handleUpdateTeacherStatus}
-            onUpdateTeacherRole={handleUpdateTeacherRole}
-            onUpdateBkAssignedClasses={handleUpdateBkAssignedClasses}
-            onSaveGlobalSettings={handleSaveGlobalSettings}
-            heroSlides={heroSlides}
-            onSaveHeroSlides={handleSaveHeroSlides}
-            onSaveMasterClass={handleSaveMasterClass}
-            onDeleteMasterClass={handleDeleteMasterClass}
-            onSaveMasterStudent={handleSaveMasterStudent}
-            onBulkImportMasterStudents={handleBulkImportMasterStudents}
-            onDeleteMasterStudent={handleDeleteMasterStudent}
-            onSeedMasterData={mode === 'cloud' ? handleSeedMasterCloud : undefined}
+            onBackupConfigChanged={setSchoolBackupConfig}
+            onSyncRppMetadata={handleSyncRppMetadata}
             notify={notify}
           />
         )}

@@ -23,6 +23,8 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { DeveloperCard } from './DeveloperCard';
+import { DataSaveView } from './DataSaveView';
+import type { ArchivePayload } from '../services/googleDriveBackup';
 import { downloadCsvFile, sortStudentsAlphabetically } from '../utils/calculations';
 import {
   createSafeId,
@@ -39,9 +41,12 @@ import {
   type Gender,
   type GlobalSettings,
   type HeroSlide,
+  type HybridModuleKey,
+  type LessonPlan,
   type MasterClass,
   type MasterStudent,
   type RegistrationMode,
+  type SchoolBackupConfig,
   type Semester,
   type UserProfile,
   type UserRole,
@@ -51,7 +56,8 @@ interface AdminViewProps {
   snapshot: AppDataSnapshot;
   currentUser: UserProfile;
   mode: 'cloud' | 'demo';
-  initialSection?: 'teachers' | 'master' | 'settings' | 'logs';
+  online?: boolean;
+  initialSection?: 'teachers' | 'master' | 'settings' | 'logs' | 'storage';
   onUpdateTeacherStatus: (uid: string, status: AccountStatus) => Promise<void>;
   onUpdateTeacherRole: (uid: string, role: UserRole) => Promise<void>;
   onUpdateBkAssignedClasses?: (uid: string, classNames: string[]) => Promise<void>;
@@ -64,6 +70,13 @@ interface AdminViewProps {
   onBulkImportMasterStudents: (list: MasterStudent[]) => Promise<void>;
   onDeleteMasterStudent: (id: string) => Promise<void>;
   onSeedMasterData?: () => Promise<void>;
+  onExecuteRestore?: (
+    archive: ArchivePayload,
+    selectedModules: HybridModuleKey[],
+    overwriteConflicts: boolean,
+  ) => Promise<{ ok: boolean; restoredCount: number; message: string }>;
+  onBackupConfigChanged?: (cfg: SchoolBackupConfig) => void;
+  onSyncRppMetadata?: (syncedPlans: LessonPlan[]) => Promise<void>;
   notify: (type: 'success' | 'error' | 'info' | 'warning', msg: string) => void;
 }
 
@@ -71,6 +84,7 @@ export function AdminView({
   snapshot,
   currentUser,
   mode,
+  online = true,
   initialSection = 'teachers',
   onUpdateTeacherStatus,
   onUpdateTeacherRole,
@@ -84,10 +98,17 @@ export function AdminView({
   onBulkImportMasterStudents,
   onDeleteMasterStudent,
   onSeedMasterData,
+  onExecuteRestore,
+  onBackupConfigChanged,
+  onSyncRppMetadata,
   notify,
 }: AdminViewProps) {
-  const [section, setSection] = useState<'teachers' | 'master' | 'settings' | 'logs'>(initialSection);
+  const [section, setSection] = useState<'teachers' | 'master' | 'settings' | 'logs' | 'storage'>(initialSection);
   const [roleFilter, setRoleFilter] = useState<'ALL' | UserRole>('ALL');
+
+  useEffect(() => {
+    setSection(initialSection);
+  }, [initialSection]);
 
   // Global Settings state
   const [regMode, setRegMode] = useState<RegistrationMode>(snapshot.settings.registrationMode);
@@ -744,6 +765,7 @@ export function AdminView({
           [
             { id: 'teachers', label: 'Manajemen Guru & BK' },
             { id: 'master', label: `Data Master Siswa (${masterClasses.length})` },
+            { id: 'storage', label: 'Simpan Data & Drive' },
             { id: 'settings', label: 'Pengaturan Global' },
             { id: 'logs', label: `Audit Log (${snapshot.auditLogs.length})` },
           ] as const
@@ -1700,6 +1722,26 @@ export function AdminView({
             )}
           </div>
         </div>
+      )}
+
+      {section === 'storage' && currentUser.role === 'admin' && (
+        <DataSaveView
+          user={currentUser}
+          mode={mode}
+          online={online}
+          snapshot={snapshot}
+          onExecuteRestore={
+            onExecuteRestore ||
+            (async () => ({
+              ok: false,
+              restoredCount: 0,
+              message: 'Fitur pemulihan belum tersedia pada sesi ini.',
+            }))
+          }
+          onBackupConfigChanged={onBackupConfigChanged}
+          onSyncRppMetadata={onSyncRppMetadata}
+          notify={notify}
+        />
       )}
 
       {/* Master Class Modal */}

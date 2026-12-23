@@ -26,6 +26,7 @@ import type {
   LearningObjective,
   LessonPlan,
   SchoolCalendar,
+  SchoolBackupConfig,
   SchoolClass,
   Semester,
   StudentGrade,
@@ -130,6 +131,7 @@ interface AdministrasiGuruHubProps {
   onDeleteArchive: (id: string) => Promise<void>;
   onUseTemplate: (tpl: DocumentTemplate) => Promise<void>;
   onDeleteTemplate: (id: string) => Promise<void>;
+  schoolBackupConfig?: SchoolBackupConfig | null;
   notify: (type: 'success' | 'error' | 'info' | 'warning', msg: string) => void;
 }
 
@@ -189,6 +191,7 @@ export function AdministrasiGuruHub({
   onDeleteArchive,
   onUseTemplate,
   onDeleteTemplate,
+  schoolBackupConfig,
   notify,
 }: AdministrasiGuruHubProps) {
   const [subTab, setSubTab] = useState<AdminGuruTab>('dashboard');
@@ -752,6 +755,7 @@ export function AdministrasiGuruHub({
           onSaveTemplateFromRpp={onSaveTemplateFromRpp}
           onNavigateToTp={onNavigateToTp}
           onOpenCpTpAtp={() => setSubTab('cp_tp_atp')}
+          schoolBackupConfig={schoolBackupConfig}
           notify={notify}
         />
       )}
