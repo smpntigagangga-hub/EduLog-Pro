@@ -568,6 +568,15 @@ export default async (req) => {
             'Rubrik presentasi tidak diaktifkan karena TP yang dipilih tidak secara eksplisit menuntut keterampilan berbicara/presentasi lisan.';
         }
       }
+      if (moduleKey === 'lkpd' && parsed?.workspaceTable && Array.isArray(parsed.workspaceTable.rows)) {
+        parsed.workspaceTable.rows = parsed.workspaceTable.rows.map((row) =>
+          Array.isArray(row)
+            ? { cells: row.map((cell) => String(cell ?? '')) }
+            : row && typeof row === 'object' && Array.isArray(row.cells)
+              ? { cells: row.cells.map((cell) => String(cell ?? '')) }
+              : { cells: [] },
+        );
+      }
       if (moduleKey === 'alignment') {
         parsed.checkedAt = new Date().toISOString();
         parsed.engine = 'ai';

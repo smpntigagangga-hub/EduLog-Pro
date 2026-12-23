@@ -679,8 +679,11 @@ export function pushModuleHistory(
     engine,
     snapshot,
   };
-  // Keep latest 5 snapshots per module to respect Firestore 1 MiB document size
-  const nextHistory = [entry, ...prevHistory].slice(0, 5);
+  // Keep latest 3 sanitized snapshots per module to respect Firestore 1 MiB document size
+  const nextHistory = [entry, ...prevHistory].slice(0, 3).map((item) => ({
+    ...item,
+    snapshot: sanitizeNestedValueForFirestore(item.snapshot),
+  }));
   return {
     ...rpmData,
     moduleMeta: {
@@ -1253,10 +1256,51 @@ export function sanitizeLessonPlanForFirestore(
     : undefined;
 
   // Keep only at most 20 top-level keys inside rpmData to obey Firestore rule `rpmData.size() <= 20`
-  let safeRpmData = plan.rpmData;
+  // AND recursively remove nested arrays / undefined / NaN so Firestore never throws `invalid-argument`.
+  let safeRpmData: RpmModularData | undefined = plan.rpmData;
   if (safeRpmData && typeof safeRpmData === 'object') {
-    const entries = Object.entries(safeRpmData).filter(([, v]) => v !== undefined).slice(0, 20);
-    safeRpmData = Object.fromEntries(entries) as RpmModularData;
+    const entries = Object.entries(safeRpmData)
+      .filter(([, v]) => v !== undefined)
+      .slice(0, 20);
+    const rebuilt = Object.fromEntries(entries) as RpmModularData;
+    if (rebuilt.lkpd?.workspaceTable) {
+      rebuilt.lkpd = {
+        ...rebuilt.lkpd,
+        workspaceTable: {
+          ...rebuilt.lkpd.workspaceTable,
+          rows: toFirestoreSafeTableRows(rebuilt.lkpd.workspaceTable.rows),
+        },
+      };
+    }
+    safeRpmData = sanitizeNestedValueForFirestore(rebuilt);
+
+    // Guard total rpmData size under ~750 KiB (Firestore document hard limit is 1 MiB).
+    // Only trims oldest revision history snapshots; never removes active RPP/RPM content modules.
+    try {
+      const approxBytes = (obj: unknown) => JSON.stringify(obj)?.length || 0;
+      if (approxBytes(safeRpmData) > 750_000 && safeRpmData.moduleMeta) {
+        const metaCopy = { ...safeRpmData.moduleMeta };
+        (Object.keys(metaCopy) as RpmModuleKey[]).forEach((mk) => {
+          const entry = metaCopy[mk];
+          if (entry?.history && entry.history.length > 1) {
+            metaCopy[mk] = { ...entry, history: entry.history.slice(0, 1) };
+          }
+        });
+        safeRpmData = { ...safeRpmData, moduleMeta: metaCopy };
+      }
+      if (approxBytes(safeRpmData) > 850_000 && safeRpmData.moduleMeta) {
+        const metaCopy = { ...safeRpmData.moduleMeta };
+        (Object.keys(metaCopy) as RpmModuleKey[]).forEach((mk) => {
+          const entry = metaCopy[mk];
+          if (entry?.history) {
+            metaCopy[mk] = { ...entry, history: [] };
+          }
+        });
+        safeRpmData = { ...safeRpmData, moduleMeta: metaCopy };
+      }
+    } catch {
+      // ignore serialization check failure
+    }
   }
 
   return {
@@ -1315,4 +1359,67 @@ export function sanitizeLessonPlanForFirestore(
     updatedAt: safeIso(plan.updatedAt || now),
   };
 }
+
+/**
+ * Converts either Firestore-safe row objects (`{ cells: string[] }`) or legacy nested arrays
+ * (`string[][]`) into plain `string[][]` for rendering in UI tables and print/Word exports.
+ */
+export function normalizeWorkspaceTableRows(
+  rows?: Array<{ cells: string[] } | string[]>,
+): string[][] {
+  if (!Array.isArray(rows)) return [];
+  return rows.map((row) => {
+    if (Array.isArray(row)) {
+      return row.map((cell) => String(cell ?? ''));
+    }
+    if (row && typeof row === 'object' && Array.isArray((row as { cells?: unknown }).cells)) {
+      return (row as { cells: unknown[] }).cells.map((cell) => String(cell ?? ''));
+    }
+    return [];
+  });
+}
+
+/**
+ * Converts LKPD table rows into Firestore-safe objects (`{ cells: string[] }[]`)
+ * because Cloud Firestore strictly rejects nested arrays (`Array<Array<T>>`).
+ */
+export function toFirestoreSafeTableRows(
+  rows?: Array<{ cells: string[] } | string[]>,
+): Array<{ cells: string[] }> {
+  return normalizeWorkspaceTableRows(rows).map((cells) => ({ cells }));
+}
+
+/**
+ * Recursively sanitizes any JS value before sending to Cloud Firestore:
+ * - removes `undefined` keys from objects and `undefined` elements from arrays
+ * - converts non-finite numbers (`NaN`, `Infinity`) to `0`
+ * - wraps any array-inside-array into `{ cells: [...] }` to eliminate nested arrays everywhere
+ */
+export function sanitizeNestedValueForFirestore<T>(value: T): T {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'number') {
+    return (Number.isFinite(value) ? value : 0) as unknown as T;
+  }
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => {
+        if (Array.isArray(item)) {
+          return { cells: sanitizeNestedValueForFirestore(item) };
+        }
+        return sanitizeNestedValueForFirestore(item);
+      }) as unknown as T;
+  }
+  if (typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = sanitizeNestedValueForFirestore(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
 

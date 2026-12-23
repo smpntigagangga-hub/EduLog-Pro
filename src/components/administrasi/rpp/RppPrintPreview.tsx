@@ -1,7 +1,11 @@
 import { Printer, FileDown, CheckCircle2, AlertTriangle, Info } from 'lucide-react';
 import type { LearningObjective, LessonPlan, UserProfile } from '../../../types/edulog';
 import { escapeHtml, printDocumentWithLetterhead, renderHtmlLines } from '../../../utils/adminExport';
-import { computeTimeBalance, getLearningModelSpec } from '../../../utils/rppModels';
+import {
+  computeTimeBalance,
+  getLearningModelSpec,
+  normalizeWorkspaceTableRows,
+} from '../../../utils/rppModels';
 
 export type PrintPackageOption = 'rpp_only' | 'rpp_lkpd' | 'rpp_assessment' | 'full_package';
 
@@ -212,7 +216,7 @@ export function buildRppPrintableHtml(
           <p style="font-size:11px;margin:8px 0 4px;"><strong>${escapeHtml(lkpd.workspaceTable.title)}</strong></p>
           <table style="width:100%;border-collapse:collapse;font-size:10.5px;">
             <thead><tr style="background:#f1f5f9;">${lkpd.workspaceTable.columns.map((c) => `<th>${escapeHtml(c)}</th>`).join('')}</tr></thead>
-            <tbody>${(lkpd.workspaceTable.rows || []).map((r) => `<tr>${r.map((cell) => `<td style="min-height:26px;height:28px;">${escapeHtml(cell)}</td>`).join('')}</tr>`).join('')}</tbody>
+            <tbody>${normalizeWorkspaceTableRows(lkpd.workspaceTable.rows).map((r) => `<tr>${r.map((cell) => `<td style="min-height:26px;height:28px;">${escapeHtml(cell)}</td>`).join('')}</tr>`).join('')}</tbody>
           </table>
         ` : ''}
         <p style="font-size:11px;margin:8px 0 4px;"><strong>Produk / Hasil Akhir:</strong> ${escapeHtml(lkpd.expectedProduct)}</p>

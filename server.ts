@@ -2622,6 +2622,24 @@ async function startServer() {
         };
       }
 
+      // Normalize LKPD table rows into Firestore-safe objects ({ cells: string[] }[])
+      if (
+        moduleKey === 'lkpd' &&
+        parsed.workspaceTable &&
+        typeof parsed.workspaceTable === 'object'
+      ) {
+        const wt = parsed.workspaceTable as Record<string, unknown>;
+        if (Array.isArray(wt.rows)) {
+          wt.rows = wt.rows.map((row) =>
+            Array.isArray(row)
+              ? { cells: row.map((cell) => String(cell ?? '')) }
+              : row && typeof row === 'object' && Array.isArray((row as { cells?: unknown }).cells)
+                ? { cells: (row as { cells: unknown[] }).cells.map((cell) => String(cell ?? '')) }
+                : { cells: [] },
+          );
+        }
+      }
+
       // assessment & lkpd return structured JSON directly matching schema
       return { ok: true, statusCode: 200, data: parsed };
     });

@@ -139,7 +139,13 @@ export function formatSaveErrorMessage(error: unknown, fallback: string): string
   if (code === 'resource-exhausted' || /resource-exhausted|Quota exceeded/i.test(raw)) {
     return 'Kuota penyimpanan database harian sementara penuh. Draf Anda tetap disimpan di perangkat; silakan coba kembali nanti.';
   }
-  if (code === 'invalid-argument' || /invalid-argument|exceeds the maximum|too large/i.test(raw)) {
+  if (code === 'invalid-argument' || /invalid-argument|exceeds the maximum|too large|nested arrays|unsupported field value/i.test(raw)) {
+    if (/nested arrays/i.test(raw)) {
+      return 'Ada struktur tabel bersarang (nested array) yang tidak didukung database. Draf lokal tetap aman — coba tekan Simpan Dokumen lagi setelah pembaruan.';
+    }
+    if (/unsupported field value|invalid data/i.test(raw)) {
+      return 'Ada format nilai data yang tidak didukung database. Draf lokal tetap aman — coba simpan ulang atau periksa kolom yang baru diubah.';
+    }
     return 'Format atau ukuran data melewati batas penyimpanan database. Draf lokal tetap aman — ringkas teks yang terlalu panjang lalu coba simpan lagi.';
   }
   if (code === 'failed-precondition' || code === 'deadline-exceeded') {

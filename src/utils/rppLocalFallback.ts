@@ -445,9 +445,9 @@ export function generateLkpdLocally(ctx: RppModuleGenContext): RpmLkpdModule {
       title: `Tabel Kerja Analisis — ${matLabel}`,
       columns: ['No', 'Aspek / Pertanyaan Kunci', 'Temuan / Bukti', 'Penjelasan Kelompok'],
       rows: [
-        ['1', 'Informasi / konsep utama', '', ''],
-        ['2', 'Bukti atau contoh kontekstual', '', ''],
-        ['3', 'Kesimpulan / solusi yang diajukan', '', ''],
+        { cells: ['1', 'Informasi / konsep utama', '', ''] },
+        { cells: ['2', 'Bukti atau contoh kontekstual', '', ''] },
+        { cells: ['3', 'Kesimpulan / solusi yang diajukan', '', ''] },
       ],
     },
     expectedProduct:

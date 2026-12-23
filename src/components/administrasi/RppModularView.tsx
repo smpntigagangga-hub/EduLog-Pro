@@ -68,6 +68,7 @@ import {
   pushModuleHistory,
   resolvePhaseFromGradeLevel,
   syncRpmToFlatLessonPlanFields,
+  toFirestoreSafeTableRows,
   type GradeLevel,
   type MaterialElementLink,
 } from '../../utils/rppModels';
@@ -560,7 +561,8 @@ export function RppModularView({
       engine: 'ai' | 'local',
       result: unknown,
     ) => {
-      if (!draft) return;
+      const baseDraft = latestDraftRef.current || draft;
+      if (!baseDraft) return;
       const labels: Record<string, string> = {
         design: 'Desain Pembelajaran',
         experience: 'Pengalaman Belajar',
@@ -569,7 +571,7 @@ export function RppModularView({
         rubric: 'Rubrik Penilaian',
         alignment: 'Validasi Keselarasan',
       };
-      const rpmPrev: RpmModularData = draft.rpmData || {};
+      const rpmPrev: RpmModularData = baseDraft.rpmData || {};
       const snapshotToSave =
         moduleKey === 'design'
           ? rpmPrev.learningDesign
@@ -605,7 +607,16 @@ export function RppModularView({
       } else if (moduleKey === 'assessment') {
         nextRpm.assessmentModule = result as RpmAssessmentModule;
       } else if (moduleKey === 'lkpd') {
-        nextRpm.lkpd = result as RpmLkpdModule;
+        const lkpdRaw = result as RpmLkpdModule;
+        nextRpm.lkpd = lkpdRaw?.workspaceTable
+          ? {
+              ...lkpdRaw,
+              workspaceTable: {
+                ...lkpdRaw.workspaceTable,
+                rows: toFirestoreSafeTableRows(lkpdRaw.workspaceTable.rows),
+              },
+            }
+          : lkpdRaw;
       } else if (moduleKey === 'rubric') {
         nextRpm.rubric = result as RpmRubricModule;
       } else if (moduleKey === 'alignment') {
@@ -624,18 +635,29 @@ export function RppModularView({
         },
       };
 
-      const nextPlan: LessonPlan = { ...draft, rpmData: nextRpm };
+      const nextPlan: LessonPlan = { ...baseDraft, rpmData: nextRpm };
+      editVersionRef.current += 1;
+      latestDraftRef.current = nextPlan;
+      saveDraft(`rpp_${nextPlan.id}`, nextPlan);
       setDraft(nextPlan);
-      await persistDraft(
+      const ok = await persistDraft(
         nextPlan,
         `${engine === 'ai' ? 'AI Gemini' : 'Mode Lokal'} memperbarui modul ${labels[moduleKey]}`,
+        { silent: true },
       );
-      notify(
-        'success',
-        engine === 'ai'
-          ? `Modul ${labels[moduleKey]} berhasil dihasilkan AI dan disimpan.`
-          : `Modul ${labels[moduleKey]} disusun via Mode Lokal (Gratis) dan disimpan.`,
-      );
+      if (ok) {
+        notify(
+          'success',
+          engine === 'ai'
+            ? `Modul ${labels[moduleKey]} berhasil dihasilkan AI dan disimpan.`
+            : `Modul ${labels[moduleKey]} disusun via Mode Lokal (Gratis) dan disimpan.`,
+        );
+      } else {
+        notify(
+          'error',
+          `Modul ${labels[moduleKey]} sudah dibuat di editor & cadangan perangkat, namun belum tersimpan ke database. Periksa pesan error di bagian atas lalu tekan Coba Simpan Lagi.`,
+        );
+      }
     },
     [draft, notify, persistDraft, selectedElementOption],
   );
@@ -697,8 +719,9 @@ export function RppModularView({
   );
 
   const handleSaveSingleModule = async (moduleKey: RpmModuleKey, label: string) => {
-    if (!draft) return;
-    const prevRpm = draft.rpmData || {};
+    const baseDraft = latestDraftRef.current || draft;
+    if (!baseDraft) return;
+    const prevRpm = baseDraft.rpmData || {};
     const snap =
       moduleKey === 'design'
         ? prevRpm.learningDesign
@@ -717,25 +740,34 @@ export function RppModularView({
     const nextRpm = snap
       ? pushModuleHistory(prevRpm, moduleKey, 'manual', `Simpan manual ${label}`, snap)
       : prevRpm;
-    const nextPlan: LessonPlan = { ...draft, rpmData: nextRpm };
+    const nextPlan: LessonPlan = { ...baseDraft, rpmData: nextRpm };
+    editVersionRef.current += 1;
+    latestDraftRef.current = nextPlan;
+    saveDraft(`rpp_${nextPlan.id}`, nextPlan);
+    setDraft(nextPlan);
     setIsEditingMap((m) => ({ ...m, [moduleKey]: false }));
-    const ok = await persistDraft(nextPlan, `Menyimpan modul ${label}`);
-    if (ok !== false) notify('success', `Modul ${label} disimpan.`);
+    const ok = await persistDraft(nextPlan, `Menyimpan modul ${label}`, { silent: true });
+    if (ok) {
+      notify('success', `Modul ${label} disimpan.`);
+    } else {
+      notify('error', `Modul ${label} belum tersimpan ke database. Draf lokal tetap aman — silakan tekan Coba Simpan Lagi.`);
+    }
   };
 
   const handleResetSingleModule = async (moduleKey: Exclude<RpmModuleKey, 'identity'>, label: string) => {
-    if (!draft) return;
-    const nextRpm: RpmModularData = { ...(draft.rpmData || {}) };
+    const baseDraft = latestDraftRef.current || draft;
+    if (!baseDraft) return;
+    const nextRpm: RpmModularData = { ...(baseDraft.rpmData || {}) };
     if (moduleKey === 'design') {
       nextRpm.learningDesign = createEmptyRpmData({
         schoolName: nextRpm.schoolName || user.schoolName,
         teacherName: nextRpm.teacherName || user.fullName,
-        totalMinutes: draft.totalMinutes || 80,
+        totalMinutes: baseDraft.totalMinutes || 80,
       }).learningDesign;
     } else if (moduleKey === 'experience') {
       nextRpm.learningExperience = buildEmptyExperienceForModel(
         nextRpm.learningDesign?.selectedModel || 'PBL',
-        draft.totalMinutes || 80,
+        baseDraft.totalMinutes || 80,
         selectedTps.map((t) => t.code),
       );
     } else if (moduleKey === 'assessment') {
@@ -747,28 +779,54 @@ export function RppModularView({
     } else if (moduleKey === 'alignment') {
       delete nextRpm.alignmentReport;
     }
-    const nextPlan: LessonPlan = { ...draft, rpmData: nextRpm };
+    const nextPlan: LessonPlan = { ...baseDraft, rpmData: nextRpm };
+    editVersionRef.current += 1;
+    latestDraftRef.current = nextPlan;
+    saveDraft(`rpp_${nextPlan.id}`, nextPlan);
     setDraft(nextPlan);
-    await persistDraft(nextPlan, `Reset modul ${label}`);
-    notify('info', `Modul ${label} direset. Modul lainnya tetap aman.`);
+    const ok = await persistDraft(nextPlan, `Reset modul ${label}`, { silent: true });
+    if (ok) {
+      notify('info', `Modul ${label} direset. Modul lainnya tetap aman.`);
+    } else {
+      notify('error', `Modul ${label} direset di editor, namun belum tersimpan ke database.`);
+    }
   };
 
   const handleRestoreVersion = async (
     moduleKey: Exclude<RpmModuleKey, 'identity'>,
     entry: RpmModuleHistoryEntry,
   ) => {
-    if (!draft) return;
-    const nextRpm: RpmModularData = { ...(draft.rpmData || {}) };
+    const baseDraft = latestDraftRef.current || draft;
+    if (!baseDraft) return;
+    const nextRpm: RpmModularData = { ...(baseDraft.rpmData || {}) };
     if (moduleKey === 'design') nextRpm.learningDesign = entry.snapshot as RpmLearningDesign;
     if (moduleKey === 'experience') nextRpm.learningExperience = entry.snapshot as RpmLearningExperience;
     if (moduleKey === 'assessment') nextRpm.assessmentModule = entry.snapshot as RpmAssessmentModule;
-    if (moduleKey === 'lkpd') nextRpm.lkpd = entry.snapshot as RpmLkpdModule;
+    if (moduleKey === 'lkpd') {
+      const lkpdSnap = entry.snapshot as RpmLkpdModule;
+      nextRpm.lkpd = lkpdSnap?.workspaceTable
+        ? {
+            ...lkpdSnap,
+            workspaceTable: {
+              ...lkpdSnap.workspaceTable,
+              rows: toFirestoreSafeTableRows(lkpdSnap.workspaceTable.rows),
+            },
+          }
+        : lkpdSnap;
+    }
     if (moduleKey === 'rubric') nextRpm.rubric = entry.snapshot as RpmRubricModule;
     if (moduleKey === 'alignment') nextRpm.alignmentReport = entry.snapshot as RpmAlignmentReport;
-    const nextPlan: LessonPlan = { ...draft, rpmData: nextRpm };
+    const nextPlan: LessonPlan = { ...baseDraft, rpmData: nextRpm };
+    editVersionRef.current += 1;
+    latestDraftRef.current = nextPlan;
+    saveDraft(`rpp_${nextPlan.id}`, nextPlan);
     setDraft(nextPlan);
-    await persistDraft(nextPlan, `Memulihkan versi modul ${moduleKey}`);
-    notify('success', 'Versi modul sebelumnya berhasil dipulihkan.');
+    const ok = await persistDraft(nextPlan, `Memulihkan versi modul ${moduleKey}`, { silent: true });
+    if (ok) {
+      notify('success', 'Versi modul sebelumnya berhasil dipulihkan.');
+    } else {
+      notify('error', 'Versi dipulihkan di editor, namun belum tersimpan ke database.');
+    }
   };
 
   if (viewMode === 'dashboard' || !draft) {

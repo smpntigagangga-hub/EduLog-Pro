@@ -643,7 +643,7 @@ export interface RpmLkpdModule {
   workspaceTable: {
     title: string;
     columns: string[];
-    rows: string[][];
+    rows: Array<{ cells: string[] } | string[]>;
   };
   expectedProduct: string;
   studentReflection: string[];

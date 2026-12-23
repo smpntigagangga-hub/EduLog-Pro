@@ -846,7 +846,9 @@ export function getActiveTpsForMatrixRow(
 
 export function stripUndefinedForFirestore<T>(value: T): T {
   if (Array.isArray(value)) {
-    return value.map((item) => stripUndefinedForFirestore(item)) as unknown as T;
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedForFirestore(item)) as unknown as T;
   }
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};

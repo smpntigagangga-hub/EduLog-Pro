@@ -26,6 +26,7 @@ import {
   calculateRubricWeightTotal,
   computeTimeBalance,
   normalizeExperienceMinutes,
+  normalizeWorkspaceTableRows,
 } from '../../../utils/rppModels';
 import { RppSectionShell } from './RppSectionShell';
 
@@ -808,7 +809,7 @@ export function LkpdStagePanel({
                       </tr>
                     </thead>
                     <tbody>
-                      {lkpd.workspaceTable.rows.map((r, rIdx) => (
+                      {normalizeWorkspaceTableRows(lkpd.workspaceTable.rows).map((r, rIdx) => (
                         <tr key={rIdx}>
                           {r.map((cell, cIdx) => (
                             <td key={cIdx} className="p-2 border border-slate-300 h-9 text-slate-700">{cell}</td>
