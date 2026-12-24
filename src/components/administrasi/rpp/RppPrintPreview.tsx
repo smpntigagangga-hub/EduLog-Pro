@@ -84,7 +84,7 @@ export function buildRppPrintableHtml(
           <tr><td style="width:180px;"><strong>Satuan Pendidikan</strong></td><td style="width:10px;">:</td><td>${escapeHtml(rpm.schoolName || '-')}</td><td style="width:140px;"><strong>Tahun Pelajaran</strong></td><td style="width:10px;">:</td><td>${escapeHtml(plan.academicYear)}</td></tr>
           <tr><td><strong>Nama Guru / NIP</strong></td><td>:</td><td>${escapeHtml(rpm.teacherName || '-')}${rpm.teacherNip ? ` / NIP ${escapeHtml(rpm.teacherNip)}` : ''}</td><td><strong>Semester</strong></td><td>:</td><td>${escapeHtml(plan.semester)}</td></tr>
           <tr><td><strong>Mata Pelajaran</strong></td><td>:</td><td>${escapeHtml(plan.subject)}</td><td><strong>Fase / Kelas</strong></td><td>:</td><td>Fase ${escapeHtml(plan.phase)} / ${escapeHtml(plan.className ? `Kelas ${plan.className.replace(/^kelas\s+/i, '')}` : '-')}</td></tr>
-          <tr><td><strong>Elemen</strong></td><td>:</td><td>${escapeHtml(plan.element || '-')}</td><td><strong>Alokasi Waktu</strong></td><td>:</td><td>${escapeHtml(plan.timeAllocation)} (${plan.meetingCount} pertemuan)</td></tr>
+          <tr><td><strong>Elemen</strong></td><td>:</td><td>${escapeHtml(plan.element || '-')}</td><td><strong>Alokasi Waktu</strong></td><td>:</td><td>${escapeHtml(plan.timeAllocation)}${/pertemuan/i.test(plan.timeAllocation || '') ? '' : ` (${plan.meetingCount} pertemuan)`}</td></tr>
           <tr><td><strong>Materi Pembelajaran</strong></td><td>:</td><td colspan="4">${escapeHtml((plan.materialNames || []).join(', ') || plan.unitName || plan.title)}</td></tr>
           <tr><td><strong>Dimensi Profil Lulusan</strong></td><td>:</td><td colspan="4">${escapeHtml((plan.graduateDimensions || []).join(', ') || plan.p5Profile || '-')}</td></tr>
         </table>
@@ -97,6 +97,7 @@ export function buildRppPrintableHtml(
         ${selectedTps.length > 0 ? selectedTps.map((tp) => `<li><strong>${escapeHtml(tp.code)}:</strong> ${escapeHtml(tp.description)}</li>`).join('') : '<li>Belum ada TP terpilih.</li>'}
       </ul>
       ${design?.atpSteps?.length ? `<p style="margin:4px 0 2px;"><strong>Alur Tujuan Pembelajaran (ATP):</strong></p><ol style="margin:0 0 6px 18px;padding:0;">${design.atpSteps.map((a) => `<li>${escapeHtml(a.label)}</li>`).join('')}</ol>` : ''}
+      ${rpm.stimulus?.content ? `<div style="background:#eef2ff;border:1px solid #c7d2fe;border-left:4px solid #4f46e5;padding:8px 10px;margin:8px 0;font-size:11px;"><strong>Stimulus Pembelajaran${rpm.stimulus.title ? `: ${escapeHtml(rpm.stimulus.title)}` : ''}</strong><div style="margin-top:4px;">${renderHtmlLines(rpm.stimulus.content)}</div></div>` : ''}
 
       <h3 style="margin:12px 0 4px;font-size:12.5px;background:#ecfdf5;border-left:4px solid #059669;padding:4px 8px;">C. DESAIN PEMBELAJARAN</h3>
       <table style="width:100%;border-collapse:collapse;font-size:11px;">

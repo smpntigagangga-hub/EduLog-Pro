@@ -2419,6 +2419,88 @@ async function startServer() {
     });
   }
 
+  const RPP_STIMULUS_SCHEMA: Record<string, unknown> = {
+    type: 'object',
+    properties: {
+      content: {
+        type: 'string',
+        description:
+          'Teks stimulus pembelajaran yang kaya, kontekstual, otentik bagi siswa Indonesia, siap digunakan sebagai bahan ajar, pemantik diskusi, dan acuan LKPD (2–4 paragraf ringkas, tidak memakai markdown ** atau #).',
+      },
+    },
+    required: ['content'],
+  };
+
+  app.post('/api/rpp/generate-stimulus/start', express.json({ limit: '128kb' }), (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const title = String(body.title ?? '').trim().slice(0, 200);
+    const brief = String(body.brief ?? '').trim().slice(0, 1500);
+    if (!title && !brief) {
+      res.status(400).json({ error: 'Isi judul atau gambaran singkat stimulus terlebih dahulu.' });
+      return;
+    }
+    const subject = String(body.subject ?? '').trim().slice(0, 120);
+    const className = String(body.className ?? '').trim().slice(0, 60);
+    const materialNames = (Array.isArray(body.materialNames) ? body.materialNames : [])
+      .map((m) => String(m ?? '').trim().slice(0, 120))
+      .filter(Boolean)
+      .slice(0, 10);
+    const tps = (Array.isArray(body.tps) ? body.tps : [])
+      .slice(0, 15)
+      .map((t) => {
+        const o = (t || {}) as Record<string, unknown>;
+        return `${String(o.code ?? '').trim()}: ${String(o.description ?? '').trim()}`.slice(0, 400);
+      })
+      .filter((s) => s.length > 2);
+
+    startTpAtpJob(res, async (ai) => {
+      const variationId = crypto.randomUUID();
+      const interaction = await callFastGemini(ai, {
+        model: 'gemini-helium',
+        generation_config: { thinking_level: 'low' },
+        system_instruction: [
+          'Anda adalah penulis bahan ajar dan pakar Kurikulum Merdeka EduLog Pro.',
+          'Tugas: Kembangkan STIMULUS PEMBELAJARAN berbahasa Indonesia yang hidup, kontekstual, dekat dengan pengalaman peserta didik di Indonesia, dan selaras dengan materi/TP.',
+          'ATURAN:',
+          '- Gunakan judul dan gambaran singkat guru sebagai inti cerita/fakta/fenomena.',
+          '- Tulis 2–4 paragraf utuh (sekitar 160–320 kata) yang menggugah rasa ingin tahu, bernalar kritis, dan siap dipakai di kegiatan awal maupun LKPD.',
+          '- Gunakan bahasa yang sesuai jenjang kelas siswa, tanpa simbol markdown seperti ** atau #.',
+          `- ID variasi real-time: ${variationId}. Buat kalimat orisinal dan tidak klise.`,
+        ].join('\n'),
+        input: JSON.stringify({
+          title: title || 'Stimulus Pembelajaran',
+          brief,
+          subject,
+          className,
+          materialNames,
+          tps,
+          variationSeed: variationId,
+        }),
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: RPP_STIMULUS_SCHEMA,
+        },
+      });
+      const rawJson = (interaction.output_text || '').trim();
+      if (!rawJson) {
+        return { ok: false, statusCode: 502, error: 'AI tidak mengembalikan teks stimulus. Silakan coba lagi.' };
+      }
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(rawJson) as Record<string, unknown>;
+      } catch {
+        return { ok: false, statusCode: 502, error: 'Respons AI stimulus tidak valid. Silakan coba lagi.' };
+      }
+      const content = String(parsed.content ?? '').trim();
+      if (!content) {
+        return { ok: false, statusCode: 502, error: 'Teks stimulus AI kosong. Silakan coba lagi.' };
+      }
+      return { ok: true, statusCode: 200, data: { content } };
+    });
+  });
+
   app.post('/api/rpp/generate-module/start', express.json({ limit: '512kb' }), (req, res) => {
     const body = (req.body || {}) as Record<string, unknown>;
     const moduleKey = String(body.module ?? '').trim();
@@ -2433,7 +2515,22 @@ async function startServer() {
       .map((x) => String(x ?? '').trim().slice(0, 140))
       .filter(Boolean)
       .slice(0, 10);
-    const totalMinutes = Math.max(20, Math.min(2000, Math.round(Number(ctx.totalMinutes) || 80)));
+    const meetingCount = Math.max(1, Math.min(20, Math.round(Number(ctx.meetingCount) || 1)));
+    const minutesPerJp = Math.max(10, Math.min(120, Math.round(Number(ctx.minutesPerJp) || 40)));
+    const jpPerMeeting = Math.max(
+      1,
+      Math.min(20, Math.round(Number(ctx.jpPerMeeting) || ((Number(ctx.jpCount) || 2) / meetingCount) || 2)),
+    );
+    const totalJp = Math.max(1, Math.round(Number(ctx.jpCount) || jpPerMeeting * meetingCount));
+    const totalMinutes = Math.max(20, Math.min(4000, Math.round(Number(ctx.totalMinutes) || totalJp * minutesPerJp)));
+    const minutesPerMeeting = jpPerMeeting * minutesPerJp;
+    const rawStimulus = (ctx.stimulus && typeof ctx.stimulus === 'object')
+      ? (ctx.stimulus as Record<string, unknown>)
+      : null;
+    const stimulusTitle = String(rawStimulus?.title ?? '').trim().slice(0, 200);
+    const stimulusBrief = String(rawStimulus?.brief ?? '').trim().slice(0, 1000);
+    const stimulusContent = String(rawStimulus?.content ?? '').trim().slice(0, 4000);
+    const hasStimulus = Boolean(stimulusContent || stimulusTitle || stimulusBrief);
 
     const tps = (Array.isArray(ctx.tps) ? ctx.tps : [])
       .slice(0, 20)
@@ -2454,59 +2551,80 @@ async function startServer() {
     }
 
     startTpAtpJob(res, async (ai) => {
+      const meetingRule =
+        meetingCount > 1
+          ? `ATURAN PERTEMUAN (${meetingCount} PERTEMUAN): Seluruh TP ini diajarkan selama ${meetingCount} kali pertemuan (${jpPerMeeting} JP/pertemuan × ${minutesPerJp} menit = ${minutesPerMeeting} menit per pertemuan; total ${totalJp} JP = ${totalMinutes} menit). Wajib rancang alur belajar, pembagian aktivitas, LKPD, asesmen, dan rubrik secara proporsional untuk ${meetingCount} pertemuan (cantumkan label seperti "[Pertemuan 1]", "[Pertemuan 2]", dst. pada langkah-langkah kegiatan agar jelas mana untuk pertemuan ke-1, ke-2, dst.).`
+          : `ATURAN PERTEMUAN: 1 kali pertemuan (${jpPerMeeting} JP × ${minutesPerJp} menit = ${totalMinutes} menit).`;
+
+      const stimulusRule = hasStimulus
+        ? `ATURAN STIMULUS GURU (WAJIB DIINTEGRASIKAN): Guru telah menyiapkan stimulus berjudul "${stimulusTitle || 'Stimulus Utama'}". Gunakan isi/gambaran stimulus ini sebagai jangkar kontekstual utama pada pertanyaan pemantik, kegiatan awal/mengamati, soal LKPD (masukkan atau rujuk stimulus ini di stimulusText), serta asesmen dan rubrik.`
+        : '';
+
       const moduleInstructions: Record<string, string> = {
         design: [
           'Anda adalah pakar desain pembelajaran Kurikulum Merdeka dan Pembelajaran Mendalam (Deep Learning).',
-          'Tugas: Susun modul DESAIN PEMBELAJARAN (Praktik Pedagogis, Kemitraan, Lingkungan, Pemanfaatan Digital, Media, Diferensiasi, Pertanyaan Pemantik, Pengetahuan Awal, dan Rekomendasi Dimensi Profil Lulusan).',
+          'Tugas: Susun Desain Pembelajaran (Praktik Pedagogis, Kemitraan, Lingkungan, Pemanfaatan Digital, Media, Diferensiasi, Pertanyaan Pemantik, Pengetahuan Awal, dan Rekomendasi Dimensi Profil Lulusan).',
+          meetingRule,
+          stimulusRule,
           'ATURAN KETAT:',
           '1. Nilai apakah `selectedModel` cocok dengan kata kerja operasional (KKO) dan produk pada `tps`. Jika kurang cocok, isi `modelFitStatus: "perlu_penyesuaian"`, jelaskan secara jujur di `modelWarning`, dan usulkan model alternatif di `suggestedAlternativeModel`.',
           '2. Gunakan istilah 8 Dimensi Profil Lulusan resmi: "Keimanan dan Ketakwaan terhadap Tuhan YME", "Kewargaan", "Penalaran Kritis", "Kreativitas", "Kolaborasi", "Kemandirian", "Kesehatan", "Komunikasi". Rekomendasikan hanya 2–4 dimensi yang PALING relevan (jangan pilih semua 8).',
           '3. Pemanfaatan digital harus bersifat opsional/realistis (tetap jalan jika fasilitas minim).',
           '4. Bahasa Indonesia formal, konkret, langsung dapat dipakai guru SMP/SD/SMA.',
-        ].join('\n'),
+        ].filter(Boolean).join('\n'),
         experience: [
           'Anda adalah praktisi Pembelajaran Mendalam (Mindful, Meaningful, Joyful) untuk EduLog Pro.',
           'Tugas: Susun modul PENGALAMAN BELAJAR operasional dalam 3 fase wajib: `memahami` (Pendahuluan), `mengaplikasi` (Kegiatan Inti), dan `merefleksi` (Penutup).',
-          `ATURAN SINTAKS: Fase \`mengaplikasi\` WAJIB mengikuti urutan sintaks model "${selectedModel === 'Lainnya' ? customModelName || 'Model Kustom' : selectedModel}" yang diberikan di \`modelSyntax\` secara PERSIS (satu step per sintaks).`,
+          meetingRule,
+          stimulusRule,
+          `ATURAN SINTAKS: Fase \`mengaplikasi\` WAJIB mengikuti urutan sintaks model "${selectedModel === 'Lainnya' ? customModelName || 'Model Kustom' : selectedModel}" yang diberikan di \`modelSyntax\` secara PERSIS (satu step per sintaks). Jika lebih dari 1 pertemuan, distribusikan sintaks tersebut secara logis lintas Pertemuan 1..${meetingCount} dan beri penanda "[Pertemuan k]" di \`syntaxLabel\` atau awal \`teacherActivity\`.`,
           `ATURAN WAKTU: Total \`durationMinutes\` seluruh step di \`memahami\` + \`mengaplikasi\` + \`merefleksi\` HARUS tepat sama dengan ${totalMinutes} menit.`,
           'ATURAN KUALITAS:',
           '- Tulis `teacherActivity` dan `studentActivity` secara konkret dan operasional (sebut topik materi dan aksi nyata, bukan kalimat klise/generik).',
           '- Integrasikan prinsip Mindful (kesadaran/fokus), Meaningful (konteks nyata/alasan), dan Joyful (interaktif/apresiasi/ice breaking ringan) secara alami.',
           '- Cantumkan tautan `tpLink` (kode TP) dan `assessmentLink` pada setiap langkah.',
           '- Sertakan `teacherReflection` dan `remedialEnrichment` yang aplikatif.',
-        ].join('\n'),
+        ].filter(Boolean).join('\n'),
         assessment: [
           'Anda adalah pakar asesmen autentik Kurikulum Merdeka.',
+          meetingRule,
+          stimulusRule,
           'Tugas: Lakukan ANALISIS ELEMEN setiap TP terlebih dahulu (`tpAnalyses`: kompetensi, objek/materi, aktivitas, produk/unjuk kerja, indikator, bentuk sumatif yang tepat), lalu susun:',
           '1. `diagnostic` (Asesmen Awal): tepat 2–3 pertanyaan lisan pemantik + tujuan + aspek diamati + interpretasi hasil.',
           '2. `formative` (Asesmen Formatif): 3–4 baris tabel observasi proses yang relevan dengan TP dan langkah belajar.',
           '3. `summative` (Asesmen Sumatif): WAJIB selaras dengan kompetensi dominan TP (Menulis→Produk/Karya tertulis, Berbicara→Unjuk kerja lisan/presentasi, Menyimak→Pemahaman simakan, Membaca/Memirsa→Analisis teks). JANGAN otomatis memilih presentasi jika TP tidak menuntut keterampilan berbicara.',
-        ].join('\n'),
+        ].filter(Boolean).join('\n'),
         lkpd: [
           'Anda adalah perancang Lembar Kerja Peserta Didik (LKPD) bermutu tinggi untuk EduLog Pro.',
-          'Tugas: Susun LKPD lengkap 11 komponen sesuai struktur JSON: title, subtitle, objective, studentInstructions, toolsAndMaterials, stimulusText (stimulus kontekstual nyata & kaya, bukan kalimat kosong), activitySteps, tasks (minimal 3 tugas bertahap dari mudah ke HOTS sesuai TP), workspaceTable (tabel kerja siswa siap cetak dengan kolom & baris bermakna), expectedProduct, dan studentReflection (3 pertanyaan refleksi).',
+          meetingRule,
+          stimulusRule,
+          'Tugas: Susun LKPD lengkap 11 komponen sesuai struktur JSON: title, subtitle, objective, studentInstructions, toolsAndMaterials, stimulusText (jika guru sudah menyediakan stimulus, WAJIB gunakan/adaptasi utuh dari stimulus guru tersebut; jangan menggantinya dengan topik lain), activitySteps, tasks (minimal 3 tugas bertahap dari mudah ke HOTS sesuai TP dan pembagian pertemuan bila >1 pertemuan), workspaceTable (tabel kerja siswa siap cetak dengan kolom & baris bermakna), expectedProduct, dan studentReflection (3 pertanyaan refleksi).',
           'Selaraskan langsung dengan TP, materi, dan model pembelajaran yang dipilih guru.',
-        ].join('\n'),
+        ].filter(Boolean).join('\n'),
         rubric: [
           'Anda adalah pakar penilaian rubrik autentik Kurikulum Merdeka.',
+          meetingRule,
+          stimulusRule,
           'Tugas: Susun RUBRIK PENILAIAN skala 1–4 yang spesifik, teramati, dan terukur per indikator (1 Kurang, 2 Cukup, 3 Baik, 4 Sangat Baik).',
           'ATURAN KETAT:',
           '1. Buat 4–5 kriteria `lkpdCriteria` yang mengacu langsung pada TP dan LKPD, dengan deskriptor level 1–4 yang JELAS perbedaannya secara kualitatif/kuantitatif (hindari kalimat malas seperti "baik/sangat baik" tanpa bukti teramati).',
           '2. Total `weightPercent` di `lkpdCriteria` harus berjumlah 100.',
           '3. Set `includePresentationRubric: true` dan isi `presentationCriteria` (bobot total 100) HANYA jika TP secara eksplisit menuntut keterampilan berbicara/presentasi/unjuk kerja lisan. Jika tidak, set `false` dan `presentationCriteria: []` lalu jelaskan alasannya di `presentationRationale`.',
           '4. Cantumkan rumus transparan: "Nilai akhir = (Skor perolehan / Skor maksimal) × 100" di `scoreFormulaNote`.',
-        ].join('\n'),
+        ].filter(Boolean).join('\n'),
         alignment: [
           'Anda adalah auditor kualitas perangkat ajar (Learning Alignment Checker) EduLog Pro.',
+          meetingRule,
+          stimulusRule,
           'Tugas: Periksa secara JUJUR, KRITIS, dan mendalam keselarasan antara:',
           '1. TP → Desain & Model Pembelajaran',
-          '2. Alokasi Waktu → Langkah Pembelajaran',
+          `2. Alokasi Waktu & Jumlah Pertemuan (${meetingCount} pertemuan × ${jpPerMeeting} JP = ${totalJp} JP / ${totalMinutes} menit) → Langkah Pembelajaran`,
           '3. TP → Langkah Pengalaman Belajar',
-          '4. TP → LKPD',
+          '4. TP & Stimulus Guru → LKPD',
           '5. TP → Indikator Asesmen (Awal, Formatif, Sumatif)',
           '6. Asesmen & LKPD → Rubrik Penilaian',
           'ATURAN KEJUJURAN: Beri status "Sesuai" | "Perlu perbaikan" | "Belum terukur". JANGAN pernah memberi "Sesuai" jika ada komponen yang kosong, tidak terukur, keterampilan TP tidak muncul di asesmen/rubrik, atau waktu tidak seimbang.',
-        ].join('\n'),
+        ].filter(Boolean).join('\n'),
       };
 
       const variationId = crypto.randomUUID();
@@ -2524,7 +2642,15 @@ async function startServer() {
         ...ctx,
         tps,
         modelSyntax: modelSyntax.length > 0 ? modelSyntax : undefined,
+        meetingCount,
+        jpPerMeeting,
+        jpCount: totalJp,
+        minutesPerJp,
         totalMinutes,
+        minutesPerMeeting,
+        stimulus: hasStimulus
+          ? { title: stimulusTitle, brief: stimulusBrief, content: stimulusContent }
+          : undefined,
         variationSeed: variationId,
         generatedAt: variationTimestamp,
       });

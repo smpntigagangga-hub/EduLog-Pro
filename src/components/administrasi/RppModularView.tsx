@@ -157,6 +157,7 @@ export function RppModularView({
   const [draft, setDraft] = useState<LessonPlan | null>(null);
   const [isEditingMap, setIsEditingMap] = useState<Record<string, boolean>>({});
   const [generatingKey, setGeneratingKey] = useState<string | null>(null);
+  const [generatingStimulus, setGeneratingStimulus] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [saveState, setSaveState] = useState<'idle' | 'waiting' | 'saving' | 'saved' | 'error'>('idle');
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -682,7 +683,16 @@ export function RppModularView({
     if (!draft) return null;
     const design = draft.rpmData?.learningDesign;
     const selectedModel: RpmModelKey = design?.selectedModel || 'PBL';
-    const totalMinutes = computeTotalMinutes(draft.jpCount || 2, draft.minutesPerJp || defaultMinutesPerJp);
+    const meetingCount = Math.max(1, Math.round(Number(draft.meetingCount) || 1));
+    const minutesPerJp = Math.max(10, Math.round(Number(draft.minutesPerJp) || defaultMinutesPerJp));
+    const jpPerMeeting = Math.max(
+      1,
+      Math.round(Number(draft.rpmData?.jpPerMeeting) || ((Number(draft.jpCount) || 2) / meetingCount) || 2),
+    );
+    const totalJp = Math.max(1, jpPerMeeting * meetingCount);
+    const totalMinutes = computeTotalMinutes(totalJp, minutesPerJp);
+    const stim = draft.rpmData?.stimulus;
+    const hasStimulus = Boolean(stim && (stim.title?.trim() || stim.brief?.trim() || stim.content?.trim()));
     return {
       subject: draft.subject,
       phase: draft.phase,
@@ -703,11 +713,19 @@ export function RppModularView({
         label: a.label,
         element: a.element,
       })),
-      jpCount: draft.jpCount || 2,
-      minutesPerJp: draft.minutesPerJp || defaultMinutesPerJp,
+      jpCount: totalJp,
+      jpPerMeeting,
+      minutesPerJp,
       totalMinutes,
-      meetingCount: draft.meetingCount || 1,
+      meetingCount,
       meetingLabel: draft.meetingNumber,
+      stimulus: hasStimulus && stim
+        ? {
+            title: (stim.title || '').trim(),
+            brief: (stim.brief || '').trim(),
+            content: (stim.content || '').trim(),
+          }
+        : undefined,
       selectedModel,
       customModelName: design?.customModelName,
       graduateDimensions: draft.graduateDimensions || [],
@@ -1140,26 +1158,89 @@ export function RppModularView({
     });
   };
 
-  const handleTimeChange = (jpCount: number, minutesPerJp: number) => {
+  const handleTimeChange = (jpPerMeeting: number, minutesPerJp: number, meetingCount?: number) => {
     mutateDraft((prev) => {
-      const safeJp = Math.max(1, Math.min(40, Math.round(jpCount) || 1));
+      const safeMeetings = Math.max(
+        1,
+        Math.min(20, Math.round(meetingCount ?? prev.meetingCount ?? 1) || 1),
+      );
+      const safeJpPerMeeting = Math.max(1, Math.min(20, Math.round(jpPerMeeting) || 1));
       const safeMin = Math.max(10, Math.min(120, Math.round(minutesPerJp) || 40));
-      const total = computeTotalMinutes(safeJp, safeMin);
+      const totalJp = safeJpPerMeeting * safeMeetings;
+      const total = computeTotalMinutes(totalJp, safeMin);
       const nextExp = prev.rpmData?.learningExperience
         ? normalizeExperienceMinutes(prev.rpmData.learningExperience, total)
         : undefined;
       return {
         ...prev,
-        jpCount: safeJp,
+        meetingCount: safeMeetings,
+        jpCount: totalJp,
         minutesPerJp: safeMin,
         totalMinutes: total,
-        timeAllocation: `${safeJp} JP × ${safeMin} menit (${total} menit)`,
+        timeAllocation:
+          safeMeetings > 1
+            ? `${totalJp} JP × ${safeMin} mnt (${safeMeetings}×${safeJpPerMeeting} JP, ${total} mnt)`
+            : `${totalJp} JP × ${safeMin} menit (${total} menit)`,
         rpmData: {
           ...(prev.rpmData || {}),
+          jpPerMeeting: safeJpPerMeeting,
           learningExperience: nextExp,
         },
       };
     });
+  };
+
+  const handleGenerateStimulus = async () => {
+    const base = latestDraftRef.current || draft;
+    if (!base) return;
+    const title = (base.rpmData?.stimulus?.title || '').trim();
+    const brief = (base.rpmData?.stimulus?.brief || '').trim();
+    if (!title && !brief) {
+      notify('error', 'Isi judul atau gambaran singkat stimulus terlebih dahulu.');
+      return;
+    }
+    setGeneratingStimulus(true);
+    try {
+      const apiRes = await runTpAtpAsyncJob<{ content: string }>(
+        '/api/rpp/generate-stimulus/start',
+        {
+          title,
+          brief,
+          subject: base.subject,
+          className: base.className || '',
+          materialNames: base.materialNames || [],
+          tps: selectedTps.map((t) => ({ code: t.code, description: t.description })),
+        },
+      );
+      if (apiRes.ok && apiRes.data?.content) {
+        mutateDraft((prev) => ({
+          ...prev,
+          rpmData: {
+            ...(prev.rpmData || {}),
+            stimulus: {
+              title: prev.rpmData?.stimulus?.title || title,
+              brief: prev.rpmData?.stimulus?.brief || brief,
+              content: apiRes.data.content,
+              updatedAt: new Date().toISOString(),
+              engine: 'ai',
+            },
+          },
+        }));
+        notify('success', 'Stimulus pembelajaran berhasil dibuat oleh AI Gemini.');
+      } else {
+        notify(
+          'error',
+          `Gagal membuat stimulus AI: ${apiRes.ok ? 'Respons kosong.' : apiRes.error}`,
+        );
+      }
+    } catch (err) {
+      notify(
+        'error',
+        err instanceof Error ? `Gagal menghubungi AI Gemini: ${err.message}` : 'Gagal membuat stimulus AI.',
+      );
+    } finally {
+      setGeneratingStimulus(false);
+    }
   };
 
   const handleSelectGradeLevel = (grade: GradeLevel) => {
@@ -1853,6 +1934,144 @@ export function RppModularView({
               </div>
             )}
           </div>
+
+          {/* F. Stimulus Pembelajaran (Opsional · AI Real-Time) */}
+          <div className="space-y-3 pt-4 border-t border-slate-200">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-bold text-slate-800">
+                  F. Stimulus Pembelajaran (Opsional · AI Real-Time)
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Cukup isi judul dan gambaran singkat, lalu klik Generate Stimulus AI. Stimulus akan dipakai otomatis pada tahap Desain, Pengalaman Belajar, Asesmen, dan LKPD.
+                </p>
+              </div>
+              {draft.rpmData?.stimulus?.content && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    mutateDraft((prev) => ({
+                      ...prev,
+                      rpmData: {
+                        ...(prev.rpmData || {}),
+                        stimulus: undefined,
+                      },
+                    }))
+                  }
+                  className="text-[11px] font-medium text-rose-600 hover:underline cursor-pointer"
+                >
+                  Hapus Stimulus
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              <label className="space-y-1">
+                <span className="font-semibold text-slate-700">Judul Stimulus</span>
+                <input
+                  type="text"
+                  value={draft.rpmData?.stimulus?.title || ''}
+                  onChange={(e) =>
+                    mutateDraft((prev) => ({
+                      ...prev,
+                      rpmData: {
+                        ...(prev.rpmData || {}),
+                        stimulus: {
+                          title: e.target.value,
+                          brief: prev.rpmData?.stimulus?.brief || '',
+                          content: prev.rpmData?.stimulus?.content || '',
+                          engine: prev.rpmData?.stimulus?.engine,
+                          updatedAt: prev.rpmData?.stimulus?.updatedAt,
+                        },
+                      },
+                    }))
+                  }
+                  placeholder="mis. Darurat Sampah Plastik di Sungai Sekitar Sekolah"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="font-semibold text-slate-700">Gambaran Singkat Stimulus</span>
+                <textarea
+                  rows={2}
+                  value={draft.rpmData?.stimulus?.brief || ''}
+                  onChange={(e) =>
+                    mutateDraft((prev) => ({
+                      ...prev,
+                      rpmData: {
+                        ...(prev.rpmData || {}),
+                        stimulus: {
+                          title: prev.rpmData?.stimulus?.title || '',
+                          brief: e.target.value,
+                          content: prev.rpmData?.stimulus?.content || '',
+                          engine: prev.rpmData?.stimulus?.engine,
+                          updatedAt: prev.rpmData?.stimulus?.updatedAt,
+                        },
+                      },
+                    }))
+                  }
+                  placeholder="Ceritakan singkat isu/fenomena/data yang ingin dijadikan bahan stimulus siswa..."
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                />
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={
+                  generatingStimulus ||
+                  (!draft.rpmData?.stimulus?.title?.trim() && !draft.rpmData?.stimulus?.brief?.trim())
+                }
+                onClick={() => void handleGenerateStimulus()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              >
+                {generatingStimulus ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Menyusun Stimulus AI...</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>{draft.rpmData?.stimulus?.content ? 'Generate Ulang Stimulus AI' : 'Generate Stimulus AI'}</span>
+                  </>
+                )}
+              </button>
+              {draft.rpmData?.stimulus?.engine === 'ai' && (
+                <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                  Dihasilkan AI Gemini
+                </span>
+              )}
+            </div>
+
+            {(draft.rpmData?.stimulus?.content || generatingStimulus) && (
+              <label className="block space-y-1 text-xs">
+                <span className="font-semibold text-slate-700">Teks Stimulus Pembelajaran (dapat diedit manual)</span>
+                <textarea
+                  rows={5}
+                  value={draft.rpmData?.stimulus?.content || ''}
+                  onChange={(e) =>
+                    mutateDraft((prev) => ({
+                      ...prev,
+                      rpmData: {
+                        ...(prev.rpmData || {}),
+                        stimulus: {
+                          title: prev.rpmData?.stimulus?.title || '',
+                          brief: prev.rpmData?.stimulus?.brief || '',
+                          content: e.target.value,
+                          engine: 'manual',
+                          updatedAt: new Date().toISOString(),
+                        },
+                      },
+                    }))
+                  }
+                  placeholder="Hasil stimulus AI akan muncul di sini..."
+                  className="w-full px-3 py-2.5 border border-indigo-200 bg-indigo-50/30 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 leading-relaxed"
+                />
+              </label>
+            )}
+          </div>
         </div>
       )}
 
@@ -1913,38 +2132,70 @@ export function RppModularView({
                 className="w-full px-3 py-2 border border-slate-200 rounded-lg"
               />
             </label>
-            <label className="space-y-1">
-              <span className="font-semibold text-slate-700">Jumlah JP</span>
-              <input
-                type="number"
-                min={1}
-                max={40}
-                value={draft.jpCount || 2}
-                onChange={(e) => handleTimeChange(Number(e.target.value), draft.minutesPerJp || defaultMinutesPerJp)}
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="font-semibold text-slate-700">Menit per JP</span>
-              <input
-                type="number"
-                min={10}
-                max={120}
-                value={draft.minutesPerJp || defaultMinutesPerJp}
-                onChange={(e) => handleTimeChange(draft.jpCount || 2, Number(e.target.value))}
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="font-semibold text-slate-700">Total Menit (Otomatis)</span>
-              <input
-                type="text"
-                readOnly
-                value={`${draft.totalMinutes || computeTotalMinutes(draft.jpCount || 2, draft.minutesPerJp || defaultMinutesPerJp)} menit`}
-                className="w-full px-3 py-2 border border-emerald-200 bg-emerald-50 text-emerald-900 font-bold rounded-lg"
-              />
-            </label>
           </div>
+
+          {(() => {
+            const curMeetings = Math.max(1, Math.round(Number(draft.meetingCount) || 1));
+            const curMinPerJp = Math.max(10, Math.round(Number(draft.minutesPerJp) || defaultMinutesPerJp));
+            const curJpPerMeeting = Math.max(
+              1,
+              Math.round(Number(draft.rpmData?.jpPerMeeting) || ((Number(draft.jpCount) || 2) / curMeetings) || 2),
+            );
+            const curTotalJp = curJpPerMeeting * curMeetings;
+            const curTotalMin = computeTotalMinutes(curTotalJp, curMinPerJp);
+            const curMinPerMeeting = curJpPerMeeting * curMinPerJp;
+            return (
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                  <label className="space-y-1">
+                    <span className="font-semibold text-slate-700">JP per Pertemuan</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={curJpPerMeeting}
+                      onChange={(e) => handleTimeChange(Number(e.target.value), curMinPerJp, curMeetings)}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="font-semibold text-slate-700">Jumlah Pertemuan</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={curMeetings}
+                      onChange={(e) => handleTimeChange(curJpPerMeeting, curMinPerJp, Number(e.target.value))}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="font-semibold text-slate-700">Menit per JP</span>
+                    <input
+                      type="number"
+                      min={10}
+                      max={120}
+                      value={curMinPerJp}
+                      onChange={(e) => handleTimeChange(curJpPerMeeting, Number(e.target.value), curMeetings)}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="font-semibold text-slate-700">Total JP &amp; Menit (Otomatis)</span>
+                    <input
+                      type="text"
+                      readOnly
+                      value={`${curTotalJp} JP · ${curTotalMin} menit`}
+                      className="w-full px-3 py-2 border border-emerald-200 bg-emerald-50 text-emerald-900 font-bold rounded-lg"
+                    />
+                  </label>
+                </div>
+                <p className="text-[11px] bg-emerald-50/70 border border-emerald-200 text-emerald-900 rounded-lg px-3 py-2">
+                  Perhitungan otomatis: <strong>{curJpPerMeeting} JP/pertemuan × {curMeetings} pertemuan = {curTotalJp} JP</strong> ({curTotalMin} menit total · {curMinPerMeeting} menit/pertemuan). Seluruh proses AI pada tahap berikutnya akan membagi materi dan aktivitas untuk <strong>{curMeetings} pertemuan</strong>.
+                </p>
+              </div>
+            );
+          })()}
 
           {effectiveWeeksRef && (
             <p className="text-[11px] bg-sky-50 border border-sky-200 text-sky-800 rounded-lg px-3 py-2">

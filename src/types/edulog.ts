@@ -703,6 +703,14 @@ export interface RpmModuleMeta {
   history?: RpmModuleHistoryEntry[];
 }
 
+export interface RpmStimulus {
+  title: string;
+  brief: string;
+  content: string;
+  updatedAt?: string;
+  engine?: 'ai' | 'manual';
+}
+
 export interface RpmModularData {
   workflowStatus?: 'draf' | 'sedang_ai' | 'siap_tinjau' | 'disetujui' | 'perlu_revisi';
   approvedAt?: string;
@@ -711,6 +719,8 @@ export interface RpmModularData {
   schoolName?: string;
   teacherName?: string;
   effectiveWeeksRef?: string;
+  jpPerMeeting?: number;
+  stimulus?: RpmStimulus;
   learningDesign?: RpmLearningDesign;
   learningExperience?: RpmLearningExperience;
   assessmentModule?: RpmAssessmentModule;

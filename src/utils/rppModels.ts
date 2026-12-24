@@ -718,9 +718,13 @@ export function syncRpmToFlatLessonPlanFields(plan: LessonPlan): LessonPlan {
   const rubric = rpm.rubric;
 
   const totalMins = computeTotalMinutes(plan.jpCount || 0, plan.minutesPerJp || 0);
+  const meetings = Math.max(1, Math.round(Number(plan.meetingCount) || 1));
+  const jpPerMeet = Math.max(1, Math.round(Number(rpm.jpPerMeeting) || (plan.jpCount ? plan.jpCount / meetings : 0)));
   const timeAllocation =
     plan.jpCount && plan.minutesPerJp
-      ? `${plan.jpCount} JP × ${plan.minutesPerJp} menit (${totalMins} menit)`
+      ? meetings > 1
+        ? `${plan.jpCount} JP × ${plan.minutesPerJp} mnt (${meetings}×${jpPerMeet} JP, ${totalMins} mnt)`
+        : `${plan.jpCount} JP × ${plan.minutesPerJp} menit (${totalMins} menit)`
       : plan.timeAllocation;
 
   const assessmentTextParts: string[] = [];

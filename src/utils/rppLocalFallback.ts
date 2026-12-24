@@ -32,10 +32,16 @@ export interface RppModuleGenContext {
   tps: Array<{ id: string; code: string; description: string; indicators?: string }>;
   atpSteps: Array<{ label: string; element?: string }>;
   jpCount: number;
+  jpPerMeeting?: number;
   minutesPerJp: number;
   totalMinutes: number;
   meetingCount: number;
   meetingLabel?: string;
+  stimulus?: {
+    title: string;
+    brief: string;
+    content: string;
+  };
   selectedModel: RpmModelKey;
   customModelName?: string;
   graduateDimensions: string[];

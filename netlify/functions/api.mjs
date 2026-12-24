@@ -928,6 +928,67 @@ export default async (req) => {
       });
     }
 
+    // 1c-bis. Real-time AI Stimulus Generator for RPP Tahap 1
+    if (pathname === '/api/rpp/generate-stimulus/start') {
+      const title = String(body.title ?? '').trim().slice(0, 200);
+      const brief = String(body.brief ?? '').trim().slice(0, 1500);
+      if (!title && !brief) {
+        return jsonResponse(req, { error: 'Isi judul atau gambaran singkat stimulus terlebih dahulu.' }, 400);
+      }
+      const subject = String(body.subject ?? '').trim().slice(0, 120);
+      const className = String(body.className ?? '').trim().slice(0, 60);
+      const materialNames = (Array.isArray(body.materialNames) ? body.materialNames : [])
+        .map((m) => String(m ?? '').trim().slice(0, 120))
+        .filter(Boolean)
+        .slice(0, 10);
+      const tps = (Array.isArray(body.tps) ? body.tps : [])
+        .slice(0, 15)
+        .map((t) => `${String(t?.code ?? '').trim()}: ${String(t?.description ?? '').trim()}`.slice(0, 400))
+        .filter((s) => s.length > 2);
+
+      const variationId = crypto.randomUUID();
+      const interaction = await callFastGemini(ai, {
+        model: 'gemini-helium',
+        generation_config: { thinking_level: 'low' },
+        system_instruction: [
+          'Anda adalah penulis bahan ajar dan pakar Kurikulum Merdeka EduLog Pro.',
+          'Tugas: Kembangkan STIMULUS PEMBELAJARAN berbahasa Indonesia yang hidup, kontekstual, dekat dengan pengalaman peserta didik di Indonesia, dan selaras dengan materi/TP.',
+          'ATURAN:',
+          '- Gunakan judul dan gambaran singkat guru sebagai inti cerita/fakta/fenomena.',
+          '- Tulis 2–4 paragraf utuh (sekitar 160–320 kata) yang menggugah rasa ingin tahu, bernalar kritis, dan siap dipakai di kegiatan awal maupun LKPD.',
+          '- Gunakan bahasa yang sesuai jenjang kelas siswa, tanpa simbol markdown seperti ** atau #.',
+          `- ID variasi real-time: ${variationId}. Buat kalimat orisinal dan tidak klise.`,
+        ].join('\n'),
+        input: JSON.stringify({
+          title: title || 'Stimulus Pembelajaran',
+          brief,
+          subject,
+          className,
+          materialNames,
+          tps,
+          variationSeed: variationId,
+        }),
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              content: { type: 'string' },
+            },
+            required: ['content'],
+          },
+        },
+      });
+      const parsed = safeParseJsonObject(interaction.output_text);
+      const content = String(parsed?.content ?? '').trim();
+      if (!content) {
+        return jsonResponse(req, { error: 'Respons AI stimulus belum valid. Silakan coba lagi.' }, 502);
+      }
+      return jsonResponse(req, { status: 'done', result: { content } });
+    }
+
     // 1d. Modular AI RPP/RPM Generator
     if (pathname === '/api/rpp/generate-module/start') {
       const moduleKey = String(body.module ?? '').trim();
@@ -941,20 +1002,37 @@ export default async (req) => {
         return jsonResponse(req, { error: 'Pilih minimal 1 Tujuan Pembelajaran (TP).' }, 400);
       }
       const selectedModel = String(ctx.selectedModel ?? 'PBL').trim();
-      const totalMinutes = Math.max(20, Math.min(2000, Math.round(Number(ctx.totalMinutes) || 80)));
+      const meetingCount = Math.max(1, Math.min(20, Math.round(Number(ctx.meetingCount) || 1)));
+      const minutesPerJp = Math.max(10, Math.min(120, Math.round(Number(ctx.minutesPerJp) || 40)));
+      const jpPerMeeting = Math.max(
+        1,
+        Math.min(20, Math.round(Number(ctx.jpPerMeeting) || ((Number(ctx.jpCount) || 2) / meetingCount) || 2)),
+      );
+      const totalJp = Math.max(1, Math.round(Number(ctx.jpCount) || jpPerMeeting * meetingCount));
+      const totalMinutes = Math.max(20, Math.min(4000, Math.round(Number(ctx.totalMinutes) || totalJp * minutesPerJp)));
+      const minutesPerMeeting = jpPerMeeting * minutesPerJp;
+      const rawStimulus = ctx.stimulus && typeof ctx.stimulus === 'object' ? ctx.stimulus : null;
+      const stimulusTitle = String(rawStimulus?.title ?? '').trim().slice(0, 200);
+      const stimulusBrief = String(rawStimulus?.brief ?? '').trim().slice(0, 1000);
+      const stimulusContent = String(rawStimulus?.content ?? '').trim().slice(0, 4000);
+      const hasStimulus = Boolean(stimulusContent || stimulusTitle || stimulusBrief);
+
+      const meetingRule =
+        meetingCount > 1
+          ? `ATURAN PERTEMUAN (${meetingCount} PERTEMUAN): Seluruh TP ini diajarkan selama ${meetingCount} kali pertemuan (${jpPerMeeting} JP/pertemuan × ${minutesPerJp} menit = ${minutesPerMeeting} menit per pertemuan; total ${totalJp} JP = ${totalMinutes} menit). Wajib rancang kegiatan, pembagian sintaks, LKPD, asesmen, dan rubrik secara proporsional untuk ${meetingCount} pertemuan (beri label "[Pertemuan 1]", "[Pertemuan 2]", dst.).`
+          : `ATURAN PERTEMUAN: 1 kali pertemuan (${jpPerMeeting} JP × ${minutesPerJp} menit = ${totalMinutes} menit).`;
+
+      const stimulusRule = hasStimulus
+        ? `ATURAN STIMULUS GURU (WAJIB DIINTEGRASIKAN): Guru telah menyiapkan stimulus berjudul "${stimulusTitle || 'Stimulus Utama'}". Gunakan isi/gambaran stimulus ini sebagai jangkar kontekstual utama pada pertanyaan pemantik, kegiatan awal/mengamati, LKPD (masukkan/rujuk di stimulusText), asesmen, dan rubrik.`
+        : '';
 
       const systemMap = {
-        design:
-          'Susun Desain Pembelajaran Kurikulum Merdeka/Pembelajaran Mendalam (JSON). Nilai kecocokan selectedModel terhadap KKO TP, rekomendasikan 2-4 Dimensi Profil Lulusan paling relevan, pemanfaatan digital opsional, diferensiasi, pertanyaan pemantik, pengetahuan awal.',
-        experience: `Susun Pengalaman Belajar operasional 3 fase: memahami, mengaplikasi (WAJIB persis mengikuti urutan modelSyntax model "${selectedModel}"), merefleksi. Total durationMinutes semua langkah HARUS ${totalMinutes} menit. Sertakan Mindful/Meaningful/Joyful.`,
-        assessment:
-          'Analisis elemen TP dulu (tpAnalyses), lalu susun diagnostic (2-3 pertanyaan lisan + tujuan + aspek + interpretasi), formative (tabel observasi), summative (selaras kompetensi TP, jangan default presentasi jika TP bukan lisan).',
-        lkpd:
-          'Susun LKPD lengkap 11 komponen (title, subtitle, objective, studentInstructions, toolsAndMaterials, stimulusText, activitySteps, tasks, workspaceTable, expectedProduct, studentReflection).',
-        rubric:
-          'Susun Rubrik skala 1-4 spesifik & teramati. Total weightPercent lkpdCriteria = 100. includePresentationRubric true hanya jika TP menuntut keterampilan lisan/presentasi. Cantumkan rumus (Skor perolehan / Skor maksimal) × 100.',
-        alignment:
-          'Audit keselarasan TP -> Model -> Waktu -> Langkah -> LKPD -> Asesmen -> Rubrik secara jujur (Sesuai | Perlu perbaikan | Belum terukur). Jangan mengklaim Sesuai jika ada komponen kosong/belum terukur.',
+        design: `Susun Desain Pembelajaran Kurikulum Merdeka/Pembelajaran Mendalam (JSON). Nilai kecocokan selectedModel terhadap KKO TP, rekomendasikan 2-4 Dimensi Profil Lulusan paling relevan, pemanfaatan digital opsional, diferensiasi, pertanyaan pemantik, pengetahuan awal.\n${meetingRule}\n${stimulusRule}`,
+        experience: `Susun Pengalaman Belajar operasional 3 fase: memahami, mengaplikasi (WAJIB persis mengikuti urutan modelSyntax model "${selectedModel}"), merefleksi. Total durationMinutes semua langkah HARUS ${totalMinutes} menit. Sertakan Mindful/Meaningful/Joyful.\n${meetingRule}\n${stimulusRule}`,
+        assessment: `Analisis elemen TP dulu (tpAnalyses), lalu susun diagnostic (2-3 pertanyaan lisan + tujuan + aspek + interpretasi), formative (tabel observasi), summative (selaras kompetensi TP, jangan default presentasi jika TP bukan lisan).\n${meetingRule}\n${stimulusRule}`,
+        lkpd: `Susun LKPD lengkap 11 komponen (title, subtitle, objective, studentInstructions, toolsAndMaterials, stimulusText, activitySteps, tasks, workspaceTable, expectedProduct, studentReflection). Jika stimulus guru tersedia, WAJIB gunakan/adaptasi stimulus guru tersebut di stimulusText.\n${meetingRule}\n${stimulusRule}`,
+        rubric: `Susun Rubrik skala 1-4 spesifik & teramati. Total weightPercent lkpdCriteria = 100. includePresentationRubric true hanya jika TP menuntut keterampilan lisan/presentasi. Cantumkan rumus (Skor perolehan / Skor maksimal) × 100.\n${meetingRule}\n${stimulusRule}`,
+        alignment: `Audit keselarasan TP -> Model -> Waktu & Jumlah Pertemuan (${meetingCount}×${jpPerMeeting} JP = ${totalJp} JP/${totalMinutes} mnt) -> Langkah -> Stimulus & LKPD -> Asesmen -> Rubrik secara jujur (Sesuai | Perlu perbaikan | Belum terukur). Jangan mengklaim Sesuai jika ada komponen kosong/belum terukur.\n${meetingRule}\n${stimulusRule}`,
       };
 
       const variationId = crypto.randomUUID();
@@ -970,7 +1048,21 @@ export default async (req) => {
       const interaction = await callFastGemini(ai, {
         model: 'gemini-helium',
         system_instruction: `Anda pakar Kurikulum Merdeka & Pembelajaran Mendalam EduLog Pro. Jawab JSON murni sesuai struktur modul "${moduleKey}".\n${systemMap[moduleKey]}\nATURAN ORISINALITAS REAL-TIME (ID: ${variationId}, waktu: ${variationTimestamp}): Tulis isi secara orisinal dengan gaya ${chosenStyle} — jangan mengulang kalimat template.`,
-        input: JSON.stringify({ ...ctx, tps, totalMinutes, variationSeed: variationId, generatedAt: variationTimestamp }),
+        input: JSON.stringify({
+          ...ctx,
+          tps,
+          meetingCount,
+          jpPerMeeting,
+          jpCount: totalJp,
+          minutesPerJp,
+          totalMinutes,
+          minutesPerMeeting,
+          stimulus: hasStimulus
+            ? { title: stimulusTitle, brief: stimulusBrief, content: stimulusContent }
+            : undefined,
+          variationSeed: variationId,
+          generatedAt: variationTimestamp,
+        }),
         generation_config: { thinking_level: 'low' },
         store: false,
         response_format: {

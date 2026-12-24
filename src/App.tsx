@@ -2719,6 +2719,20 @@ function EduLogApp() {
               }
             }
           }
+          if (writeCode === 'permission-denied' && !existingDoc) {
+            console.error('Diagnostik penolakan create RPP/RPM:', {
+              path: `lessonPlans/${cleanRpp.id}`,
+              uid: auth.currentUser?.uid,
+              emailVerified: auth.currentUser?.emailVerified,
+              ownerId: cleanRpp.ownerId,
+              schoolId: cleanRpp.schoolId,
+              incomingKeyCount: Object.keys(cleanRpp).length,
+              rpmDataKeyCount: cleanRpp.rpmData ? Object.keys(cleanRpp.rpmData).length : 0,
+              hasDriveFields: Boolean(cleanRpp.driveFileId),
+              driveChecksumLen: cleanRpp.driveChecksumSha256?.length ?? 0,
+              driveUrlOk: cleanRpp.driveWebViewLink ? cleanRpp.driveWebViewLink.startsWith('https://') : true,
+            });
+          }
           // Even if Firestore update failed, Drive save already succeeded!
           if (savedToDrive) {
             setSnapshot(apply);
