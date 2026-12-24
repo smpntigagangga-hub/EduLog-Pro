@@ -1,4 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
+import crypto from 'node:crypto';
 
 const MATRIX_ATP_SCHEMA = {
   type: 'object',
@@ -207,7 +208,10 @@ function jsonResponse(req, body, status = 200) {
 function createAiClient() {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) return null;
-  return new GoogleGenAI({ apiKey });
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
 }
 
 export default async (req) => {
@@ -237,7 +241,7 @@ export default async (req) => {
       req,
       {
         error:
-          'GEMINI_API_KEY belum dikonfigurasi di Environment Variables Netlify. Tambahkan GEMINI_API_KEY lalu trigger redeploy.',
+          'GEMINI_API_KEY belum dikonfigurasi di Environment Variables server (Vercel / Netlify). Tambahkan GEMINI_API_KEY lalu lakukan Redeploy.',
       },
       503,
     );
@@ -288,7 +292,7 @@ export default async (req) => {
       ].join('\n');
 
       const interaction = await ai.interactions.create({
-        model: 'gemini-3.5-flash-lite',
+        model: 'gemini-helium',
         system_instruction: systemInstruction,
         input: `Saring TP yang sesuai dengan elemen dan CP target:\n${JSON.stringify({
           mataPelajaran: subject,
@@ -375,10 +379,11 @@ export default async (req) => {
         'Sertakan 2–3 indikator konkret dipisahkan tanda titik koma (;) berurutan dari mudah ke sulit. Jangan mengulang substansi existingTps.',
       ].join('\n');
 
+      const variationId = crypto.randomUUID();
       const interaction = await ai.interactions.create({
-        model: 'gemini-3.5-flash-lite',
-        system_instruction: systemInstruction,
-        input: `Buatkan ${desiredCount} TP baru sesuai elemen & CP:\n${JSON.stringify({
+        model: 'gemini-helium',
+        system_instruction: `${systemInstruction}\nVARIASI KREATIF (ID: ${variationId}): Rumuskan kalimat TP dengan struktur dan konteks segar yang berbeda dari template umum.`,
+        input: `Buatkan ${desiredCount} TP baru sesuai elemen & CP (ID variasi: ${variationId}):\n${JSON.stringify({
           mataPelajaran: subject,
           fase: phase || undefined,
           kelas: className || undefined,
@@ -470,7 +475,7 @@ export default async (req) => {
       ].join('\n');
 
       const interaction = await ai.interactions.create({
-        model: 'gemini-3.5-flash-lite',
+        model: 'gemini-helium',
         system_instruction: systemInstruction,
         input: `Analisis dan tempatkan setiap Sisa TP ke baris elemen yang paling mendekati:\n${JSON.stringify({
           mataPelajaran: subject,
@@ -549,10 +554,20 @@ export default async (req) => {
           'Audit keselarasan TP -> Model -> Waktu -> Langkah -> LKPD -> Asesmen -> Rubrik secara jujur (Sesuai | Perlu perbaikan | Belum terukur). Jangan mengklaim Sesuai jika ada komponen kosong/belum terukur.',
       };
 
+      const variationId = crypto.randomUUID();
+      const variationTimestamp = new Date().toISOString();
+      const variationStyles = [
+        'fokus pada studi kasus keseharian peserta didik Indonesia yang autentik',
+        'fokus pada pendekatan penemuan kontekstual dan dialog kolaboratif yang segar',
+        'fokus pada analogi konkret, observasi lingkungan sekitar, dan pemecahan masalah nyata',
+        'fokus pada tantangan kreatif bertahap dan refleksi kritis yang menggugah rasa ingin tahu',
+        'fokus pada skenario proyek mini aplikatif yang memicu keterlibatan aktif setiap siswa',
+      ];
+      const chosenStyle = variationStyles[Math.floor(Math.random() * variationStyles.length)];
       const interaction = await ai.interactions.create({
-        model: 'gemini-3.5-flash-lite',
-        system_instruction: `Anda pakar Kurikulum Merdeka & Pembelajaran Mendalam EduLog Pro. Jawab JSON murni sesuai struktur modul "${moduleKey}".\n${systemMap[moduleKey]}`,
-        input: JSON.stringify({ ...ctx, tps, totalMinutes }),
+        model: 'gemini-helium',
+        system_instruction: `Anda pakar Kurikulum Merdeka & Pembelajaran Mendalam EduLog Pro. Jawab JSON murni sesuai struktur modul "${moduleKey}".\n${systemMap[moduleKey]}\nATURAN ORISINALITAS REAL-TIME (ID: ${variationId}, waktu: ${variationTimestamp}): Tulis isi secara orisinal dengan gaya ${chosenStyle} — jangan mengulang kalimat template.`,
+        input: JSON.stringify({ ...ctx, tps, totalMinutes, variationSeed: variationId, generatedAt: variationTimestamp }),
         store: false,
         response_format: { type: 'text', mime_type: 'application/json' },
       });
@@ -624,10 +639,11 @@ export default async (req) => {
         'Jaga konsistensi penuh dengan ELEMEN dan CP baris ini.',
       ].join('\n');
 
+      const variationId = crypto.randomUUID();
       const interaction = await ai.interactions.create({
-        model: 'gemini-3.5-flash-lite',
-        system_instruction: systemInstruction,
-        input: `Susun langkah ATP yang mendalam, mengacu kuat pada seluruh TP dan indikator, serta berurutan logis dari mudah ke sulit (LOTS -> MOTS -> HOTS) untuk baris tabel berikut:\n${JSON.stringify({
+        model: 'gemini-helium',
+        system_instruction: `${systemInstruction}\nVARIASI KREATIF (ID: ${variationId}): Susun rumusan ATP yang autentik, segar, dan tidak mengulang kalimat baku yang sama jika diminta generate ulang.`,
+        input: `Susun langkah ATP yang mendalam, mengacu kuat pada seluruh TP dan indikator, serta berurutan logis dari mudah ke sulit (LOTS -> MOTS -> HOTS) untuk baris tabel berikut (ID variasi: ${variationId}):\n${JSON.stringify({
           mataPelajaran: subject,
           fase: phase || undefined,
           kelas: className || undefined,
@@ -698,7 +714,7 @@ export default async (req) => {
       const allowedElementIds = new Set(elements.map((e) => e.id));
       const allowedTpIds = new Set(tps.map((t) => t.id));
       const interaction = await ai.interactions.create({
-        model: 'gemini-3.5-flash-lite',
+        model: 'gemini-helium',
         system_instruction:
           'Anda adalah AI TP Element Mapper Kurikulum Merdeka untuk EduLog Pro. Analisis substansi setiap TP terhadap CP & elemen input. Jika TP tidak relevan dengan CP, isi isRelevantToCp = false dan primaryElementId = "". Jangan mengarang tpId atau elementId.',
         input: JSON.stringify({
@@ -773,10 +789,11 @@ export default async (req) => {
       const elNameMap = new Map(elements.map((e) => [e.id, e.name]));
       const allowedTpMap = new Map(mappedTps.map((t) => [t.tpId, t]));
 
+      const variationId = crypto.randomUUID();
       const interaction = await ai.interactions.create({
-        model: 'gemini-3.5-flash-lite',
+        model: 'gemini-helium',
         system_instruction:
-          'Susun Alur Tujuan Pembelajaran (ATP) Kurikulum Merdeka yang mendalam, mengacu kuat pada seluruh TP sumber, berorientasi proses, dan diurutkan logis dari MUDAH ke SULIT (LOTS -> MOTS -> HOTS / C1–C2 -> C3–C4 -> C5–C6). Wajib olah substansi TP secara alami (bukan salinan mentah), boleh memecah TP kompleks menjadi prasyarat mudah lalu puncak kompetensi, dan wajib pakai elementId serta sourceTpIds persis dari input.',
+          `Susun Alur Tujuan Pembelajaran (ATP) Kurikulum Merdeka yang mendalam, mengacu kuat pada seluruh TP sumber, berorientasi proses, dan diurutkan logis dari MUDAH ke SULIT (LOTS -> MOTS -> HOTS / C1–C2 -> C3–C4 -> C5–C6). Wajib olah substansi TP secara alami (bukan salinan mentah), boleh memecah TP kompleks menjadi prasyarat mudah lalu puncak kompetensi, dan wajib pakai elementId serta sourceTpIds persis dari input. Variasi segar ID: ${variationId}.`,
         input: JSON.stringify({
           mataPelajaran: String(body.subject ?? 'Umum').slice(0, 120),
           fase: String(body.phase ?? '').slice(0, 20),
@@ -827,9 +844,9 @@ export default async (req) => {
         return jsonResponse(req, { error: 'Jenis tugas asisten tidak valid.' }, 400);
       }
       const interaction = await ai.interactions.create({
-        model: 'gemini-3.5-flash-lite',
+        model: 'gemini-helium',
         system_instruction:
-          'Anda adalah asisten administrasi Kurikulum Merdeka Indonesia untuk guru. Berikan respons ringkas, terstruktur, dan praktis dalam Bahasa Indonesia.',
+          'Anda adalah asisten administrasi Kurikulum Merdeka Indonesia untuk guru. Berikan respons ringkas, terstruktur, segar, dan praktis dalam Bahasa Indonesia.',
         input: `Tugas: ${TASK_PROMPTS[task]}\nMata Pelajaran: ${String(body.subject ?? 'Umum').slice(0, 100)}\nKonteks:\n${String(body.context ?? '').slice(0, 3500)}`,
         store: false,
       });
