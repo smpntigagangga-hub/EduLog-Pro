@@ -109,6 +109,7 @@ interface RppModularViewProps {
       silent?: boolean;
       skipRevision?: boolean;
       onError?: (message: string, code: string) => void;
+      onCompactFallback?: (reason: 'drive_only' | 'local_only') => void;
     },
   ) => Promise<boolean | void>;
   onDeleteRpp: (id: string) => Promise<void>;
@@ -169,7 +170,10 @@ export function RppModularView({
   const abortRef = useRef<AbortController | null>(null);
   const savingRef = useRef(false);
   const editVersionRef = useRef(0);
+  const dirtyRef = useRef(false);
+  const saveStateRef = useRef<'idle' | 'waiting' | 'saving' | 'saved' | 'error'>('idle');
   const latestDraftRef = useRef<LessonPlan | null>(null);
+  const onSaveRppRef = useRef(onSaveRpp);
   const queuedSaveRef = useRef<{
     plan: LessonPlan;
     summary: string;
@@ -181,6 +185,14 @@ export function RppModularView({
   useEffect(() => {
     latestDraftRef.current = draft;
   }, [draft]);
+
+  useEffect(() => {
+    saveStateRef.current = saveState;
+  }, [saveState]);
+
+  useEffect(() => {
+    onSaveRppRef.current = onSaveRpp;
+  }, [onSaveRpp]);
 
   // Keep open draft's Google Drive metadata synchronized when parent updates lessonPlans
   useEffect(() => {
@@ -300,10 +312,16 @@ export function RppModularView({
       };
 
       const localBackup = loadDraft<LessonPlan>(`rpp_${plan.id}`);
+      const missingRpmDataInitial = !plan.rpmData?.learningDesign && !plan.rpmData?.learningExperience;
+      const hydratedFromLocal =
+        missingRpmDataInitial && localBackup?.payload?.rpmData
+          ? { ...normalized, rpmData: localBackup.payload.rpmData }
+          : normalized;
       if (
         localBackup?.payload &&
         localBackup.savedAt &&
-        localBackup.savedAt.localeCompare(plan.updatedAt || '') > 0
+        localBackup.savedAt.localeCompare(plan.updatedAt || '') > 0 &&
+        !missingRpmDataInitial
       ) {
         setRecoverableBackup(localBackup);
       } else {
@@ -311,9 +329,10 @@ export function RppModularView({
       }
 
       editVersionRef.current = 0;
+      dirtyRef.current = false;
       setMaterialSearch('');
-      setDraft(normalized);
-      latestDraftRef.current = normalized;
+      setDraft(hydratedFromLocal);
+      latestDraftRef.current = hydratedFromLocal;
       setActiveStage(initialStage);
       setSaveState('idle');
       setSaveError(null);
@@ -475,6 +494,7 @@ export function RppModularView({
 
   const mutateDraft = useCallback((updater: (prev: LessonPlan) => LessonPlan) => {
     editVersionRef.current += 1;
+    dirtyRef.current = true;
     setDraft((prev) => {
       if (!prev) return prev;
       const next = updater(prev);
@@ -517,17 +537,28 @@ export function RppModularView({
         });
 
         let capturedErr = '';
+        let usedCompactFallback: 'drive_only' | 'local_only' | null = null;
         const ok = await onSaveRpp(synced, job.summary, {
           ...job.options,
           onError: (msg) => {
             capturedErr = msg;
           },
+          onCompactFallback: (reason) => {
+            usedCompactFallback = reason;
+          },
         });
 
         if (ok !== false) {
-          // Only mark as saved & clear local backup if no newer local edits happened while saving
+          // Only mark as saved & clear local backup if no newer local edits happened
+          // AND Firestore did not fall back to a compact index that omits rpmData.
           if (editVersionRef.current === job.version) {
-            clearDraft(`rpp_${synced.id}`);
+            dirtyRef.current = false;
+            if (!usedCompactFallback) {
+              clearDraft(`rpp_${synced.id}`);
+            } else {
+              // Keep lossless local backup safe in IndexedDB/localStorage
+              saveDraft(`rpp_${synced.id}`, synced);
+            }
             setDraft((prev) => (prev && prev.id === synced.id ? { ...prev, version: synced.version, updatedAt: synced.updatedAt } : prev));
             setSaveError(null);
             setSaveState('saved');
@@ -598,12 +629,54 @@ export function RppModularView({
     };
   }, [draft, saveState, viewMode, generatingKey, persistDraft]);
 
+  // Guard against accidental refresh/close while changes are still saving or waiting
+  useEffect(() => {
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (dirtyRef.current || saveStateRef.current === 'waiting' || saveStateRef.current === 'saving') {
+        const cur = latestDraftRef.current;
+        if (cur) saveDraft(`rpp_${cur.id}`, cur);
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    };
+    const handlePageHide = () => {
+      if (dirtyRef.current && latestDraftRef.current) {
+        saveDraft(`rpp_${latestDraftRef.current.id}`, latestDraftRef.current);
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, []);
+
+  // Flush unsaved edits on unmount instead of discarding the debounce timer
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
-      if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      if (dirtyRef.current && latestDraftRef.current && !savingRef.current) {
+        const pending = latestDraftRef.current;
+        saveDraft(`rpp_${pending.id}`, pending);
+        if (mode !== 'cloud' || auth.currentUser) {
+          const synced = syncRpmToFlatLessonPlanFields({
+            ...pending,
+            version: Math.max(1, pending.version || 1),
+            updatedAt: new Date().toISOString(),
+          });
+          void onSaveRppRef.current(synced, 'Simpan otomatis sebelum keluar halaman', {
+            silent: true,
+            skipRevision: true,
+          });
+        }
+      }
     };
-  }, []);
+  }, [mode]);
 
   const buildAiContext = useCallback((): RppModuleGenContext | null => {
     if (!draft) return null;
@@ -1199,7 +1272,18 @@ export function RppModularView({
         <div className="flex items-start gap-3 min-w-0">
           <button
             type="button"
-            onClick={() => setViewMode('dashboard')}
+            onClick={() => {
+              if (dirtyRef.current && latestDraftRef.current) {
+                void persistDraft(latestDraftRef.current, 'Simpan otomatis saat kembali ke daftar', {
+                  silent: true,
+                  skipRevision: true,
+                }).finally(() => {
+                  setViewMode('dashboard');
+                });
+              } else {
+                setViewMode('dashboard');
+              }
+            }}
             className="p-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 shrink-0 cursor-pointer"
             title="Kembali ke daftar RPP/RPM"
           >
@@ -1262,7 +1346,30 @@ export function RppModularView({
 
           <select
             value={draft.status}
-            onChange={(e) => mutateDraft((p) => ({ ...p, status: e.target.value as AdminDocStatus }))}
+            onChange={(e) => {
+              const nextStatus = e.target.value as AdminDocStatus;
+              const base = latestDraftRef.current || draft;
+              const nextPlan: LessonPlan = {
+                ...base,
+                status: nextStatus,
+                updatedAt: new Date().toISOString(),
+              };
+              editVersionRef.current += 1;
+              dirtyRef.current = true;
+              latestDraftRef.current = nextPlan;
+              saveDraft(`rpp_${nextPlan.id}`, nextPlan);
+              setDraft(nextPlan);
+              setSaveError(null);
+              const label =
+                nextStatus === 'final'
+                  ? 'Final / Disetujui'
+                  : nextStatus === 'review'
+                    ? 'Siap Ditinjau'
+                    : nextStatus === 'needs_update'
+                      ? 'Perlu Revisi'
+                      : 'Draf';
+              void persistDraft(nextPlan, `Mengubah status RPP menjadi ${label}`);
+            }}
             className="px-2.5 py-1.5 text-xs font-medium border border-slate-200 rounded-lg bg-white text-slate-700"
           >
             <option value="draft">Status: Draf</option>

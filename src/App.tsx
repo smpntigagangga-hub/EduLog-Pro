@@ -144,10 +144,16 @@ function EduLogApp() {
   });
   const [online, setOnline] = useState<boolean>(navigator.onLine);
   const [mode, setMode] = useState<'none' | 'demo' | 'cloud'>('none');
+  const modeRef = useRef<'none' | 'demo' | 'cloud'>('none');
+  const activeAuthLoadUidRef = useRef<string | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [needsOnboarding, setNeedsOnboarding] = useState(false);
+
+  useEffect(() => {
+    modeRef.current = mode;
+  }, [mode]);
 
   const [snapshot, setSnapshot] = useState<AppDataSnapshot>(() => {
     const local = loadLocalSnapshot();
@@ -248,6 +254,13 @@ function EduLogApp() {
       }).then((res) => {
         if (res.synced > 0) {
           notify('success', `${res.synced} perubahan tertunda berhasil disinkronkan ke Firebase.`);
+          if (modeRef.current === 'cloud' && online && currentUser.status === 'active') {
+            void fetchCloudSnapshotForUser(currentUser)
+              .then((freshSnap) => setSnapshot(freshSnap))
+              .catch(() => {
+                // non-fatal refresh error
+              });
+          }
         }
         if (res.conflicts > 0) {
           notify(
@@ -290,7 +303,12 @@ function EduLogApp() {
     });
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       setFirebaseUser(fbUser);
-      if (fbUser && mode !== 'demo') {
+      if (fbUser && modeRef.current !== 'demo') {
+        if (activeAuthLoadUidRef.current === fbUser.uid) {
+          setAuthReady(true);
+          return;
+        }
+        activeAuthLoadUidRef.current = fbUser.uid;
         try {
           const profile = await fetchCloudUserProfile(fbUser.uid);
           if (profile) {
@@ -322,7 +340,9 @@ function EduLogApp() {
           }
         } catch (err) {
           console.error(err);
-          notify('error', 'Gagal memuat profil cloud. Anda tetap dapat menggunakan mode demo.');
+          notify('error', 'Gagal memuat profil cloud. Periksa koneksi internet Anda lalu muat ulang halaman.');
+        } finally {
+          activeAuthLoadUidRef.current = null;
         }
       }
       setAuthReady(true);
@@ -577,6 +597,7 @@ function EduLogApp() {
       return;
     }
 
+    activeAuthLoadUidRef.current = fbUser.uid;
     try {
       const profile = await fetchCloudUserProfile(fbUser.uid);
       if (profile) {
@@ -613,6 +634,7 @@ function EduLogApp() {
         'Berhasil login Google, tetapi gagal membaca data profil Firestore. Periksa koneksi atau aturan database.',
       );
     } finally {
+      activeAuthLoadUidRef.current = null;
       setAuthLoading(false);
     }
   };
@@ -738,7 +760,10 @@ function EduLogApp() {
     if (mode === 'cloud') {
       await logOutFirebase();
     }
+    activeAuthLoadUidRef.current = null;
     setCurrentUser(null);
+    setSchoolBackupConfig(null);
+    setSelectedClassId('');
     setMode('none');
     setNeedsOnboarding(false);
     setActiveTab('dashboard');
@@ -782,39 +807,44 @@ function EduLogApp() {
             }))
         : [];
 
-    if (mode === 'cloud') {
-      await cloudPutDoc('classes', cls);
-      if (toPopulate.length > 0) {
-        await Promise.all(toPopulate.map((s) => cloudPutDoc('students', s)));
+    try {
+      if (mode === 'cloud') {
+        await cloudPutDoc('classes', cls);
+        if (toPopulate.length > 0) {
+          await Promise.all(toPopulate.map((s) => cloudPutDoc('students', s)));
+        }
+        setSnapshot((prev) => ({
+          ...prev,
+          classes: prev.classes.some((c) => c.id === cls.id)
+            ? prev.classes.map((c) => (c.id === cls.id ? cls : c))
+            : [...prev.classes, cls],
+          students:
+            toPopulate.length > 0
+              ? sortStudentsAlphabetically([...prev.students, ...toPopulate])
+              : prev.students,
+        }));
+      } else {
+        updateLocal((prev) => ({
+          ...prev,
+          classes: prev.classes.some((c) => c.id === cls.id)
+            ? prev.classes.map((c) => (c.id === cls.id ? cls : c))
+            : [...prev.classes, cls],
+          students:
+            toPopulate.length > 0
+              ? sortStudentsAlphabetically([...prev.students, ...toPopulate])
+              : prev.students,
+        }));
       }
-      setSnapshot((prev) => ({
-        ...prev,
-        classes: prev.classes.some((c) => c.id === cls.id)
-          ? prev.classes.map((c) => (c.id === cls.id ? cls : c))
-          : [...prev.classes, cls],
-        students:
-          toPopulate.length > 0
-            ? sortStudentsAlphabetically([...prev.students, ...toPopulate])
-            : prev.students,
-      }));
-    } else {
-      updateLocal((prev) => ({
-        ...prev,
-        classes: prev.classes.some((c) => c.id === cls.id)
-          ? prev.classes.map((c) => (c.id === cls.id ? cls : c))
-          : [...prev.classes, cls],
-        students:
-          toPopulate.length > 0
-            ? sortStudentsAlphabetically([...prev.students, ...toPopulate])
-            : prev.students,
-      }));
+      notify(
+        'success',
+        toPopulate.length > 0
+          ? `Kelas ${cls.name} dibuat & ${toPopulate.length} siswa master otomatis dimuat sesuai alfabet.`
+          : `Kelas ${cls.name} berhasil disimpan.`,
+      );
+    } catch (err) {
+      console.error('Gagal menyimpan kelas:', err);
+      notify('error', formatSaveErrorMessage(err, `Gagal menyimpan kelas ${cls.name}. Periksa koneksi internet Anda.`));
     }
-    notify(
-      'success',
-      toPopulate.length > 0
-        ? `Kelas ${cls.name} dibuat & ${toPopulate.length} siswa master otomatis dimuat sesuai alfabet.`
-        : `Kelas ${cls.name} berhasil disimpan.`,
-    );
   };
 
   const handleSyncMasterStudents = async (cls: SchoolClass, masterClassId: string) => {
@@ -966,16 +996,21 @@ function EduLogApp() {
     );
     const position = nextClassList.findIndex((s) => s.id === stu.id) + 1;
 
-    if (mode === 'cloud') {
-      await cloudPutDoc('students', stu);
-      setSnapshot((prev) => ({ ...prev, students: mergeSorted(prev.students) }));
-    } else {
-      updateLocal((prev) => ({ ...prev, students: mergeSorted(prev.students) }));
+    try {
+      if (mode === 'cloud') {
+        await cloudPutDoc('students', stu);
+        setSnapshot((prev) => ({ ...prev, students: mergeSorted(prev.students) }));
+      } else {
+        updateLocal((prev) => ({ ...prev, students: mergeSorted(prev.students) }));
+      }
+      notify(
+        'success',
+        `Data siswa ${stu.name} disimpan di urutan ke-${position} sesuai alfabet (A–Z).`,
+      );
+    } catch (err) {
+      console.error('Gagal menyimpan siswa:', err);
+      notify('error', formatSaveErrorMessage(err, `Gagal menyimpan data siswa ${stu.name}.`));
     }
-    notify(
-      'success',
-      `Data siswa ${stu.name} disimpan di urutan ke-${position} sesuai alfabet (A–Z).`,
-    );
   };
 
   const handleBulkImportStudents = async (newStudents: Student[]) => {
@@ -1237,23 +1272,28 @@ function EduLogApp() {
   };
 
   const handleSaveJournal = async (journal: TeachingJournal) => {
-    if (mode === 'cloud') {
-      await cloudPutDoc('journals', journal);
-      setSnapshot((prev) => ({
-        ...prev,
-        journals: prev.journals.some((j) => j.id === journal.id)
-          ? prev.journals.map((j) => (j.id === journal.id ? journal : j))
-          : [...prev.journals, journal],
-      }));
-    } else {
-      updateLocal((prev) => ({
-        ...prev,
-        journals: prev.journals.some((j) => j.id === journal.id)
-          ? prev.journals.map((j) => (j.id === journal.id ? journal : j))
-          : [...prev.journals, journal],
-      }));
+    try {
+      if (mode === 'cloud') {
+        await cloudPutDoc('journals', journal);
+        setSnapshot((prev) => ({
+          ...prev,
+          journals: prev.journals.some((j) => j.id === journal.id)
+            ? prev.journals.map((j) => (j.id === journal.id ? journal : j))
+            : [...prev.journals, journal],
+        }));
+      } else {
+        updateLocal((prev) => ({
+          ...prev,
+          journals: prev.journals.some((j) => j.id === journal.id)
+            ? prev.journals.map((j) => (j.id === journal.id ? journal : j))
+            : [...prev.journals, journal],
+        }));
+      }
+      notify('success', 'Jurnal mengajar & refleksi berhasil disimpan.');
+    } catch (err) {
+      console.error('Gagal menyimpan jurnal:', err);
+      notify('error', formatSaveErrorMessage(err, 'Gagal menyimpan jurnal mengajar. Silakan coba lagi.'));
     }
-    notify('success', 'Jurnal mengajar & refleksi berhasil disimpan.');
   };
 
   const handleDeleteJournal = (id: string) => {
@@ -2273,18 +2313,23 @@ function EduLogApp() {
   };
 
   const handleSaveCurriculumPlan = async (plan: CurriculumPlan, summary: string) => {
-    const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
-      ...prev,
-      curriculumPlans: upsertArrayItem(prev.curriculumPlans, plan),
-    });
-    if (mode === 'cloud') {
-      await cloudPutDoc('curriculumPlans', plan);
-      setSnapshot(apply);
-    } else {
-      updateLocal(apply);
+    try {
+      const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+        ...prev,
+        curriculumPlans: upsertArrayItem(prev.curriculumPlans, plan),
+      });
+      if (mode === 'cloud') {
+        await cloudPutDoc('curriculumPlans', plan);
+        setSnapshot(apply);
+      } else {
+        updateLocal(apply);
+      }
+      await appendRevision(plan.planType, plan.id, plan.version, summary);
+      notify('success', `${plan.planType.toUpperCase()} "${plan.title || plan.subject}" berhasil disimpan.`);
+    } catch (err) {
+      console.error('Gagal menyimpan CP/ATP:', err);
+      notify('error', formatSaveErrorMessage(err, `Gagal menyimpan ${plan.planType.toUpperCase()}. Silakan coba lagi.`));
     }
-    await appendRevision(plan.planType, plan.id, plan.version, summary);
-    notify('success', `${plan.planType.toUpperCase()} "${plan.title || plan.subject}" berhasil disimpan.`);
   };
 
   const handleDeleteCurriculumPlan = async (id: string) => {
@@ -2578,16 +2623,19 @@ function EduLogApp() {
               compactPayload,
               existingDoc ? OperationType.UPDATE : OperationType.CREATE,
             );
+            // Keep lossless local draft intact so rpmData is never wiped when Firestore only holds index!
+            saveDraft(`rpp_${candidatePlan.id}`, candidatePlan);
+            options?.onCompactFallback?.(savedToDrive ? 'drive_only' : 'local_only');
             setSnapshot((prev) => ({
               ...prev,
               lessonPlans: upsertArrayItem(prev.lessonPlans, candidatePlan),
             }));
             if (!options?.silent) {
               notify(
-                'success',
+                savedToDrive ? 'success' : 'warning',
                 savedToDrive
                   ? `RPP/RPM "${cleanRpp.title}" tersimpan penuh di Google Drive sekolah & indeks database.`
-                  : `RPP/RPM "${cleanRpp.title}" tersimpan lengkap di perangkat ini & indeks database.`,
+                  : `RPP/RPM "${cleanRpp.title}" terlalu besar untuk database penuh. Indeks tersimpan di cloud, isi lengkap disimpan di perangkat ini — hubungkan Google Drive sekolah agar aman lintas perangkat.`,
               );
             }
             return true;
@@ -2854,18 +2902,23 @@ function EduLogApp() {
   };
 
   const handleSaveSchedule = async (schedule: TeachingSchedule, summary: string) => {
-    const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
-      ...prev,
-      teachingSchedules: upsertArrayItem(prev.teachingSchedules, schedule),
-    });
-    if (mode === 'cloud') {
-      await cloudPutDoc('teachingSchedules', schedule);
-      setSnapshot(apply);
-    } else {
-      updateLocal(apply);
+    try {
+      const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+        ...prev,
+        teachingSchedules: upsertArrayItem(prev.teachingSchedules, schedule),
+      });
+      if (mode === 'cloud') {
+        await cloudPutDoc('teachingSchedules', schedule);
+        setSnapshot(apply);
+      } else {
+        updateLocal(apply);
+      }
+      await appendRevision('jadwal', schedule.id, 1, summary);
+      notify('success', `Jadwal "${schedule.title}" berhasil disimpan.`);
+    } catch (err) {
+      console.error('Gagal menyimpan jadwal:', err);
+      notify('error', formatSaveErrorMessage(err, `Gagal menyimpan jadwal "${schedule.title}".`));
     }
-    await appendRevision('jadwal', schedule.id, 1, summary);
-    notify('success', `Jadwal "${schedule.title}" berhasil disimpan.`);
   };
 
   const handleDeleteSchedule = async (id: string) => {

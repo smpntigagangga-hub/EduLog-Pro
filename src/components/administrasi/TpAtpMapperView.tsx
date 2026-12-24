@@ -484,21 +484,26 @@ export function TpAtpMapperView({
   };
 
   // Debounced auto-save 1.5s after any edit to mapper draft
+  const pendingFlushRef = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!lastSavedSigRef.current) return;
     const sig = getDraftSignature(draft);
-    if (sig === lastSavedSigRef.current) return;
+    if (sig === lastSavedSigRef.current) {
+      pendingFlushRef.current = null;
+      return;
+    }
     const alreadySaved = sortedMappings.some((m) => m.id === draft.id);
     const hasMeaningful =
       alreadySaved ||
       draft.elements.length > 0 ||
       draft.cpText.trim().length > 0 ||
       draft.atpItems.length > 0;
-    if (!hasMeaningful) return;
+    if (!hasMeaningful) {
+      pendingFlushRef.current = null;
+      return;
+    }
 
-    setSaveStatus('pending');
-    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
-    autoSaveTimerRef.current = setTimeout(() => {
+    const flushFn = () => {
       if (savingInFlightRef.current) return;
       savingInFlightRef.current = true;
       void persistDoc(draft, `Simpan otomatis progres (${STAGES[stage - 1].short})`, {
@@ -506,12 +511,32 @@ export function TpAtpMapperView({
       }).finally(() => {
         savingInFlightRef.current = false;
       });
-    }, 1500);
+    };
+    pendingFlushRef.current = flushFn;
+
+    setSaveStatus('pending');
+    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    autoSaveTimerRef.current = setTimeout(flushFn, 1500);
     return () => {
       if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft, getDraftSignature]);
+
+  useEffect(
+    () => () => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      if (pendingFlushRef.current) {
+        const fn = pendingFlushRef.current;
+        pendingFlushRef.current = null;
+        fn();
+      }
+    },
+    [],
+  );
 
   // ===== Stage 1: Element CRUD =====
   const handleLoadPreset = (presetKey: string) => {

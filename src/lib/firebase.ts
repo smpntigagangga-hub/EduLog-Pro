@@ -276,6 +276,7 @@ export interface SaveOptions {
   silent?: boolean;
   skipRevision?: boolean;
   onError?: (message: string, code: string) => void;
+  onCompactFallback?: (reason: 'drive_only' | 'local_only') => void;
 }
 
 export function formatSaveErrorMessage(error: unknown, fallback: string): string {

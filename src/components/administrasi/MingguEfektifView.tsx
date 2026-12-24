@@ -361,6 +361,37 @@ export function MingguEfektifView({
     };
   }, [formSignature, buildPlanPayload, onSavePlan, subject]);
 
+  // Flush any unsaved pending change when navigating away / unmounting
+  const pendingFlushRef = useRef<{ sig: string; flush: () => void } | null>(null);
+  useEffect(() => {
+    pendingFlushRef.current =
+      readyRef.current && subject.trim() && formSignature !== lastSavedSigRef.current
+        ? {
+            sig: formSignature,
+            flush: () => {
+              const payload = buildPlanPayload();
+              void onSavePlan(
+                payload,
+                `Simpan otomatis Rincian Minggu Efektif ${payload.subject}`,
+                { silent: true, skipRevision: true },
+              );
+            },
+          }
+        : null;
+  }, [formSignature, buildPlanPayload, onSavePlan, subject]);
+  useEffect(
+    () => () => {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      if (pendingFlushRef.current && pendingFlushRef.current.sig !== lastSavedSigRef.current) {
+        pendingFlushRef.current.flush();
+      }
+    },
+    [],
+  );
+
   const handlePrint = () => {
     const bodyRows = calc.rows
       .map(

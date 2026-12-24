@@ -885,7 +885,11 @@ export function DataSaveView({
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
               >
                 <Cloud className="w-3.5 h-3.5" />
-                {driveSession.connected ? 'Hubungkan Ulang' : 'Hubungkan Google Drive'}
+                {driveSession.connected
+                  ? 'Ganti / Segarkan Sesi Drive'
+                  : config.driveConnected
+                    ? 'Hubungkan Ulang (1 Klik)'
+                    : 'Hubungkan Google Drive'}
               </button>
               <button
                 onClick={handleCheckConnection}
@@ -922,6 +926,30 @@ export function DataSaveView({
             </span>
           )}
         </div>
+
+        {/* Clear explanation when registered Drive awaits 1-click session reconnect after reload/logout */}
+        {config.driveConnected && !driveSession.connected && (
+          <div className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 p-3.5 text-xs text-amber-900 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="space-y-0.5">
+              <p className="font-bold">
+                Akun Google Drive sekolah tetap terdaftar ({config.driveAccountEmail || 'resmi sekolah'})
+              </p>
+              <p className="text-[11px] text-amber-800/90 dark:text-amber-300/90">
+                Demi keamanan, token izin Google Drive tidak disimpan di browser sehingga otomatis berakhir saat halaman dimuat ulang atau Anda keluar. Data aplikasi &amp; struktur folder tetap aman — klik <strong>Hubungkan Ulang (1 Klik)</strong> saat perlu mengunggah backup atau menyinkronkan RPP tertunda.
+              </p>
+            </div>
+            {isAdmin && (
+              <button
+                onClick={handleConnectDrive}
+                disabled={Boolean(busyLabel)}
+                className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+              >
+                <Cloud className="w-3.5 h-3.5" />
+                Hubungkan Ulang
+              </button>
+            )}
+          </div>
+        )}
 
         {/* RPP Modular Archive Sync Block */}
         <div className="rounded-xl border border-indigo-200/70 dark:border-indigo-900/60 bg-indigo-50/50 dark:bg-indigo-950/20 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
