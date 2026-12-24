@@ -2,7 +2,9 @@ import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
+  inMemoryPersistence,
   onAuthStateChanged,
+  setPersistence,
   signInWithPopup,
   signOut,
 } from 'firebase/auth';
@@ -21,6 +23,8 @@ googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
 export const GOOGLE_DRIVE_SCOPES = [
   'https://www.googleapis.com/auth/drive.file',
 ] as const;
+
+const DRIVE_OAUTH_APP_NAME = 'edulog-drive-oauth';
 
 // Strictly in-memory Drive access token cache (NEVER persisted to localStorage, sessionStorage, or IndexedDB)
 let cachedDriveAccessToken: string | null = null;
@@ -66,93 +70,31 @@ export function clearInMemoryDriveAccessToken(): void {
   cachedDriveConnectedAt = null;
 }
 
-interface GisTokenResponse {
-  access_token?: string;
-  expires_in?: number | string;
-  error?: string;
-  error_description?: string;
-}
-
-interface GisTokenClient {
-  requestAccessToken: (overrideConfig?: { prompt?: string }) => void;
-}
-
-interface GoogleGisGlobal {
-  accounts?: {
-    oauth2?: {
-      initTokenClient: (config: {
-        client_id: string;
-        scope: string;
-        prompt?: string;
-        callback: (response: GisTokenResponse) => void;
-        error_callback?: (error: { type?: string; message?: string }) => void;
-      }) => GisTokenClient;
-      revoke?: (token: string, done?: () => void) => void;
-    };
-  };
-}
-
-let gisScriptPromise: Promise<void> | null = null;
-
-function loadGoogleIdentityServicesScript(): Promise<void> {
-  if (typeof window === 'undefined') {
-    return Promise.reject(new Error('Google Identity Services hanya tersedia di browser.'));
-  }
-  const g = (window as unknown as { google?: GoogleGisGlobal }).google;
-  if (g?.accounts?.oauth2?.initTokenClient) {
-    return Promise.resolve();
-  }
-  if (gisScriptPromise) return gisScriptPromise;
-
-  gisScriptPromise = new Promise<void>((resolve, reject) => {
-    const existing = document.querySelector<HTMLScriptElement>(
-      'script[src="https://accounts.google.com/gsi/client"]',
-    );
-    if (existing) {
-      existing.addEventListener('load', () => resolve(), { once: true });
-      existing.addEventListener(
-        'error',
-        () => {
-          gisScriptPromise = null;
-          reject(new Error('Gagal memuat skrip otorisasi Google Drive. Periksa koneksi atau pemblokir iklan.'));
-        },
-        { once: true },
-      );
-      return;
-    }
-
-    const script = document.createElement('script');
-    script.src = 'https://accounts.google.com/gsi/client';
-    script.async = true;
-    script.defer = true;
-    script.onload = () => resolve();
-    script.onerror = () => {
-      gisScriptPromise = null;
-      reject(new Error('Gagal memuat skrip otorisasi Google Drive. Periksa koneksi atau pemblokir iklan.'));
-    };
-    document.head.appendChild(script);
-  });
-
-  return gisScriptPromise;
+function getIsolatedDriveAuth() {
+  const existing = getApps().find((item) => item.name === DRIVE_OAUTH_APP_NAME);
+  const driveApp = existing || initializeApp(firebaseConfig, DRIVE_OAUTH_APP_NAME);
+  return getAuth(driveApp);
 }
 
 export function revokeInMemoryDriveAccessToken(): void {
   const tok = cachedDriveAccessToken;
   clearInMemoryDriveAccessToken();
-  if (tok && typeof window !== 'undefined') {
-    const g = (window as unknown as { google?: GoogleGisGlobal }).google;
-    try {
-      g?.accounts?.oauth2?.revoke?.(tok);
-    } catch {
+  if (tok && typeof fetch === 'function') {
+    void fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(tok)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    }).catch(() => {
       // non-fatal revoke failure
-    }
+    });
   }
 }
 
 /**
- * Connects ONE official school Google Drive account using standalone Google Identity Services
- * (OAuth2 token popup) — completely isolated from Firebase Authentication so the currently
- * logged-in Admin/teacher account NEVER switches.
+ * Connects ONE official school Google Drive account via an isolated secondary Firebase App
+ * instance (`edulog-drive-oauth`) with `inMemoryPersistence`.
+ * Routing the OAuth popup through Firebase Auth's allowlisted `authDomain` prevents
+ * `Error 400: origin_mismatch` on dynamic preview URLs, while signing out the secondary
+ * auth instance immediately ensures the primary `auth.currentUser` NEVER switches.
  * The access token is kept strictly in memory (never written to localStorage, sessionStorage,
  * IndexedDB, or Firestore).
  */
@@ -161,65 +103,58 @@ export async function connectGoogleDriveWithPopup(): Promise<{
   email: string;
   connectedAt: string;
 }> {
-  const clientId = String(
-    (firebaseConfig as { oAuthClientId?: string }).oAuthClientId || '',
-  ).trim();
-  if (!clientId) {
-    throw new Error(
-      'Konfigurasi oAuthClientId Google Drive belum tersedia di firebase-applet-config.json.',
-    );
+  const driveAuth = getIsolatedDriveAuth();
+  await setPersistence(driveAuth, inMemoryPersistence);
+
+  const driveProvider = new GoogleAuthProvider();
+  for (const scope of GOOGLE_DRIVE_SCOPES) {
+    driveProvider.addScope(scope);
   }
-
-  await loadGoogleIdentityServicesScript();
-
-  const oauth2 = (window as unknown as { google?: GoogleGisGlobal }).google?.accounts?.oauth2;
-  if (!oauth2?.initTokenClient) {
-    throw new Error(
-      'Layanan Google Identity Services tidak siap. Muat ulang halaman atau nonaktifkan pemblokir pop-up lalu coba lagi.',
-    );
-  }
-
-  const tokenResp = await new Promise<GisTokenResponse>((resolve, reject) => {
-    const client = oauth2.initTokenClient({
-      client_id: clientId,
-      scope: GOOGLE_DRIVE_SCOPES.join(' '),
-      prompt: 'select_account consent',
-      callback: (response) => {
-        if (response.error) {
-          reject(
-            new Error(
-              response.error_description ||
-                `Otorisasi Google Drive dibatalkan atau gagal (${response.error}).`,
-            ),
-          );
-          return;
-        }
-        resolve(response);
-      },
-      error_callback: (err) => {
-        reject(
-          new Error(
-            err?.type === 'popup_closed'
-              ? 'Jendela pemilihan akun Google Drive ditutup sebelum selesai.'
-              : err?.type === 'popup_failed_to_open'
-                ? 'Pop-up Google Drive diblokir browser. Izinkan pop-up untuk situs ini lalu coba lagi.'
-                : err?.message || 'Gagal membuka jendela izin Google Drive.',
-          ),
-        );
-      },
-    });
-    client.requestAccessToken({ prompt: 'select_account consent' });
+  driveProvider.setCustomParameters({
+    prompt: 'select_account consent',
   });
 
-  const accessToken = tokenResp.access_token;
+  let accessToken = '';
+  let email = '';
+
+  try {
+    const result = await signInWithPopup(driveAuth, driveProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    accessToken = String(credential?.accessToken || '').trim();
+    email = String(result.user?.email || '').trim();
+  } catch (err) {
+    const code = String((err as { code?: string })?.code || '');
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      throw new Error('Jendela pemilihan akun Google Drive ditutup sebelum selesai.');
+    }
+    if (code === 'auth/popup-blocked') {
+      throw new Error(
+        'Pop-up Google Drive diblokir browser. Izinkan pop-up untuk situs ini lalu coba lagi.',
+      );
+    }
+    if (code === 'auth/unauthorized-domain') {
+      throw new Error(
+        'Domain ini belum terdaftar di Firebase Authorized Domains. Tambahkan domain aplikasi di Firebase Console → Authentication → Settings.',
+      );
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Otorisasi Google Drive gagal: ${msg}`);
+  } finally {
+    // Always discard the secondary session immediately so primary auth.currentUser stays untouched
+    try {
+      await signOut(driveAuth);
+    } catch {
+      // ignore signOut cleanup error on in-memory secondary auth
+    }
+  }
+
   if (!accessToken) {
     throw new Error(
-      'Token akses Google Drive tidak diterima. Pastikan pop-up diizinkan dan coba lagi.',
+      'Token akses Google Drive tidak diterima. Pastikan Anda mencentang izin Google Drive saat memilih akun sekolah lalu coba lagi.',
     );
   }
 
-  // Resolve the connected Drive account email without touching Firebase Auth
-  let email = '';
+  // Prefer canonical Drive account email from /drive/v3/about if available
   try {
     const aboutRes = await fetch(
       'https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName)',
@@ -229,13 +164,14 @@ export async function connectGoogleDriveWithPopup(): Promise<{
       const aboutData = (await aboutRes.json()) as {
         user?: { emailAddress?: string; displayName?: string };
       };
-      email = String(aboutData.user?.emailAddress || '').trim();
+      const resolvedEmail = String(aboutData.user?.emailAddress || '').trim();
+      if (resolvedEmail) email = resolvedEmail;
     }
   } catch {
-    // non-fatal; Drive email will stay empty if /about is blocked
+    // non-fatal; keep email from Firebase result
   }
 
-  const expiresSec = Math.max(60, Number(tokenResp.expires_in) || 3300);
+  const expiresSec = 3300; // ~55 minutes safety margin for Google OAuth access tokens
   const connectedAt = new Date().toISOString();
   cachedDriveAccessToken = accessToken;
   cachedDriveAccountEmail = email;

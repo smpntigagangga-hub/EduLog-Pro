@@ -77,16 +77,8 @@ import {
   type GradeLevel,
   type MaterialElementLink,
 } from '../../utils/rppModels';
-import {
-  generateAlignmentLocally,
-  generateAssessmentLocally,
-  generateDesignLocally,
-  generateExperienceLocally,
-  generateLkpdLocally,
-  generateRubricLocally,
-  type RppModuleGenContext,
-} from '../../utils/rppLocalFallback';
-import { isStaticHostWithoutBackend, runTpAtpAsyncJob } from '../../utils/tpAtpApi';
+import type { RppModuleGenContext } from '../../utils/rppLocalFallback';
+import { runTpAtpAsyncJob } from '../../utils/tpAtpApi';
 import { RppDashboard } from './rpp/RppDashboard';
 import { RppSectionShell } from './rpp/RppSectionShell';
 import { RppPrintPreview, type PrintPackageOption } from './rpp/RppPrintPreview';
@@ -776,21 +768,7 @@ export function RppModularView({
       const controller = new AbortController();
       abortRef.current = controller;
 
-      const runLocal = () => {
-        if (moduleKey === 'design') return generateDesignLocally(ctx);
-        if (moduleKey === 'experience') return generateExperienceLocally(ctx);
-        if (moduleKey === 'assessment') return generateAssessmentLocally(ctx);
-        if (moduleKey === 'lkpd') return generateLkpdLocally(ctx);
-        if (moduleKey === 'rubric') return generateRubricLocally(ctx);
-        return generateAlignmentLocally(ctx);
-      };
-
       try {
-        if (isStaticHostWithoutBackend()) {
-          const localData = runLocal();
-          await applyModuleResult(moduleKey, 'local', localData);
-          return;
-        }
         const modelSpec = getLearningModelSpec(ctx.selectedModel);
         const apiRes = await runTpAtpAsyncJob<unknown>(
           '/api/rpp/generate-module/start',
@@ -799,6 +777,7 @@ export function RppModularView({
             context: {
               ...ctx,
               modelSyntax: modelSpec.syntax,
+              requestNonce: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
             },
           },
           (sec) => setElapsedSec(sec),
@@ -807,8 +786,19 @@ export function RppModularView({
         if (apiRes.ok) {
           await applyModuleResult(moduleKey, 'ai', apiRes.data);
         } else {
-          notify('info', `${apiRes.error} Menggunakan Mode Lokal (Gratis) sebagai cadangan.`);
-          await applyModuleResult(moduleKey, 'local', runLocal());
+          notify(
+            'error',
+            `Gagal menghasilkan modul via AI real-time: ${apiRes.error || 'Layanan AI tidak merespons.'}`,
+          );
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name !== 'AbortError') {
+          notify(
+            'error',
+            err instanceof Error
+              ? `Gagal menghubungi AI Gemini: ${err.message}`
+              : 'Gagal menghubungi layanan AI Gemini.',
+          );
         }
       } finally {
         setGeneratingKey(null);

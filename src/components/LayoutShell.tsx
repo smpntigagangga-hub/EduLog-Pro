@@ -25,6 +25,7 @@ import {
   Cloud,
   HardDrive,
   Activity,
+  RotateCcw,
 } from 'lucide-react';
 import type { NavTab, SchoolClass, UserProfile } from '../types/edulog';
 
@@ -153,6 +154,16 @@ const NAV_ITEMS: Array<{
     iconColor: 'text-blue-600 dark:text-blue-400',
     activeBg: 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-sm',
     mobileActive: 'text-blue-600 dark:text-blue-400',
+    roles: ['admin', 'guru'],
+  },
+  {
+    id: 'reset_data',
+    label: 'Reset',
+    short: 'Reset',
+    icon: RotateCcw,
+    iconColor: 'text-rose-600 dark:text-rose-400',
+    activeBg: 'bg-gradient-to-r from-rose-600 to-red-600 text-white shadow-sm',
+    mobileActive: 'text-rose-600 dark:text-rose-400',
     roles: ['admin', 'guru'],
   },
   {

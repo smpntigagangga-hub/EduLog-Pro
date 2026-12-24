@@ -1065,6 +1065,7 @@ export type NavTab =
   | 'rapot'
   | 'save_data'
   | 'storage_summary'
+  | 'reset_data'
   | 'admin';
 
 export interface PrintOptions {

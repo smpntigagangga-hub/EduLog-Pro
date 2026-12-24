@@ -54,6 +54,7 @@ import { AdministrasiGuruHub } from './components/administrasi/AdministrasiGuruH
 import { AdminView } from './components/AdminView';
 import { BkView, type BkAttendanceRow } from './components/BkView';
 import { HybridSummaryView } from './components/HybridSummaryView';
+import { ResetDataView } from './components/ResetDataView';
 import { F4PrintModal } from './components/F4PrintModal';
 import { ConfirmModal, ToastContainer, type ToastItem, type ToastType } from './components/Toast';
 import { mapExtractedToLegacyEvent } from './utils/calendarAnalyzerEngine';
@@ -69,6 +70,10 @@ import {
 import { appendCloudSyncLog } from './services/dataAdapter';
 import {
   appendHybridActivityLog,
+  deleteLocalDraftRecord,
+  deleteSyncQueueItem,
+  listLocalDrafts,
+  listSyncQueueItems,
   migrateLegacyLocalStorageDrafts,
   saveLocalBackupRecord,
 } from './services/localHybridDb';
@@ -1341,6 +1346,257 @@ function EduLogApp() {
       if (currentUser) addLocalAudit(currentUser, 'UPDATE_ROLE', uid, `Role diubah menjadi ${role}.`);
     }
     notify('success', `Role akun berhasil diperbarui ke ${role}.`);
+  };
+
+  const handleDeleteTeacher = (target: UserProfile) => {
+    if (!currentUser || currentUser.role !== 'admin') return;
+    if (
+      target.uid === currentUser.uid ||
+      target.email.toLowerCase() === ADMIN_EMAIL.toLowerCase()
+    ) {
+      notify('warning', 'Akun Admin utama atau akun yang sedang login tidak dapat dihapus.');
+      return;
+    }
+    setConfirmState({
+      open: true,
+      title: 'Hapus Akun Guru / BK',
+      description: `Hapus akun "${target.fullName}" (${target.email}) dari daftar Manajemen Guru & BK? Profil pengguna ini akan dihapus dari database. Jika pengguna login ulang di kemudian hari, ia harus menunggu persetujuan Admin kembali.`,
+      danger: true,
+      onConfirm: async () => {
+        setConfirmState((s) => ({ ...s, open: false }));
+        try {
+          if (mode === 'cloud') {
+            await cloudDeleteDoc('users', target.uid);
+            setSnapshot((prev) => ({
+              ...prev,
+              users: prev.users.filter((u) => u.uid !== target.uid),
+            }));
+            await appendCloudAuditLog(
+              currentUser,
+              'DELETE_USER',
+              target.uid,
+              `Menghapus akun ${target.fullName} (${target.email}).`,
+            );
+          } else {
+            updateLocal((prev) => ({
+              ...prev,
+              users: prev.users.filter((u) => u.uid !== target.uid),
+            }));
+            addLocalAudit(
+              currentUser,
+              'DELETE_USER',
+              target.uid,
+              `Menghapus akun ${target.fullName} (${target.email}).`,
+            );
+          }
+          notify('success', `Akun "${target.fullName}" berhasil dihapus.`);
+        } catch (err) {
+          notify(
+            'error',
+            formatSaveErrorMessage(err, `Gagal menghapus akun "${target.fullName}".`),
+          );
+        }
+      },
+    });
+  };
+
+  const handleResetTeacherData = async (): Promise<{
+    ok: boolean;
+    deletedCount: number;
+    message: string;
+  }> => {
+    if (!currentUser) {
+      return { ok: false, deletedCount: 0, message: 'Sesi pengguna tidak aktif.' };
+    }
+    const uid = currentUser.uid;
+    let deletedCount = 0;
+    const failedCollections: string[] = [];
+
+    const deleteCollectionDocs = async (collectionName: string, ids: string[]) => {
+      const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+      for (const id of uniqueIds) {
+        try {
+          await cloudDeleteDoc(collectionName, id);
+          deletedCount += 1;
+        } catch (err) {
+          console.error(`Gagal menghapus ${collectionName}/${id}:`, err);
+          if (!failedCollections.includes(collectionName)) {
+            failedCollections.push(collectionName);
+          }
+        }
+      }
+    };
+
+    if (mode === 'cloud') {
+      // Delete children/dependent collections first, then parent classes
+      const ownedAttendance = snapshot.attendance.filter((x) => x.ownerId === uid).map((x) => x.id);
+      const ownedGrades = snapshot.grades.filter((x) => x.ownerId === uid).map((x) => x.id);
+      const ownedJournals = snapshot.journals.filter((x) => x.ownerId === uid).map((x) => x.id);
+      const ownedTps = snapshot.learningObjectives.filter((x) => x.ownerId === uid).map((x) => x.id);
+      const ownedStudents = snapshot.students.filter((x) => x.ownerId === uid).map((x) => x.id);
+      const ownedMaterials = (snapshot.learningMaterials || []).filter((x) => x.ownerId === uid).map((x) => x.id);
+      const ownedEvents = (snapshot.teacherCalendarEvents || []).filter((x) => x.ownerId === uid).map((x) => x.id);
+      const ownedWeeks = (snapshot.effectiveWeeks || []).filter((x) => x.ownerId === uid).map((x) => x.id);
+      const ownedCurriculum = (snapshot.curriculumPlans || []).filter((x) => x.ownerId === uid).map((x) => x.id);
+      const ownedMappings = (snapshot.tpAtpMappings || []).filter((x) => x.ownerId === uid).map((x) => x.id);
+      const ownedLessonPlans = (snapshot.lessonPlans || []).filter((x) => x.ownerId === uid).map((x) => x.id);
+      const ownedSchedules = (snapshot.teachingSchedules || [])
+        .filter((x) => x.ownerId === uid && !x.isOfficial)
+        .map((x) => x.id);
+      const ownedTemplates = (snapshot.documentTemplates || [])
+        .filter((x) => x.ownerId === uid && !x.isOfficial)
+        .map((x) => x.id);
+      const ownedArchives = (snapshot.adminArchives || []).filter((x) => x.ownerId === uid).map((x) => x.id);
+      const ownedClasses = snapshot.classes.filter((x) => x.ownerId === uid).map((x) => x.id);
+
+      await deleteCollectionDocs('attendance', ownedAttendance);
+      await deleteCollectionDocs('grades', ownedGrades);
+      await deleteCollectionDocs('journals', ownedJournals);
+      await deleteCollectionDocs('learningObjectives', ownedTps);
+      await deleteCollectionDocs('students', ownedStudents);
+      await deleteCollectionDocs('learningMaterials', ownedMaterials);
+      await deleteCollectionDocs('teacherCalendarEvents', ownedEvents);
+      await deleteCollectionDocs('effectiveWeeks', ownedWeeks);
+      await deleteCollectionDocs('curriculumPlans', ownedCurriculum);
+      await deleteCollectionDocs('tpAtpMappings', ownedMappings);
+      await deleteCollectionDocs('lessonPlans', ownedLessonPlans);
+      await deleteCollectionDocs('teachingSchedules', ownedSchedules);
+      await deleteCollectionDocs('documentTemplates', ownedTemplates);
+      await deleteCollectionDocs('adminArchives', ownedArchives);
+      await deleteCollectionDocs('classes', ownedClasses);
+
+      setSnapshot((prev) => ({
+        ...prev,
+        classes: prev.classes.filter((x) => x.ownerId !== uid),
+        students: prev.students.filter((x) => x.ownerId !== uid),
+        attendance: prev.attendance.filter((x) => x.ownerId !== uid),
+        grades: prev.grades.filter((x) => x.ownerId !== uid),
+        journals: prev.journals.filter((x) => x.ownerId !== uid),
+        learningObjectives: prev.learningObjectives.filter((x) => x.ownerId !== uid),
+        learningMaterials: (prev.learningMaterials || []).filter((x) => x.ownerId !== uid),
+        teacherCalendarEvents: (prev.teacherCalendarEvents || []).filter((x) => x.ownerId !== uid),
+        effectiveWeeks: (prev.effectiveWeeks || []).filter((x) => x.ownerId !== uid),
+        curriculumPlans: (prev.curriculumPlans || []).filter((x) => x.ownerId !== uid),
+        tpAtpMappings: (prev.tpAtpMappings || []).filter((x) => x.ownerId !== uid),
+        lessonPlans: (prev.lessonPlans || []).filter((x) => x.ownerId !== uid),
+        teachingSchedules: (prev.teachingSchedules || []).filter(
+          (x) => x.ownerId !== uid || x.isOfficial,
+        ),
+        documentTemplates: (prev.documentTemplates || []).filter(
+          (x) => x.ownerId !== uid || x.isOfficial,
+        ),
+        adminArchives: (prev.adminArchives || []).filter((x) => x.ownerId !== uid),
+      }));
+
+      try {
+        await appendCloudAuditLog(
+          currentUser,
+          'RESET_TEACHER_DATA',
+          uid,
+          `Mereset ${deletedCount} data pembelajaran milik ${currentUser.fullName}.`,
+        );
+      } catch {
+        // non-fatal audit log write
+      }
+    } else {
+      const countOwned = (arr?: { ownerId?: string }[]) =>
+        (arr || []).filter((x) => x.ownerId === uid).length;
+      deletedCount +=
+        countOwned(snapshot.classes) +
+        countOwned(snapshot.students) +
+        countOwned(snapshot.attendance) +
+        countOwned(snapshot.grades) +
+        countOwned(snapshot.journals) +
+        countOwned(snapshot.learningObjectives) +
+        countOwned(snapshot.learningMaterials) +
+        countOwned(snapshot.teacherCalendarEvents) +
+        countOwned(snapshot.effectiveWeeks) +
+        countOwned(snapshot.curriculumPlans) +
+        countOwned(snapshot.tpAtpMappings) +
+        countOwned(snapshot.lessonPlans) +
+        (snapshot.teachingSchedules || []).filter((x) => x.ownerId === uid && !x.isOfficial).length +
+        (snapshot.documentTemplates || []).filter((x) => x.ownerId === uid && !x.isOfficial).length +
+        countOwned(snapshot.adminArchives);
+
+      updateLocal((prev) => ({
+        ...prev,
+        classes: prev.classes.filter((x) => x.ownerId !== uid),
+        students: prev.students.filter((x) => x.ownerId !== uid),
+        attendance: prev.attendance.filter((x) => x.ownerId !== uid),
+        grades: prev.grades.filter((x) => x.ownerId !== uid),
+        journals: prev.journals.filter((x) => x.ownerId !== uid),
+        learningObjectives: prev.learningObjectives.filter((x) => x.ownerId !== uid),
+        learningMaterials: (prev.learningMaterials || []).filter((x) => x.ownerId !== uid),
+        teacherCalendarEvents: (prev.teacherCalendarEvents || []).filter((x) => x.ownerId !== uid),
+        effectiveWeeks: (prev.effectiveWeeks || []).filter((x) => x.ownerId !== uid),
+        curriculumPlans: (prev.curriculumPlans || []).filter((x) => x.ownerId !== uid),
+        tpAtpMappings: (prev.tpAtpMappings || []).filter((x) => x.ownerId !== uid),
+        lessonPlans: (prev.lessonPlans || []).filter((x) => x.ownerId !== uid),
+        teachingSchedules: (prev.teachingSchedules || []).filter(
+          (x) => x.ownerId !== uid || x.isOfficial,
+        ),
+        documentTemplates: (prev.documentTemplates || []).filter(
+          (x) => x.ownerId !== uid || x.isOfficial,
+        ),
+        adminArchives: (prev.adminArchives || []).filter((x) => x.ownerId !== uid),
+      }));
+      addLocalAudit(
+        currentUser,
+        'RESET_TEACHER_DATA',
+        uid,
+        `Mereset ${deletedCount} data lokal milik ${currentUser.fullName}.`,
+      );
+    }
+
+    // Also clear local IndexedDB drafts and pending sync queue owned by this user
+    try {
+      const drafts = await listLocalDrafts(userSchoolId);
+      for (const d of drafts) {
+        if (d.userId === uid) {
+          await deleteLocalDraftRecord(d.draftKey);
+        }
+      }
+      const queue = await listSyncQueueItems(userSchoolId);
+      for (const q of queue) {
+        if (q.userId === uid) {
+          await deleteSyncQueueItem(q.operationId);
+        }
+      }
+    } catch {
+      // non-fatal IndexedDB cleanup
+    }
+
+    // Clear per-user draft keys in localStorage while preserving theme
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k || k === 'edulog_theme') continue;
+        if (k.startsWith('edulog_draft_') || k.includes(uid) || k.startsWith('rpp_draft_')) {
+          keysToRemove.push(k);
+        }
+      }
+      for (const k of keysToRemove) {
+        localStorage.removeItem(k);
+      }
+    } catch {
+      // ignore localStorage errors
+    }
+
+    setSelectedClassId('');
+
+    if (failedCollections.length > 0) {
+      const msg = `${deletedCount} data berhasil dihapus, namun beberapa data di (${failedCollections.join(', ')}) gagal dihapus. Periksa koneksi lalu coba lagi.`;
+      notify('warning', msg);
+      return { ok: false, deletedCount, message: msg };
+    }
+
+    const okMsg =
+      deletedCount > 0
+        ? `Seluruh ${deletedCount} data pembelajaran Anda dan draf perangkat berhasil dihapus. Aplikasi siap digunakan kembali seperti baru.`
+        : 'Tidak ada data tersisa untuk dihapus. Draf lokal perangkat sudah dibersihkan.';
+    notify('success', okMsg);
+    return { ok: true, deletedCount, message: okMsg };
   };
 
   const handleUpdateBkAssignedClasses = async (uid: string, classNames: string[]) => {
@@ -3003,6 +3259,15 @@ function EduLogApp() {
           />
         )}
 
+        {activeTab === 'reset_data' && currentUser.role !== 'bk' && (
+          <ResetDataView
+            user={currentUser}
+            mode={mode === 'cloud' ? 'cloud' : 'demo'}
+            snapshot={snapshot}
+            onExecuteReset={handleResetTeacherData}
+          />
+        )}
+
         {activeTab === 'bk' && (currentUser.role === 'bk' || currentUser.role === 'admin') && (
           <BkView
             user={currentUser}
@@ -3036,6 +3301,7 @@ function EduLogApp() {
             initialSection={adminInitialSection}
             onUpdateTeacherStatus={handleUpdateTeacherStatus}
             onUpdateTeacherRole={handleUpdateTeacherRole}
+            onDeleteTeacher={handleDeleteTeacher}
             onUpdateBkAssignedClasses={handleUpdateBkAssignedClasses}
             onSaveGlobalSettings={handleSaveGlobalSettings}
             heroSlides={heroSlides}

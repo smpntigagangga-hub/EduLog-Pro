@@ -16,11 +16,8 @@ import type {
   TpAtpMappingDoc,
   UserProfile,
 } from '../../types/edulog';
-import { isStaticHostWithoutBackend, runTpAtpAsyncJob } from '../../utils/tpAtpApi';
-import {
-  assignLeftoverTpsLocally,
-  type LeftoverTpAssignment,
-} from '../../utils/tpAtpLocalFallback';
+import { runTpAtpAsyncJob } from '../../utils/tpAtpApi';
+import type { LeftoverTpAssignment } from '../../utils/tpAtpLocalFallback';
 import {
   getActiveTpsForMatrixRow,
   getLinkedTpsForMaterials,
@@ -180,9 +177,6 @@ export function SisaTpView({
   const [applyingTpId, setApplyingTpId] = useState<string | null>(null);
   const [filterMode, setFilterMode] = useState<'all' | 'excluded' | 'unlinked'>('all');
   const [aiErrorBanner, setAiErrorBanner] = useState<string | null>(null);
-  const [usingLocalMode, setUsingLocalMode] = useState<boolean>(() =>
-    isStaticHostWithoutBackend(),
-  );
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => () => abortRef.current?.abort(), []);
@@ -239,28 +233,6 @@ export function SisaTpView({
       rejectedReasons: e.rejectedReasons,
     }));
 
-    const applyLocal = (): Record<string, LeftoverTpAssignment> => {
-      const localRes = assignLeftoverTpsLocally({
-        rows: rowPayload,
-        leftoverTps: tpPayload,
-      });
-      setUsingLocalMode(true);
-      const map: Record<string, LeftoverTpAssignment> = {};
-      localRes.assignments.forEach((a) => {
-        map[a.tpId] = a;
-      });
-      setRecommendations((prev) => ({ ...prev, ...map }));
-      notify(
-        'info',
-        `Mode Lokal (Gratis): merekomendasikan elemen terdekat untuk ${localRes.assignments.length} Sisa TP.`,
-      );
-      return map;
-    };
-
-    if (isStaticHostWithoutBackend()) {
-      return applyLocal();
-    }
-
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -285,15 +257,11 @@ export function SisaTpView({
     );
 
     if (!res.ok) {
-      if (/HTTP 405|Tidak dapat menghubungi|belum dikonfigurasi/i.test(res.error)) {
-        return applyLocal();
-      }
       setAiErrorBanner(res.error);
-      notify('warning', res.error);
+      notify('error', `Gagal menganalisis via AI real-time: ${res.error}`);
       return null;
     }
 
-    setUsingLocalMode(false);
     const list = Array.isArray(res.data.assignments) ? res.data.assignments : [];
     const map: Record<string, LeftoverTpAssignment> = {};
     list.forEach((a) => {
@@ -674,15 +642,6 @@ export function SisaTpView({
           </div>
         )}
       </div>
-
-      {usingLocalMode && !aiErrorBanner && (
-        <div className="flex items-start gap-2.5 p-3 rounded-xl bg-sky-50 dark:bg-sky-950/35 border border-sky-200 dark:border-sky-900 text-xs text-sky-900 dark:text-sky-200">
-          <Sparkles className="w-4 h-4 shrink-0 mt-0.5 text-sky-600 dark:text-sky-400" />
-          <div className="leading-relaxed">
-            <strong>Mode Lokal (Gratis) aktif:</strong> pencocokan Sisa TP ke elemen terdekat berjalan langsung di browser tanpa server berbayar atau error HTTP 405.
-          </div>
-        </div>
-      )}
 
       {aiErrorBanner && (
         <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200">

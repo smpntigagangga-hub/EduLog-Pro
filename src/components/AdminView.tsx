@@ -27,6 +27,7 @@ import { DataSaveView } from './DataSaveView';
 import type { ArchivePayload } from '../services/googleDriveBackup';
 import { downloadCsvFile, sortStudentsAlphabetically } from '../utils/calculations';
 import {
+  ADMIN_EMAIL,
   createSafeId,
   formatDateIndo,
   isImageDataUrl,
@@ -60,6 +61,7 @@ interface AdminViewProps {
   initialSection?: 'teachers' | 'master' | 'settings' | 'logs' | 'storage';
   onUpdateTeacherStatus: (uid: string, status: AccountStatus) => Promise<void>;
   onUpdateTeacherRole: (uid: string, role: UserRole) => Promise<void>;
+  onDeleteTeacher?: (target: UserProfile) => void;
   onUpdateBkAssignedClasses?: (uid: string, classNames: string[]) => Promise<void>;
   onSaveGlobalSettings: (settings: GlobalSettings) => Promise<void>;
   heroSlides: HeroSlide[];
@@ -88,6 +90,7 @@ export function AdminView({
   initialSection = 'teachers',
   onUpdateTeacherStatus,
   onUpdateTeacherRole,
+  onDeleteTeacher,
   onUpdateBkAssignedClasses,
   onSaveGlobalSettings,
   heroSlides,
@@ -942,6 +945,17 @@ export function AdminView({
                               <Ban className="w-3.5 h-3.5" /> Suspend
                             </button>
                           )}
+                          {onDeleteTeacher &&
+                            u.uid !== currentUser.uid &&
+                            u.email.toLowerCase() !== ADMIN_EMAIL.toLowerCase() && (
+                              <button
+                                onClick={() => onDeleteTeacher(u)}
+                                title={`Hapus akun ${u.fullName}`}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" /> Hapus
+                              </button>
+                            )}
                         </div>
                       </td>
                     </tr>
