@@ -788,9 +788,10 @@ export function syncRpmToFlatLessonPlanFields(plan: LessonPlan): LessonPlan {
   };
 }
 
-export function calculateRubricWeightTotal(criteria: RpmRubricCriterion[]): number {
+export function calculateRubricWeightTotal(criteria?: RpmRubricCriterion[] | null): number {
+  const list = Array.isArray(criteria) ? criteria : [];
   return Math.round(
-    criteria.reduce((acc, c) => acc + (Number(c.weightPercent) || 0), 0) * 100,
+    list.reduce((acc, c) => acc + (Number(c?.weightPercent) || 0), 0) * 100,
   ) / 100;
 }
 

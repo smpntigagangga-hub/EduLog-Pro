@@ -181,6 +181,317 @@ const TASK_PROMPTS = {
     'Susun usulan asesmen formatif & sumatif sederhana beserta bentuk tindak lanjut remedial dan pengayaan.',
 };
 
+const RPP_STEP_SCHEMA = {
+  type: 'object',
+  properties: {
+    steps: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          syntaxLabel: { type: 'string' },
+          teacherActivity: { type: 'string' },
+          studentActivity: { type: 'string' },
+          mediaResource: { type: 'string' },
+          durationMinutes: { type: 'number' },
+          tpLink: { type: 'string' },
+          assessmentLink: { type: 'string' },
+          principleTag: { type: 'string' },
+          specialNote: { type: 'string' },
+        },
+        required: ['syntaxLabel', 'teacherActivity', 'studentActivity', 'mediaResource', 'durationMinutes', 'tpLink', 'assessmentLink', 'principleTag'],
+      },
+    },
+  },
+  required: ['steps'],
+};
+
+const RPP_RUBRIC_ITEM_SCHEMA = {
+  type: 'object',
+  properties: {
+    aspect: { type: 'string' },
+    indicator: { type: 'string' },
+    tpLink: { type: 'string' },
+    weightPercent: { type: 'number' },
+    level1: { type: 'string' },
+    level2: { type: 'string' },
+    level3: { type: 'string' },
+    level4: { type: 'string' },
+  },
+  required: ['aspect', 'indicator', 'tpLink', 'weightPercent', 'level1', 'level2', 'level3', 'level4'],
+};
+
+const RPP_SCHEMAS = {
+  design: {
+    type: 'object',
+    properties: {
+      modelFitStatus: { type: 'string', enum: ['sesuai', 'perlu_penyesuaian'] },
+      modelRationale: { type: 'string' },
+      modelWarning: { type: 'string' },
+      suggestedAlternativeModel: { type: 'string' },
+      pedagogicalStrategy: { type: 'string' },
+      methodDetail: { type: 'string' },
+      partnership: { type: 'string' },
+      learningEnvironment: { type: 'string' },
+      digitalUtilization: { type: 'string' },
+      mediaResources: { type: 'string' },
+      differentiation: { type: 'string' },
+      essentialQuestions: { type: 'string' },
+      initialKnowledge: { type: 'string' },
+      recommendedDimensions: { type: 'array', items: { type: 'string' } },
+      dimensionRecommendationReason: { type: 'string' },
+    },
+    required: ['modelFitStatus', 'modelRationale', 'pedagogicalStrategy', 'methodDetail', 'partnership', 'learningEnvironment', 'digitalUtilization', 'mediaResources', 'differentiation', 'essentialQuestions', 'initialKnowledge', 'recommendedDimensions', 'dimensionRecommendationReason'],
+  },
+  experience: {
+    type: 'object',
+    properties: {
+      memahami: RPP_STEP_SCHEMA,
+      mengaplikasi: RPP_STEP_SCHEMA,
+      merefleksi: RPP_STEP_SCHEMA,
+      teacherReflection: { type: 'string' },
+      remedialEnrichment: { type: 'string' },
+    },
+    required: ['memahami', 'mengaplikasi', 'merefleksi', 'teacherReflection', 'remedialEnrichment'],
+  },
+  assessment: {
+    type: 'object',
+    properties: {
+      tpAnalyses: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            tpCode: { type: 'string' },
+            tpDescription: { type: 'string' },
+            competency: { type: 'string' },
+            materialObject: { type: 'string' },
+            activityType: { type: 'string' },
+            expectedProductOrPerformance: { type: 'string' },
+            indicators: { type: 'array', items: { type: 'string' } },
+            recommendedSummativeType: { type: 'string' },
+          },
+          required: ['tpCode', 'tpDescription', 'competency', 'materialObject', 'activityType', 'expectedProductOrPerformance', 'indicators', 'recommendedSummativeType'],
+        },
+      },
+      diagnostic: {
+        type: 'object',
+        properties: {
+          summary: { type: 'string' },
+          questions: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                question: { type: 'string' },
+                purpose: { type: 'string' },
+                observedAspect: { type: 'string' },
+                interpretation: { type: 'string' },
+              },
+              required: ['question', 'purpose', 'observedAspect', 'interpretation'],
+            },
+          },
+        },
+        required: ['summary', 'questions'],
+      },
+      formative: {
+        type: 'object',
+        properties: {
+          summary: { type: 'string' },
+          technique: { type: 'string' },
+          observations: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                aspect: { type: 'string' },
+                indicator: { type: 'string' },
+                technique: { type: 'string' },
+                evidenceExample: { type: 'string' },
+                followUpAction: { type: 'string' },
+              },
+              required: ['aspect', 'indicator', 'technique', 'evidenceExample', 'followUpAction'],
+            },
+          },
+        },
+        required: ['summary', 'technique', 'observations'],
+      },
+      summative: {
+        type: 'object',
+        properties: {
+          alignedType: { type: 'string' },
+          rationale: { type: 'string' },
+          instrumentTitle: { type: 'string' },
+          instructions: { type: 'string' },
+          tasks: { type: 'array', items: { type: 'string' } },
+          expectedProduct: { type: 'string' },
+          answerKeyOrCriteria: { type: 'string' },
+        },
+        required: ['alignedType', 'rationale', 'instrumentTitle', 'instructions', 'tasks', 'expectedProduct', 'answerKeyOrCriteria'],
+      },
+    },
+    required: ['tpAnalyses', 'diagnostic', 'formative', 'summative'],
+  },
+  lkpd: {
+    type: 'object',
+    properties: {
+      title: { type: 'string' },
+      subtitle: { type: 'string' },
+      objective: { type: 'string' },
+      studentInstructions: { type: 'array', items: { type: 'string' } },
+      toolsAndMaterials: { type: 'array', items: { type: 'string' } },
+      stimulusText: { type: 'string' },
+      activitySteps: { type: 'array', items: { type: 'string' } },
+      tasks: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            number: { type: 'number' },
+            prompt: { type: 'string' },
+            responseHint: { type: 'string' },
+          },
+          required: ['number', 'prompt'],
+        },
+      },
+      workspaceTable: {
+        type: 'object',
+        properties: {
+          title: { type: 'string' },
+          columns: { type: 'array', items: { type: 'string' } },
+          rows: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
+        },
+        required: ['title', 'columns', 'rows'],
+      },
+      expectedProduct: { type: 'string' },
+      studentReflection: { type: 'array', items: { type: 'string' } },
+    },
+    required: ['title', 'objective', 'studentInstructions', 'toolsAndMaterials', 'stimulusText', 'activitySteps', 'tasks', 'workspaceTable', 'expectedProduct', 'studentReflection'],
+  },
+  rubric: {
+    type: 'object',
+    properties: {
+      scoreFormulaNote: { type: 'string' },
+      lkpdRubricTitle: { type: 'string' },
+      lkpdCriteria: { type: 'array', items: RPP_RUBRIC_ITEM_SCHEMA },
+      includePresentationRubric: { type: 'boolean' },
+      presentationRationale: { type: 'string' },
+      presentationCriteria: { type: 'array', items: RPP_RUBRIC_ITEM_SCHEMA },
+      teacherScoringNotes: { type: 'string' },
+    },
+    required: ['scoreFormulaNote', 'lkpdRubricTitle', 'lkpdCriteria', 'includePresentationRubric', 'presentationRationale', 'presentationCriteria'],
+  },
+  alignment: {
+    type: 'object',
+    properties: {
+      overallStatus: { type: 'string', enum: ['Sesuai', 'Perlu perbaikan', 'Belum terukur'] },
+      overallScorePercent: { type: 'number' },
+      summary: { type: 'string' },
+      checks: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            dimension: { type: 'string' },
+            sourceRef: { type: 'string' },
+            targetRef: { type: 'string' },
+            status: { type: 'string', enum: ['Sesuai', 'Perlu perbaikan', 'Belum terukur'] },
+            finding: { type: 'string' },
+            recommendation: { type: 'string' },
+          },
+          required: ['dimension', 'sourceRef', 'targetRef', 'status', 'finding', 'recommendation'],
+        },
+      },
+    },
+    required: ['overallStatus', 'overallScorePercent', 'summary', 'checks'],
+  },
+};
+
+function safeParseJsonObject(raw) {
+  const cleaned = String(raw || '').trim().replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+  if (!cleaned) return null;
+  try {
+    const parsed = JSON.parse(cleaned);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizePrincipleTag(raw) {
+  const s = String(raw ?? '').toLowerCase();
+  const hasM = s.includes('mindful');
+  const hasMe = s.includes('meaningful');
+  const hasJ = s.includes('joyful');
+  if (hasM && hasMe) return 'Mindful & Meaningful';
+  if (hasMe && hasJ) return 'Meaningful & Joyful';
+  if (hasM && hasJ) return 'Mindful & Joyful';
+  if (hasJ) return 'Joyful';
+  if (hasM) return 'Mindful';
+  return 'Meaningful';
+}
+
+function normalizeStepDurationsToTotal(phases, targetMinutes) {
+  const target = Math.max(20, Math.round(targetMinutes || 80));
+  const keys = ['memahami', 'mengaplikasi', 'merefleksi'];
+  const refs = [];
+  for (const key of keys) {
+    phases[key].forEach((step, idx) => {
+      refs.push({ key, idx, raw: Math.max(2, Number(step.durationMinutes) || 5) });
+    });
+  }
+  if (refs.length === 0) return;
+  const rawSum = refs.reduce((a, r) => a + r.raw, 0);
+  const minStep = target >= refs.length * 3 ? 3 : 1;
+  const scaled = refs.map((r) => Math.max(minStep, Math.round((r.raw / rawSum) * target)));
+  let delta = target - scaled.reduce((a, v) => a + v, 0);
+  const order = refs
+    .map((r, i) => ({ i, key: r.key, v: scaled[i] }))
+    .sort((a, b) => {
+      if (a.key === 'mengaplikasi' && b.key !== 'mengaplikasi') return -1;
+      if (b.key === 'mengaplikasi' && a.key !== 'mengaplikasi') return 1;
+      return b.v - a.v;
+    });
+  let g = 0;
+  while (delta !== 0 && g < 200) {
+    const p = order[g % order.length];
+    if (delta > 0) {
+      scaled[p.i] += 1;
+      delta -= 1;
+    } else if (scaled[p.i] > minStep) {
+      scaled[p.i] -= 1;
+      delta += 1;
+    }
+    g += 1;
+  }
+  refs.forEach((r, i) => {
+    phases[r.key][r.idx].durationMinutes = scaled[i];
+  });
+}
+
+function normalizeRubricWeightsTo100(criteria) {
+  if (criteria.length === 0) return;
+  const raw = criteria.map((c) => Math.max(1, Math.round(Number(c.weightPercent) || 0)));
+  const sum = raw.reduce((a, v) => a + v, 0);
+  const scaled = raw.map((v) => Math.max(5, Math.round((v / sum) * 100)));
+  let delta = 100 - scaled.reduce((a, v) => a + v, 0);
+  let idx = 0;
+  while (delta !== 0 && idx < 100) {
+    const pos = idx % scaled.length;
+    if (delta > 0) {
+      scaled[pos] += 1;
+      delta -= 1;
+    } else if (scaled[pos] > 5) {
+      scaled[pos] -= 1;
+      delta += 1;
+    }
+    idx += 1;
+  }
+  criteria.forEach((c, i) => {
+    c.weightPercent = scaled[i];
+  });
+}
+
 function getCorsHeaders(req) {
   const extra = String(process.env.ALLOWED_ORIGINS || '')
     .split(',')
@@ -303,6 +614,7 @@ export default async (req) => {
           materiEsensial: materialNames,
           daftarTp: tps,
         })}`,
+        generation_config: { thinking_level: 'low' },
         store: false,
         response_format: {
           type: 'text',
@@ -311,7 +623,10 @@ export default async (req) => {
         },
       });
 
-      const parsed = JSON.parse((interaction.output_text || '').trim());
+      const parsed = safeParseJsonObject(interaction.output_text);
+      if (!parsed) {
+        return jsonResponse(req, { error: 'Respons AI tidak valid. Silakan coba saring ulang.' }, 502);
+      }
       const seen = new Set();
       const evaluations = (Array.isArray(parsed.evaluations) ? parsed.evaluations : [])
         .map((item) => {
@@ -393,6 +708,7 @@ export default async (req) => {
           deskripsiMateri: materialDescriptions.length > 0 ? materialDescriptions : undefined,
           existingTpsYangBelumSesuaiElemen: existingTps,
         })}`,
+        generation_config: { thinking_level: 'low' },
         store: false,
         response_format: {
           type: 'text',
@@ -401,7 +717,10 @@ export default async (req) => {
         },
       });
 
-      const parsed = JSON.parse((interaction.output_text || '').trim());
+      const parsed = safeParseJsonObject(interaction.output_text);
+      if (!parsed) {
+        return jsonResponse(req, { error: 'Respons AI tidak valid. Silakan coba ulang.' }, 502);
+      }
       const generatedTps = (Array.isArray(parsed.generatedTps) ? parsed.generatedTps : [])
         .map((item) => {
           const description = String(item?.description ?? '').trim().slice(0, 560);
@@ -484,6 +803,7 @@ export default async (req) => {
           daftarBarisElemen: rows,
           sisaTp: leftoverTps,
         })}`,
+        generation_config: { thinking_level: 'low' },
         store: false,
         response_format: {
           type: 'text',
@@ -492,7 +812,10 @@ export default async (req) => {
         },
       });
 
-      const parsed = JSON.parse((interaction.output_text || '').trim());
+      const parsed = safeParseJsonObject(interaction.output_text);
+      if (!parsed) {
+        return jsonResponse(req, { error: 'Respons AI tidak valid. Silakan coba ulang.' }, 502);
+      }
       const seenTp = new Set();
       const assignments = (Array.isArray(parsed.assignments) ? parsed.assignments : [])
         .map((item) => {
@@ -568,34 +891,274 @@ export default async (req) => {
         model: 'gemini-helium',
         system_instruction: `Anda pakar Kurikulum Merdeka & Pembelajaran Mendalam EduLog Pro. Jawab JSON murni sesuai struktur modul "${moduleKey}".\n${systemMap[moduleKey]}\nATURAN ORISINALITAS REAL-TIME (ID: ${variationId}, waktu: ${variationTimestamp}): Tulis isi secara orisinal dengan gaya ${chosenStyle} — jangan mengulang kalimat template.`,
         input: JSON.stringify({ ...ctx, tps, totalMinutes, variationSeed: variationId, generatedAt: variationTimestamp }),
+        generation_config: { thinking_level: 'low' },
         store: false,
-        response_format: { type: 'text', mime_type: 'application/json' },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: RPP_SCHEMAS[moduleKey],
+        },
       });
 
-      const parsed = JSON.parse((interaction.output_text || '').trim());
-      if (moduleKey === 'rubric') {
-        const tpText = tps.map((t) => `${t.description || ''} ${t.indicators || ''}`).join(' ').toLowerCase();
-        const needsPres = /(berbicara|mempresentasi|menyajikan secara lisan|berargumen|pidato|wawancara|ceramah|debat|diskusi lisan|unjuk kerja lisan)/.test(tpText);
-        if (!needsPres) {
-          parsed.includePresentationRubric = false;
-          parsed.presentationCriteria = [];
-          parsed.presentationRationale =
-            'Rubrik presentasi tidak diaktifkan karena TP yang dipilih tidak secara eksplisit menuntut keterampilan berbicara/presentasi lisan.';
-        }
-      }
-      if (moduleKey === 'lkpd' && parsed?.workspaceTable && Array.isArray(parsed.workspaceTable.rows)) {
-        parsed.workspaceTable.rows = parsed.workspaceTable.rows.map((row) =>
-          Array.isArray(row)
-            ? { cells: row.map((cell) => String(cell ?? '')) }
-            : row && typeof row === 'object' && Array.isArray(row.cells)
-              ? { cells: row.cells.map((cell) => String(cell ?? '')) }
-              : { cells: [] },
+      const parsed = safeParseJsonObject(interaction.output_text);
+      if (!parsed) {
+        return jsonResponse(
+          req,
+          { error: 'Respons AI untuk modul ini belum valid. Silakan tekan Generate Ulang.' },
+          502,
         );
       }
-      if (moduleKey === 'alignment') {
-        parsed.checkedAt = new Date().toISOString();
-        parsed.engine = 'ai';
+
+      const makeId = (prefix, idx) => `${prefix}-${Date.now().toString(36)}-${idx}`;
+      const customModelName = String(ctx.customModelName ?? '').trim().slice(0, 100);
+
+      if (moduleKey === 'design') {
+        return jsonResponse(req, {
+          status: 'done',
+          result: {
+            selectedModel,
+            customModelName: customModelName || undefined,
+            modelFitStatus: parsed.modelFitStatus === 'perlu_penyesuaian' ? 'perlu_penyesuaian' : 'sesuai',
+            modelRationale: String(parsed.modelRationale ?? '').trim(),
+            modelWarning: String(parsed.modelWarning ?? '').trim() || undefined,
+            suggestedAlternativeModel: String(parsed.suggestedAlternativeModel ?? '').trim() || undefined,
+            pedagogicalStrategy: String(parsed.pedagogicalStrategy ?? '').trim(),
+            methodDetail: String(parsed.methodDetail ?? '').trim(),
+            partnership: String(parsed.partnership ?? '').trim(),
+            learningEnvironment: String(parsed.learningEnvironment ?? '').trim(),
+            digitalUtilization: String(parsed.digitalUtilization ?? '').trim(),
+            mediaResources: String(parsed.mediaResources ?? '').trim(),
+            differentiation: String(parsed.differentiation ?? '').trim(),
+            essentialQuestions: String(parsed.essentialQuestions ?? '').trim(),
+            initialKnowledge: String(parsed.initialKnowledge ?? '').trim(),
+            recommendedDimensions: Array.isArray(parsed.recommendedDimensions)
+              ? parsed.recommendedDimensions.map((d) => String(d ?? '').trim()).filter(Boolean).slice(0, 5)
+              : [],
+            dimensionRecommendationReason: String(parsed.dimensionRecommendationReason ?? '').trim(),
+            cpTextSnapshot: String(ctx.cpText ?? '').trim(),
+          },
+        });
       }
+
+      if (moduleKey === 'experience') {
+        const mapSteps = (phaseObj, prefix) => {
+          const steps = Array.isArray(phaseObj?.steps) ? phaseObj.steps : [];
+          return steps.slice(0, 10).map((s, idx) => ({
+            id: makeId(prefix, idx),
+            syntaxLabel: String(s?.syntaxLabel ?? `Langkah ${idx + 1}`).trim(),
+            teacherActivity: String(s?.teacherActivity ?? '').trim(),
+            studentActivity: String(s?.studentActivity ?? '').trim(),
+            mediaResource: String(s?.mediaResource ?? 'LKPD & buku teks').trim(),
+            durationMinutes: Math.max(2, Math.round(Number(s?.durationMinutes) || 10)),
+            tpLink: String(s?.tpLink ?? tps[0]?.code ?? 'TP').trim(),
+            assessmentLink: String(s?.assessmentLink ?? 'Observasi Formatif').trim(),
+            principleTag: normalizePrincipleTag(s?.principleTag),
+            specialNote: String(s?.specialNote ?? '').trim() || undefined,
+          }));
+        };
+        const rawPhases = {
+          memahami: mapSteps(parsed.memahami, 'mem'),
+          mengaplikasi: mapSteps(parsed.mengaplikasi, 'apl'),
+          merefleksi: mapSteps(parsed.merefleksi, 'ref'),
+        };
+        normalizeStepDurationsToTotal(rawPhases, totalMinutes);
+        return jsonResponse(req, {
+          status: 'done',
+          result: {
+            memahami: {
+              title: 'Memahami (Pendahuluan)',
+              subtitle: 'Menghadirkan kesadaran penuh, koneksi bermakna, dan kesiapan belajar',
+              principleFocus: 'Mindful & Meaningful',
+              steps: rawPhases.memahami,
+            },
+            mengaplikasi: {
+              title: 'Mengaplikasi (Kegiatan Inti)',
+              subtitle: `Sintaks ${selectedModel === 'Lainnya' ? customModelName || 'Model Kustom' : selectedModel}`,
+              principleFocus: 'Meaningful & Joyful',
+              steps: rawPhases.mengaplikasi,
+            },
+            merefleksi: {
+              title: 'Merefleksi (Penutup)',
+              subtitle: 'Penguatan makna, refleksi diri, apresiasi, dan tindak lanjut',
+              principleFocus: 'Mindful & Joyful',
+              steps: rawPhases.merefleksi,
+            },
+            teacherReflection: String(parsed.teacherReflection ?? '').trim(),
+            remedialEnrichment: String(parsed.remedialEnrichment ?? '').trim(),
+          },
+        });
+      }
+
+      if (moduleKey === 'assessment') {
+        const tpAnalyses = (Array.isArray(parsed.tpAnalyses) ? parsed.tpAnalyses : []).map((a) => ({
+          tpCode: String(a?.tpCode ?? '').trim(),
+          tpDescription: String(a?.tpDescription ?? '').trim(),
+          competency: String(a?.competency ?? '').trim(),
+          materialObject: String(a?.materialObject ?? '').trim(),
+          activityType: String(a?.activityType ?? '').trim(),
+          expectedProductOrPerformance: String(a?.expectedProductOrPerformance ?? '').trim(),
+          indicators: Array.isArray(a?.indicators) ? a.indicators.map((x) => String(x ?? '').trim()).filter(Boolean) : [],
+          recommendedSummativeType: String(a?.recommendedSummativeType ?? '').trim(),
+        }));
+        const diag = parsed.diagnostic && typeof parsed.diagnostic === 'object' ? parsed.diagnostic : {};
+        const form = parsed.formative && typeof parsed.formative === 'object' ? parsed.formative : {};
+        const summ = parsed.summative && typeof parsed.summative === 'object' ? parsed.summative : {};
+        return jsonResponse(req, {
+          status: 'done',
+          result: {
+            tpAnalyses,
+            diagnostic: {
+              summary: String(diag.summary ?? '').trim(),
+              questions: (Array.isArray(diag.questions) ? diag.questions : []).map((q) => ({
+                question: String(q?.question ?? '').trim(),
+                purpose: String(q?.purpose ?? '').trim(),
+                observedAspect: String(q?.observedAspect ?? '').trim(),
+                interpretation: String(q?.interpretation ?? '').trim(),
+              })),
+            },
+            formative: {
+              summary: String(form.summary ?? '').trim(),
+              technique: String(form.technique ?? '').trim(),
+              observations: (Array.isArray(form.observations) ? form.observations : []).map((o) => ({
+                aspect: String(o?.aspect ?? '').trim(),
+                indicator: String(o?.indicator ?? '').trim(),
+                technique: String(o?.technique ?? '').trim(),
+                evidenceExample: String(o?.evidenceExample ?? '').trim(),
+                followUpAction: String(o?.followUpAction ?? '').trim(),
+              })),
+            },
+            summative: {
+              alignedType: String(summ.alignedType ?? '').trim(),
+              rationale: String(summ.rationale ?? '').trim(),
+              instrumentTitle: String(summ.instrumentTitle ?? '').trim(),
+              instructions: String(summ.instructions ?? '').trim(),
+              tasks: Array.isArray(summ.tasks) ? summ.tasks.map((t) => String(t ?? '').trim()).filter(Boolean) : [],
+              expectedProduct: String(summ.expectedProduct ?? '').trim(),
+              answerKeyOrCriteria: String(summ.answerKeyOrCriteria ?? '').trim(),
+            },
+          },
+        });
+      }
+
+      if (moduleKey === 'rubric') {
+        const mapCriteria = (list, prefix) =>
+          (Array.isArray(list) ? list : []).slice(0, 8).map((c, idx) => ({
+            id: makeId(prefix, idx),
+            aspect: String(c?.aspect ?? `Aspek ${idx + 1}`).trim(),
+            indicator: String(c?.indicator ?? '').trim(),
+            tpLink: String(c?.tpLink ?? tps[0]?.code ?? 'TP').trim(),
+            weightPercent: Math.max(5, Math.round(Number(c?.weightPercent) || 25)),
+            level1: String(c?.level1 ?? '').trim(),
+            level2: String(c?.level2 ?? '').trim(),
+            level3: String(c?.level3 ?? '').trim(),
+            level4: String(c?.level4 ?? '').trim(),
+          }));
+        const lkpdCriteria = mapCriteria(parsed.lkpdCriteria, 'rlk');
+        normalizeRubricWeightsTo100(lkpdCriteria);
+        const tpText = tps.map((t) => `${t.description || ''} ${t.indicators || ''}`).join(' ').toLowerCase();
+        const needsPres = /(berbicara|mempresentasi|menyajikan secara lisan|berargumen|pidato|wawancara|ceramah|debat|diskusi lisan|unjuk kerja lisan)/.test(tpText);
+        const includePres = Boolean(parsed.includePresentationRubric) && needsPres;
+        const presCriteria = includePres ? mapCriteria(parsed.presentationCriteria, 'rpr') : [];
+        if (presCriteria.length > 0) normalizeRubricWeightsTo100(presCriteria);
+        return jsonResponse(req, {
+          status: 'done',
+          result: {
+            scoreFormulaNote:
+              String(parsed.scoreFormulaNote ?? '').trim() ||
+              'Nilai akhir = (Skor perolehan / Skor maksimal) × 100. Total bobot kriteria = 100%.',
+            lkpdRubricTitle: String(parsed.lkpdRubricTitle ?? 'Rubrik Penilaian LKPD').trim(),
+            lkpdCriteria,
+            includePresentationRubric: includePres && presCriteria.length > 0,
+            presentationRationale:
+              includePres && presCriteria.length > 0
+                ? String(parsed.presentationRationale ?? '').trim()
+                : 'Rubrik presentasi tidak diaktifkan karena TP yang dipilih tidak secara eksplisit menuntut keterampilan berbicara/presentasi lisan.',
+            presentationCriteria: presCriteria,
+            teacherScoringNotes: String(parsed.teacherScoringNotes ?? '').trim() || undefined,
+          },
+        });
+      }
+
+      if (moduleKey === 'lkpd') {
+        const wt = parsed.workspaceTable && typeof parsed.workspaceTable === 'object' ? parsed.workspaceTable : {};
+        const cols = Array.isArray(wt.columns) ? wt.columns.map((c) => String(c ?? '').trim()).filter(Boolean) : [];
+        const rows = Array.isArray(wt.rows)
+          ? wt.rows.map((row) =>
+              Array.isArray(row)
+                ? { cells: row.map((cell) => String(cell ?? '')) }
+                : row && typeof row === 'object' && Array.isArray(row.cells)
+                  ? { cells: row.cells.map((cell) => String(cell ?? '')) }
+                  : { cells: [] },
+            )
+          : [];
+        return jsonResponse(req, {
+          status: 'done',
+          result: {
+            title: String(parsed.title ?? 'LKPD').trim(),
+            subtitle: String(parsed.subtitle ?? '').trim(),
+            objective: String(parsed.objective ?? '').trim(),
+            studentInstructions: Array.isArray(parsed.studentInstructions)
+              ? parsed.studentInstructions.map((x) => String(x ?? '').trim()).filter(Boolean)
+              : [],
+            toolsAndMaterials: Array.isArray(parsed.toolsAndMaterials)
+              ? parsed.toolsAndMaterials.map((x) => String(x ?? '').trim()).filter(Boolean)
+              : [],
+            stimulusText: String(parsed.stimulusText ?? '').trim(),
+            activitySteps: Array.isArray(parsed.activitySteps)
+              ? parsed.activitySteps.map((x) => String(x ?? '').trim()).filter(Boolean)
+              : [],
+            tasks: (Array.isArray(parsed.tasks) ? parsed.tasks : []).map((t, idx) => ({
+              number: Math.max(1, Number(t?.number) || idx + 1),
+              prompt: String(t?.prompt ?? '').trim(),
+              responseHint: String(t?.responseHint ?? '').trim() || undefined,
+            })),
+            workspaceTable: {
+              title: String(wt.title ?? 'Tabel Kerja Peserta Didik').trim(),
+              columns: cols,
+              rows,
+            },
+            expectedProduct: String(parsed.expectedProduct ?? '').trim(),
+            studentReflection: Array.isArray(parsed.studentReflection)
+              ? parsed.studentReflection.map((x) => String(x ?? '').trim()).filter(Boolean)
+              : [],
+          },
+        });
+      }
+
+      if (moduleKey === 'alignment') {
+        const checks = (Array.isArray(parsed.checks) ? parsed.checks : []).slice(0, 10).map((item) => {
+          const st = String(item?.status ?? '');
+          const status = st === 'Sesuai' || st === 'Perlu perbaikan' || st === 'Belum terukur' ? st : 'Perlu perbaikan';
+          return {
+            dimension: String(item?.dimension ?? '').trim(),
+            sourceRef: String(item?.sourceRef ?? '').trim(),
+            targetRef: String(item?.targetRef ?? '').trim(),
+            status,
+            finding: String(item?.finding ?? '').trim(),
+            recommendation: String(item?.recommendation ?? '').trim(),
+          };
+        });
+        const sesuaiCount = checks.filter((c) => c.status === 'Sesuai').length;
+        const hasUnmeasured = checks.some((c) => c.status === 'Belum terukur');
+        const score = checks.length > 0 ? Math.round((sesuaiCount / checks.length) * 100) : 0;
+        const overallStatus = hasUnmeasured
+          ? 'Belum terukur'
+          : sesuaiCount === checks.length && checks.length > 0
+            ? 'Sesuai'
+            : 'Perlu perbaikan';
+        return jsonResponse(req, {
+          status: 'done',
+          result: {
+            overallStatus,
+            overallScorePercent: score,
+            summary: String(parsed.summary ?? '').trim(),
+            checks,
+            checkedAt: new Date().toISOString(),
+            engine: 'ai',
+          },
+        });
+      }
+
       return jsonResponse(req, { status: 'done', result: parsed });
     }
 
@@ -657,6 +1220,7 @@ export default async (req) => {
             indicators: t.indicators || undefined,
           })),
         })}`,
+        generation_config: { thinking_level: 'low' },
         store: false,
         response_format: {
           type: 'text',
@@ -665,7 +1229,10 @@ export default async (req) => {
         },
       });
 
-      const parsed = JSON.parse((interaction.output_text || '').trim());
+      const parsed = safeParseJsonObject(interaction.output_text);
+      if (!parsed) {
+        return jsonResponse(req, { error: 'Respons AI tidak valid. Silakan coba ulang.' }, 502);
+      }
       const steps = (Array.isArray(parsed.steps) ? parsed.steps : [])
         .map((s) =>
           String(s ?? '')
@@ -725,6 +1292,7 @@ export default async (req) => {
           elemen: elements,
           daftarTp: tps,
         }),
+        generation_config: { thinking_level: 'low' },
         store: false,
         response_format: {
           type: 'text',
@@ -733,7 +1301,10 @@ export default async (req) => {
         },
       });
 
-      const parsed = JSON.parse((interaction.output_text || '').trim());
+      const parsed = safeParseJsonObject(interaction.output_text);
+      if (!parsed) {
+        return jsonResponse(req, { error: 'Respons AI tidak valid. Silakan coba ulang.' }, 502);
+      }
       const mappings = (Array.isArray(parsed.mappings) ? parsed.mappings : [])
         .map((m) => {
           const tpId = String(m?.tpId ?? '').trim();
@@ -802,6 +1373,7 @@ export default async (req) => {
           elemen: elements,
           tpTerpetakan: mappedTps,
         }),
+        generation_config: { thinking_level: 'low' },
         store: false,
         response_format: {
           type: 'text',
@@ -810,7 +1382,10 @@ export default async (req) => {
         },
       });
 
-      const parsed = JSON.parse((interaction.output_text || '').trim());
+      const parsed = safeParseJsonObject(interaction.output_text);
+      if (!parsed) {
+        return jsonResponse(req, { error: 'Respons AI tidak valid. Silakan coba ulang.' }, 502);
+      }
       const atpItems = (Array.isArray(parsed.atpItems) ? parsed.atpItems : [])
         .map((it) => {
           const srcIds = Array.isArray(it?.sourceTpIds)
@@ -848,6 +1423,7 @@ export default async (req) => {
         system_instruction:
           'Anda adalah asisten administrasi Kurikulum Merdeka Indonesia untuk guru. Berikan respons ringkas, terstruktur, segar, dan praktis dalam Bahasa Indonesia.',
         input: `Tugas: ${TASK_PROMPTS[task]}\nMata Pelajaran: ${String(body.subject ?? 'Umum').slice(0, 100)}\nKonteks:\n${String(body.context ?? '').slice(0, 3500)}`,
+        generation_config: { thinking_level: 'low' },
         store: false,
       });
       const text = (interaction.output_text || '').trim();

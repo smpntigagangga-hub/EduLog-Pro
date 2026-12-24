@@ -56,6 +56,12 @@ function friendlyHttpError(status: number, fallback: string): string {
     }
     return `Server${hostLabel} tidak mendukung permintaan POST pada endpoint AI (HTTP 405). Pastikan EduLog Pro dijalankan melalui server Node.js (server.ts), bukan hosting statis. Anda tetap dapat memetakan TP dan menyusun ATP secara manual.`;
   }
+  if (status === 504 || status === 524 || status === 408) {
+    return fallback || 'Proses AI terlalu lama dan melewati batas waktu server (HTTP 504). Coba kurangi jumlah TP/teks atau klik Generate Ulang — draf Anda tetap aman.';
+  }
+  if (status === 502 || status === 500) {
+    return fallback || `Server AI mengalami gangguan sementara (HTTP ${status}). Draf Anda tetap aman — silakan coba klik Generate Ulang beberapa saat lagi.`;
+  }
   if (status === 503) {
     return fallback || 'Layanan AI belum dikonfigurasi pada server ini. Anda tetap dapat memetakan TP dan menyusun ATP secara manual.';
   }
@@ -87,13 +93,13 @@ export async function runTpAtpAsyncJob<T>(
         const j = (await startRes.json()) as { error?: string };
         msg = j?.error || '';
       } catch {
-        // non-JSON response
+        // non-JSON response (e.g. Vercel 504 HTML timeout page)
       }
       return { ok: false, error: friendlyHttpError(startRes.status, msg) };
     }
     const startCt = startRes.headers.get('content-type') || '';
     if (!startCt.includes('application/json')) {
-      return { ok: false, error: friendlyHttpError(405, '') };
+      return { ok: false, error: friendlyHttpError(startRes.status >= 400 ? startRes.status : 405, '') };
     }
     const startData = (await startRes.json()) as {
       jobId?: string;
@@ -145,7 +151,7 @@ export async function runTpAtpAsyncJob<T>(
       }
       const pollCt = pollRes.headers.get('content-type') || '';
       if (!pollCt.includes('application/json')) {
-        return { ok: false, error: friendlyHttpError(405, '') };
+        return { ok: false, error: friendlyHttpError(pollRes.status >= 400 ? pollRes.status : 405, '') };
       }
       const pollData = (await pollRes.json()) as {
         status?: 'processing' | 'done' | 'error';

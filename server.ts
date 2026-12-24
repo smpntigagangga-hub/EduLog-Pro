@@ -369,6 +369,7 @@ async function executeCalendarAnalysis(
   // Use gemini-helium for high-accuracy structured extraction & OCR
   const interaction = await ai.interactions.create({
     model: 'gemini-helium',
+        generation_config: { thinking_level: 'low' },
     system_instruction: systemInstruction,
     input: inputBlocks,
     store: false,
@@ -1064,6 +1065,7 @@ async function startServer() {
 
       const interaction = await ai.interactions.create({
         model: 'gemini-helium',
+        generation_config: { thinking_level: 'low' },
         system_instruction: systemInstruction,
         input: `Analisis dan petakan seluruh TP berikut ke elemen yang paling tepat:\n${prompt}`,
         store: false,
@@ -1243,6 +1245,7 @@ async function startServer() {
       const variationId = crypto.randomUUID();
       const interaction = await ai.interactions.create({
         model: 'gemini-helium',
+        generation_config: { thinking_level: 'low' },
         system_instruction: `${systemInstruction}\nWAJIB: Setiap kali diminta menyusun ulang, gunakan sudut pandang pedagogis, pilihan kata kerja, dan susunan kalimat Bahasa Indonesia yang SEGAR dan BERBEDA (jangan menyalin pola template yang sama). ID variasi: ${variationId}.`,
         input: `Susun Alur Tujuan Pembelajaran (ATP) yang runtut, alami, segar, dan operasional (ID variasi: ${variationId}) berdasarkan data berikut:\n${prompt}`,
         store: false,
@@ -1319,6 +1322,7 @@ async function startServer() {
       const variationId = crypto.randomUUID();
       const interaction = await ai.interactions.create({
         model: 'gemini-helium',
+        generation_config: { thinking_level: 'low' },
         system_instruction:
           `Perbarui SATU rumusan ATP agar lugas, alami, jelas, berorientasi pada PROSES pembelajaran peserta didik, dan TIDAK sekadar menyalin atau mengganti sinonim kalimat TP sumber. Gunakan variasi kalimat yang baru dan unik (ID variasi: ${variationId}). Pertahankan kompetensi utama TP dan kesetiaan pada CP serta materi. Gunakan Bahasa Indonesia baku yang ringkas dan operasional.`,
         input: JSON.stringify({
@@ -1396,6 +1400,7 @@ async function startServer() {
 
       const interaction = await ai.interactions.create({
         model: 'gemini-helium',
+        generation_config: { thinking_level: 'low' },
         system_instruction: systemInstruction,
         input: JSON.stringify({
           mataPelajaran: subject,
@@ -1523,6 +1528,7 @@ async function startServer() {
       const variationId = crypto.randomUUID();
       const interaction = await ai.interactions.create({
         model: 'gemini-helium',
+        generation_config: { thinking_level: 'low' },
         system_instruction: `${systemInstruction}\nVARIASI KREATIF (ID: ${variationId}): Susun rumusan ATP yang autentik, segar, dan tidak mengulang kalimat baku yang sama jika diminta generate ulang.`,
         input: `Susun langkah ATP yang mendalam, mengacu kuat pada seluruh TP dan indikator, serta berurutan logis dari mudah ke sulit (LOTS -> MOTS -> HOTS) untuk satu baris tabel berikut (ID variasi: ${variationId}):\n${prompt}`,
         store: false,
@@ -1629,6 +1635,7 @@ async function startServer() {
 
       const interaction = await ai.interactions.create({
         model: 'gemini-helium',
+        generation_config: { thinking_level: 'low' },
         system_instruction: systemInstruction,
         input: `Saring TP berikut yang benar-benar sesuai dengan elemen dan CP target:\n${prompt}`,
         store: false,
@@ -1752,6 +1759,7 @@ async function startServer() {
       const variationId = crypto.randomUUID();
       const interaction = await ai.interactions.create({
         model: 'gemini-helium',
+        generation_config: { thinking_level: 'low' },
         system_instruction: `${systemInstruction}\nVARIASI KREATIF (ID: ${variationId}): Rumuskan kalimat TP dengan struktur dan konteks segar yang berbeda dari template umum.`,
         input: `Buatkan ${desiredCount} TP baru yang mendalam, operasional, dan sesuai persis dengan elemen & CP target berikut (ID variasi: ${variationId}):\n${prompt}`,
         store: false,
@@ -1877,6 +1885,7 @@ async function startServer() {
 
       const interaction = await ai.interactions.create({
         model: 'gemini-helium',
+        generation_config: { thinking_level: 'low' },
         system_instruction: systemInstruction,
         input: `Analisis secara mendalam dan tempatkan setiap Sisa TP ke baris elemen yang paling mendekati:\n${prompt}`,
         store: false,
@@ -2451,6 +2460,7 @@ async function startServer() {
 
       const interaction = await ai.interactions.create({
         model: 'gemini-helium',
+        generation_config: { thinking_level: 'low' },
         system_instruction: `${moduleInstructions[moduleKey]}\n\nATURAN ORISINALITAS & VARIASI REAL-TIME (ID: ${variationId}, waktu: ${variationTimestamp}):\n- Tulis seluruh isi secara ORISINAL dari awal menggunakan pemikiran pedagogis nyata — DILARANG menggunakan kalimat template berulang atau klise buku teks generik.\n- Gunakan gaya pengembangan: ${chosenStyle}.\n- Variasikan pembukaan, contoh konkret, analogi, pertanyaan pemantik, dan struktur kalimat agar setiap kali guru menekan Generate/Generate Ulang, hasilnya selalu berbeda, kaya, dan relevan langsung dengan materi.`,
         input: `Hasilkan modul "${moduleKey}" secara lengkap, kontekstual, unik (ID variasi: ${variationId}), dan siap dipakai guru berdasarkan data EduLog Pro berikut:\n${promptPayload}`,
         store: false,
@@ -2698,6 +2708,7 @@ async function startServer() {
 
       const interaction = await ai.interactions.create({
         model: 'gemini-helium',
+        generation_config: { thinking_level: 'low' },
         system_instruction:
           'Anda adalah asisten penyusunan administrasi kurikulum Indonesia (Kurikulum Merdeka) untuk guru. Berikan respons ringkas, terstruktur, praktis dalam Bahasa Indonesia yang baku dan sopan. Hanya buat draf saran untuk ditinjau guru. Jangan pernah mengarang tanggal libur nasional resmi atau menyertakan identitas pribadi siswa.',
         input: promptParts.join('\n\n'),

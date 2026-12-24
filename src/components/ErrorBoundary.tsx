@@ -50,13 +50,21 @@ export class ErrorBoundary extends Component<Props, State> {
                 {friendly}
               </p>
             </div>
-            <button
-              onClick={() => window.location.reload()}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold transition-colors cursor-pointer"
-            >
-              <RotateCcw className="w-4 h-4" />
-              Muat Ulang Aplikasi
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                onClick={() => this.setState({ hasError: false, message: '' })}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-sm font-semibold transition-colors cursor-pointer"
+              >
+                Kembali ke Aplikasi
+              </button>
+              <button
+                onClick={() => window.location.reload()}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold transition-colors cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" />
+                Muat Ulang Aplikasi
+              </button>
+            </div>
           </div>
         </div>
       );

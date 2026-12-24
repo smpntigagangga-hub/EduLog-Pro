@@ -687,32 +687,112 @@ export function RppModularView({
           )
         : { ...rpmPrev };
 
-      if (moduleKey === 'design') {
-        const d = result as RpmLearningDesign;
-        nextRpm.learningDesign = {
-          ...d,
-          atpSteps: rpmPrev.learningDesign?.atpSteps || selectedElementOption?.atpSteps || [],
-          cpTextSnapshot: d.cpTextSnapshot || selectedElementOption?.cpText || '',
-        };
-      } else if (moduleKey === 'experience') {
-        nextRpm.learningExperience = result as RpmLearningExperience;
-      } else if (moduleKey === 'assessment') {
-        nextRpm.assessmentModule = result as RpmAssessmentModule;
-      } else if (moduleKey === 'lkpd') {
-        const lkpdRaw = result as RpmLkpdModule;
-        nextRpm.lkpd = lkpdRaw?.workspaceTable
-          ? {
-              ...lkpdRaw,
-              workspaceTable: {
-                ...lkpdRaw.workspaceTable,
-                rows: toFirestoreSafeTableRows(lkpdRaw.workspaceTable.rows),
-              },
-            }
-          : lkpdRaw;
-      } else if (moduleKey === 'rubric') {
-        nextRpm.rubric = result as RpmRubricModule;
-      } else if (moduleKey === 'alignment') {
-        nextRpm.alignmentReport = result as RpmAlignmentReport;
+      try {
+        if (!result || typeof result !== 'object') {
+          notify('error', `Hasil AI untuk modul ${labels[moduleKey]} kosong atau tidak valid. Silakan coba Generate Ulang.`);
+          return;
+        }
+        const obj = result as Record<string, unknown>;
+        if (moduleKey === 'design') {
+          const d = obj as unknown as RpmLearningDesign;
+          nextRpm.learningDesign = {
+            ...d,
+            recommendedDimensions: Array.isArray(d.recommendedDimensions) ? d.recommendedDimensions : [],
+            atpSteps: rpmPrev.learningDesign?.atpSteps || selectedElementOption?.atpSteps || [],
+            cpTextSnapshot: d.cpTextSnapshot || selectedElementOption?.cpText || '',
+          };
+        } else if (moduleKey === 'experience') {
+          const e = obj as unknown as Partial<RpmLearningExperience>;
+          const ensurePhase = (
+            phase: RpmLearningExperience['memahami'] | undefined,
+            title: string,
+            subtitle: string,
+            principleFocus: string,
+          ) => ({
+            title: phase?.title || title,
+            subtitle: phase?.subtitle || subtitle,
+            principleFocus: phase?.principleFocus || principleFocus,
+            steps: Array.isArray(phase?.steps) ? phase.steps : [],
+          });
+          nextRpm.learningExperience = {
+            memahami: ensurePhase(e.memahami, 'Memahami (Pendahuluan)', 'Menghadirkan kesadaran penuh dan kesiapan belajar', 'Mindful & Meaningful'),
+            mengaplikasi: ensurePhase(e.mengaplikasi, 'Mengaplikasi (Kegiatan Inti)', 'Penerapan sintaks pembelajaran', 'Meaningful & Joyful'),
+            merefleksi: ensurePhase(e.merefleksi, 'Merefleksi (Penutup)', 'Penguatan makna dan refleksi diri', 'Mindful & Joyful'),
+            teacherReflection: String(e.teacherReflection ?? ''),
+            remedialEnrichment: String(e.remedialEnrichment ?? ''),
+          };
+        } else if (moduleKey === 'assessment') {
+          const a = obj as unknown as Partial<RpmAssessmentModule>;
+          nextRpm.assessmentModule = {
+            tpAnalyses: Array.isArray(a.tpAnalyses) ? a.tpAnalyses : [],
+            diagnostic: {
+              summary: String(a.diagnostic?.summary ?? ''),
+              questions: Array.isArray(a.diagnostic?.questions) ? a.diagnostic.questions : [],
+            },
+            formative: {
+              summary: String(a.formative?.summary ?? ''),
+              technique: String(a.formative?.technique ?? ''),
+              observations: Array.isArray(a.formative?.observations) ? a.formative.observations : [],
+            },
+            summative: {
+              alignedType: String(a.summative?.alignedType ?? ''),
+              rationale: String(a.summative?.rationale ?? ''),
+              instrumentTitle: String(a.summative?.instrumentTitle ?? ''),
+              instructions: String(a.summative?.instructions ?? ''),
+              tasks: Array.isArray(a.summative?.tasks) ? a.summative.tasks : [],
+              expectedProduct: String(a.summative?.expectedProduct ?? ''),
+              answerKeyOrCriteria: String(a.summative?.answerKeyOrCriteria ?? ''),
+            },
+          };
+        } else if (moduleKey === 'lkpd') {
+          const lkpdRaw = obj as unknown as Partial<RpmLkpdModule>;
+          nextRpm.lkpd = {
+            title: String(lkpdRaw.title ?? 'LKPD'),
+            subtitle: String(lkpdRaw.subtitle ?? ''),
+            objective: String(lkpdRaw.objective ?? ''),
+            studentInstructions: Array.isArray(lkpdRaw.studentInstructions) ? lkpdRaw.studentInstructions : [],
+            toolsAndMaterials: Array.isArray(lkpdRaw.toolsAndMaterials) ? lkpdRaw.toolsAndMaterials : [],
+            stimulusText: String(lkpdRaw.stimulusText ?? ''),
+            activitySteps: Array.isArray(lkpdRaw.activitySteps) ? lkpdRaw.activitySteps : [],
+            tasks: Array.isArray(lkpdRaw.tasks) ? lkpdRaw.tasks : [],
+            workspaceTable: lkpdRaw.workspaceTable
+              ? {
+                  title: String(lkpdRaw.workspaceTable.title ?? 'Tabel Kerja Peserta Didik'),
+                  columns: Array.isArray(lkpdRaw.workspaceTable.columns) ? lkpdRaw.workspaceTable.columns : [],
+                  rows: toFirestoreSafeTableRows(lkpdRaw.workspaceTable.rows),
+                }
+              : { title: 'Tabel Kerja Peserta Didik', columns: [], rows: [] },
+            expectedProduct: String(lkpdRaw.expectedProduct ?? ''),
+            studentReflection: Array.isArray(lkpdRaw.studentReflection) ? lkpdRaw.studentReflection : [],
+          };
+        } else if (moduleKey === 'rubric') {
+          const r = obj as unknown as Partial<RpmRubricModule>;
+          nextRpm.rubric = {
+            scoreFormulaNote: String(r.scoreFormulaNote ?? 'Nilai akhir = (Skor perolehan / Skor maksimal) × 100.'),
+            lkpdRubricTitle: String(r.lkpdRubricTitle ?? 'Rubrik Penilaian LKPD'),
+            lkpdCriteria: Array.isArray(r.lkpdCriteria) ? r.lkpdCriteria : [],
+            includePresentationRubric: Boolean(r.includePresentationRubric),
+            presentationRationale: String(r.presentationRationale ?? ''),
+            presentationCriteria: Array.isArray(r.presentationCriteria) ? r.presentationCriteria : [],
+            teacherScoringNotes: r.teacherScoringNotes ? String(r.teacherScoringNotes) : undefined,
+          };
+        } else if (moduleKey === 'alignment') {
+          const al = obj as unknown as Partial<RpmAlignmentReport>;
+          nextRpm.alignmentReport = {
+            overallStatus: al.overallStatus || 'Perlu perbaikan',
+            overallScorePercent: Number(al.overallScorePercent) || 0,
+            summary: String(al.summary ?? ''),
+            checks: Array.isArray(al.checks) ? al.checks : [],
+            checkedAt: al.checkedAt || new Date().toISOString(),
+            engine: 'ai',
+          };
+        }
+      } catch (err) {
+        notify(
+          'error',
+          `Format hasil AI untuk modul ${labels[moduleKey]} tidak lengkap (${err instanceof Error ? err.message : 'kesalahan format'}). Draf lama tetap aman — silakan tekan Generate Ulang.`,
+        );
+        return;
       }
 
       nextRpm = {
