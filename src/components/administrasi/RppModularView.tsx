@@ -53,7 +53,11 @@ import { createSafeId } from '../../types/edulog';
 import { auth, getInMemoryDriveAccessToken } from '../../lib/firebase';
 import { resolveSchoolId } from '../../utils/adminCalc';
 import { clearDraft, loadDraft, saveDraft } from '../../services/dataAdapter';
-import { getLocalDraftRecord } from '../../services/localHybridDb';
+import {
+  getLocalDraftRecord,
+  listLocalDrafts,
+  subscribeHybridDbChanges,
+} from '../../services/localHybridDb';
 import { loadLessonPlanFromDrive } from '../../services/googleDriveBackup';
 import {
   buildEmptyExperienceForModel,
@@ -110,6 +114,7 @@ interface RppModularViewProps {
       skipRevision?: boolean;
       onError?: (message: string, code: string) => void;
       onCompactFallback?: (reason: 'drive_only' | 'local_only') => void;
+      onIndexSaveFailed?: (reason: 'drive_only' | 'local_only', message: string) => void;
     },
   ) => Promise<boolean | void>;
   onDeleteRpp: (id: string) => Promise<void>;
@@ -166,6 +171,7 @@ export function RppModularView({
     payload: LessonPlan;
     savedAt: string;
   } | null>(null);
+  const [localDraftPlans, setLocalDraftPlans] = useState<LessonPlan[]>([]);
 
   const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -194,6 +200,83 @@ export function RppModularView({
   useEffect(() => {
     onSaveRppRef.current = onSaveRpp;
   }, [onSaveRpp]);
+
+  // Recover unsynced local RPP drafts (localStorage + IndexedDB) so RPPs never vanish after refresh
+  const refreshLocalDraftPlans = useCallback(async () => {
+    const found = new Map<string, LessonPlan>();
+    const schoolId = resolveSchoolId(user);
+    const collect = (raw: unknown) => {
+      if (!raw || typeof raw !== 'object') return;
+      const plan = raw as LessonPlan;
+      if (!plan.id || typeof plan.id !== 'string') return;
+      if (plan.ownerId && plan.ownerId !== user.uid && user.role !== 'admin') return;
+      const prev = found.get(plan.id);
+      if (!prev || (plan.updatedAt || '').localeCompare(prev.updatedAt || '') >= 0) {
+        found.set(plan.id, plan);
+      }
+    };
+
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const prefix = 'edulog_pro_draft_rpp_';
+        for (let i = 0; i < localStorage.length; i += 1) {
+          const key = localStorage.key(i);
+          if (!key || !key.startsWith(prefix)) continue;
+          try {
+            const parsed = JSON.parse(localStorage.getItem(key) || 'null') as { payload?: unknown } | null;
+            collect(parsed?.payload);
+          } catch {
+            // ignore corrupted draft entry
+          }
+        }
+      }
+    } catch {
+      // ignore storage access issues
+    }
+
+    try {
+      const idbDrafts = await listLocalDrafts(schoolId);
+      for (const rec of idbDrafts) {
+        if (rec.draftKey.startsWith('rpp_')) {
+          collect(rec.payload);
+        }
+      }
+    } catch {
+      // ignore IDB read failures
+    }
+
+    setLocalDraftPlans(Array.from(found.values()));
+  }, [user]);
+
+  useEffect(() => {
+    if (viewMode !== 'dashboard') return;
+    void refreshLocalDraftPlans();
+    return subscribeHybridDbChanges(() => {
+      void refreshLocalDraftPlans();
+    });
+  }, [viewMode, lessonPlans, refreshLocalDraftPlans]);
+
+  const dashboardLessonPlans = useMemo(() => {
+    const map = new Map<string, LessonPlan>();
+    for (const plan of lessonPlans) {
+      map.set(plan.id, plan);
+    }
+    for (const localPlan of localDraftPlans) {
+      const cloudPlan = map.get(localPlan.id);
+      if (!cloudPlan) {
+        map.set(localPlan.id, localPlan);
+      } else if ((localPlan.updatedAt || '').localeCompare(cloudPlan.updatedAt || '') > 0) {
+        map.set(localPlan.id, {
+          ...cloudPlan,
+          ...localPlan,
+          createdAt: cloudPlan.createdAt || localPlan.createdAt,
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) =>
+      (b.updatedAt || '').localeCompare(a.updatedAt || ''),
+    );
+  }, [lessonPlans, localDraftPlans]);
 
   // Keep open draft's Google Drive metadata synchronized when parent updates lessonPlans
   useEffect(() => {
@@ -374,6 +457,7 @@ export function RppModularView({
                 id: plan.id,
                 ownerId: plan.ownerId,
                 schoolId: plan.schoolId,
+                createdAt: plan.createdAt || drivePlan.createdAt,
                 driveFileId: plan.driveFileId,
                 driveFolderId: drivePlan.driveFolderId || plan.driveFolderId,
                 driveWebViewLink: drivePlan.driveWebViewLink || plan.driveWebViewLink,
@@ -539,6 +623,7 @@ export function RppModularView({
 
         let capturedErr = '';
         let usedCompactFallback: 'drive_only' | 'local_only' | null = null;
+        let indexSaveFailedReason: 'drive_only' | 'local_only' | null = null;
         const ok = await onSaveRpp(synced, job.summary, {
           ...job.options,
           onError: (msg) => {
@@ -547,9 +632,13 @@ export function RppModularView({
           onCompactFallback: (reason) => {
             usedCompactFallback = reason;
           },
+          onIndexSaveFailed: (reason, msg) => {
+            indexSaveFailedReason = reason;
+            capturedErr = msg;
+          },
         });
 
-        if (ok !== false) {
+        if (ok !== false && !indexSaveFailedReason) {
           // Only mark as saved & clear local backup if no newer local edits happened
           // AND Firestore did not fall back to a compact index that omits rpmData.
           if (editVersionRef.current === job.version) {
@@ -568,8 +657,9 @@ export function RppModularView({
           }
           job.resolvers.forEach((resolve) => resolve(true));
         } else {
-          // Keep local backup intact so user never loses changes
-          saveDraft(`rpp_${job.plan.id}`, latestDraftRef.current || job.plan);
+          // Keep local backup intact so user never loses changes (even if Drive upload succeeded)
+          saveDraft(`rpp_${job.plan.id}`, latestDraftRef.current || synced);
+          void refreshLocalDraftPlans();
           const fallbackMsg =
             capturedErr ||
             'Gagal menyimpan ke database. Draf lokal Anda tetap aman — tekan Coba Simpan Lagi.';
@@ -1133,7 +1223,7 @@ export function RppModularView({
   if (viewMode === 'dashboard' || !draft) {
     return (
       <RppDashboard
-        lessonPlans={lessonPlans}
+        lessonPlans={dashboardLessonPlans}
         onCreateNew={() => openEditor(createNewDraft(), 'source')}
         onEdit={(plan) => openEditor(plan, 'source')}
         onPreview={(plan) => openEditor(plan, 'preview')}

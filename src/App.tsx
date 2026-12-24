@@ -14,6 +14,7 @@ import {
 import {
   appendCloudAuditLog,
   buildDefaultUserProfile,
+  clearDraft,
   cloudDeleteDoc,
   cloudPutDoc,
   fetchCloudBackupConfig,
@@ -64,7 +65,9 @@ import {
 } from './utils/calendarFileDb';
 import { stripUndefinedForFirestore } from './utils/tpAtpPresets';
 import {
+  ALLOWED_LESSON_PLAN_KEYS,
   buildCompactLessonPlanIndex,
+  diagnoseLessonPlanRulesFailure,
   sanitizeLessonPlanForFirestore,
 } from './utils/rppModels';
 import { appendCloudSyncLog } from './services/dataAdapter';
@@ -2641,7 +2644,7 @@ function EduLogApp() {
             return true;
           }
 
-          if (existingDoc && writeCode === 'permission-denied') {
+          if (writeCode === 'permission-denied') {
             let serverDoc: Record<string, unknown> | null = null;
             try {
               serverDoc = await fetchCloudDocRaw('lessonPlans', cleanRpp.id);
@@ -2650,21 +2653,8 @@ function EduLogApp() {
             }
 
             if (serverDoc) {
-              const allowedLessonPlanKeys = new Set([
-                'id', 'ownerId', 'schoolId', 'title', 'subject', 'phase', 'classId', 'className',
-                'academicYear', 'semester', 'planScope', 'meetingNumber', 'unitName', 'element',
-                'materialIds', 'materialNames', 'jpCount', 'minutesPerJp', 'totalMinutes',
-                'graduateDimensions', 'timeAllocation', 'meetingCount', 'cpId', 'atpId', 'tpIds',
-                'initialKnowledge', 'p5Profile', 'learningModel', 'method', 'media', 'sources',
-                'essentialQuestions', 'openingActivity', 'coreActivity', 'closingActivity',
-                'differentiation', 'assessment', 'reflection', 'remedialEnrichment', 'attachments',
-                'notes', 'rpmData', 'status', 'calendarVersion', 'version', 'isArchived',
-                'driveFileId', 'driveFolderId', 'driveWebViewLink', 'driveSyncedAt',
-                'driveSyncStatus', 'driveChecksumSha256', 'storageMode',
-                'createdAt', 'updatedAt',
-              ]);
               const extraServerKeys = Object.keys(serverDoc).filter(
-                (k) => !allowedLessonPlanKeys.has(k),
+                (k) => !ALLOWED_LESSON_PLAN_KEYS.has(k),
               );
               const immutableDiffs = (['id', 'ownerId', 'schoolId', 'createdAt'] as const).filter(
                 (k) => serverDoc?.[k] !== (cleanRpp as unknown as Record<string, unknown>)[k],
@@ -2681,8 +2671,16 @@ function EduLogApp() {
 
               if (extraServerKeys.length > 0) {
                 const legacyMsg = `Dokumen RPP lama memiliki kolom yang tidak lagi didukung (${extraServerKeys.join(', ')}). Gunakan tombol Duplikasi untuk menyimpan salinan baru yang bersih — draf lokal tetap aman.`;
+                saveDraft(`rpp_${candidatePlan.id}`, candidatePlan);
+                options?.onIndexSaveFailed?.(savedToDrive ? 'drive_only' : 'local_only', legacyMsg);
                 options?.onError?.(legacyMsg, 'permission-denied');
-                if (!options?.silent) notify('error', legacyMsg);
+                if (savedToDrive) {
+                  setSnapshot((prev) => ({
+                    ...prev,
+                    lessonPlans: upsertArrayItem(prev.lessonPlans, candidatePlan),
+                  }));
+                }
+                if (!options?.silent) notify('warning', legacyMsg);
                 return false;
               }
 
@@ -2702,10 +2700,24 @@ function EduLogApp() {
                 await cloudPutDoc('lessonPlans', resyncedPayload, OperationType.UPDATE);
                 setSnapshot((prev) => ({
                   ...prev,
-                  lessonPlans: upsertArrayItem(prev.lessonPlans, resyncedPayload),
+                  lessonPlans: upsertArrayItem(prev.lessonPlans, {
+                    ...candidatePlan,
+                    ...resyncedPayload,
+                  }),
                 }));
                 if (!options?.skipRevision) {
                   await appendRevision('rpp', resyncedPayload.id, resyncedPayload.version, summary);
+                }
+                if (currentUser) {
+                  void recordConfirmedCloudWrite({
+                    userId: currentUser.uid,
+                    userName: currentUser.fullName,
+                    schoolId: resyncedPayload.schoolId,
+                    module: 'RPP/RPM',
+                    entityId: resyncedPayload.id,
+                    collectionName: 'lessonPlans',
+                    operationType: 'update',
+                  });
                 }
                 if (!options?.silent) {
                   notify(
@@ -2718,31 +2730,87 @@ function EduLogApp() {
                 return true;
               }
             }
-          }
-          if (writeCode === 'permission-denied' && !existingDoc) {
-            console.error('Diagnostik penolakan create RPP/RPM:', {
-              path: `lessonPlans/${cleanRpp.id}`,
-              uid: auth.currentUser?.uid,
-              emailVerified: auth.currentUser?.emailVerified,
-              ownerId: cleanRpp.ownerId,
-              schoolId: cleanRpp.schoolId,
-              incomingKeyCount: Object.keys(cleanRpp).length,
-              rpmDataKeyCount: cleanRpp.rpmData ? Object.keys(cleanRpp.rpmData).length : 0,
-              hasDriveFields: Boolean(cleanRpp.driveFileId),
-              driveChecksumLen: cleanRpp.driveChecksumSha256?.length ?? 0,
-              driveUrlOk: cleanRpp.driveWebViewLink ? cleanRpp.driveWebViewLink.startsWith('https://') : true,
-            });
-          }
-          // Even if Firestore update failed, Drive save already succeeded!
-          if (savedToDrive) {
-            setSnapshot(apply);
-            if (!options?.silent) {
-              notify(
-                'warning',
-                `RPP/RPM "${cleanRpp.title}" berhasil disimpan ke Google Drive sekolah, tetapi indeks database belum terperbarui (${writeCode}).`,
-              );
+
+            const ruleIssues = diagnoseLessonPlanRulesFailure(
+              cleanRpp as unknown as Record<string, unknown>,
+              {
+                uid: auth.currentUser?.uid,
+                emailVerified: auth.currentUser?.emailVerified,
+                isCreate: !serverDoc,
+              },
+            );
+            console.error(
+              serverDoc
+                ? 'Diagnostik penolakan update RPP/RPM (tanpa selisih immutable):'
+                : 'Diagnostik penolakan create RPP/RPM:',
+              {
+                path: `lessonPlans/${cleanRpp.id}`,
+                uid: auth.currentUser?.uid,
+                emailVerified: auth.currentUser?.emailVerified,
+                ownerId: cleanRpp.ownerId,
+                schoolId: cleanRpp.schoolId,
+                incomingKeyCount: Object.keys(cleanRpp).length,
+                rpmDataKeyCount: cleanRpp.rpmData ? Object.keys(cleanRpp.rpmData).length : 0,
+                hasDriveFields: Boolean(cleanRpp.driveFileId),
+                driveChecksumLen: cleanRpp.driveChecksumSha256?.length ?? 0,
+                driveUrlOk: cleanRpp.driveWebViewLink
+                  ? cleanRpp.driveWebViewLink.startsWith('https://')
+                  : true,
+                ruleIssues,
+              },
+            );
+
+            // Preserve full local draft so RPP NEVER disappears on refresh even if Drive succeeded
+            saveDraft(`rpp_${candidatePlan.id}`, candidatePlan);
+            if (savedToDrive) {
+              const detail =
+                ruleIssues.length > 0
+                  ? `Detail: ${ruleIssues.join('; ')}.`
+                  : serverDoc
+                    ? 'Aturan server menolak pembaruan dokumen ini.'
+                    : 'Aturan keamanan database server perlu disinkronkan atau menolak dokumen baru ini.';
+              const warningMsg = `RPP/RPM "${cleanRpp.title}" berhasil disimpan ke Google Drive sekolah, tetapi indeks database belum terperbarui (permission-denied). ${detail} Salinan lokal tetap dipertahankan di perangkat ini.`;
+              setSnapshot((prev) => ({
+                ...prev,
+                lessonPlans: upsertArrayItem(prev.lessonPlans, candidatePlan),
+              }));
+              if (currentUser) {
+                void recordFailedCloudWrite({
+                  userId: currentUser.uid,
+                  userName: currentUser.fullName,
+                  schoolId: cleanRpp.schoolId,
+                  module: 'RPP/RPM',
+                  entityId: candidatePlan.id,
+                  collectionName: 'lessonPlans',
+                  operationType: serverDoc ? 'update' : 'create',
+                  error: writeErr,
+                  payload: candidatePlan as unknown as Record<string, unknown>,
+                  baseVersion: candidatePlan.version,
+                  baseUpdatedAt: candidatePlan.updatedAt,
+                });
+              }
+              options?.onIndexSaveFailed?.('drive_only', warningMsg);
+              options?.onError?.(warningMsg, 'permission-denied');
+              if (!options?.silent) {
+                notify('warning', warningMsg);
+              }
+              return false;
             }
-            return true;
+          }
+          // Even if Firestore update failed for another error, keep Drive save & local backup intact!
+          if (savedToDrive) {
+            saveDraft(`rpp_${candidatePlan.id}`, candidatePlan);
+            const warningMsg = `RPP/RPM "${cleanRpp.title}" berhasil disimpan ke Google Drive sekolah, tetapi indeks database belum terperbarui (${writeCode}). Salinan lokal tetap aman di perangkat ini.`;
+            setSnapshot((prev) => ({
+              ...prev,
+              lessonPlans: upsertArrayItem(prev.lessonPlans, candidatePlan),
+            }));
+            options?.onIndexSaveFailed?.('drive_only', warningMsg);
+            options?.onError?.(warningMsg, writeCode);
+            if (!options?.silent) {
+              notify('warning', warningMsg);
+            }
+            return false;
           }
           throw writeErr;
         }
@@ -2841,7 +2909,14 @@ function EduLogApp() {
             // non-fatal Drive cleanup error
           });
         }
-        if (mode === 'cloud') await cloudDeleteDoc('lessonPlans', id);
+        clearDraft(`rpp_${id}`);
+        if (mode === 'cloud' && target) {
+          try {
+            await cloudDeleteDoc('lessonPlans', id);
+          } catch (delErr) {
+            console.warn('Dokumen RPP belum ada di database cloud atau gagal dihapus:', id, delErr);
+          }
+        }
         const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
           ...prev,
           lessonPlans: (prev.lessonPlans || []).filter((r) => r.id !== id),

@@ -1548,4 +1548,178 @@ export function sanitizeNestedValueForFirestore<T>(value: T): T {
   return value;
 }
 
+export const ALLOWED_LESSON_PLAN_KEYS = new Set<string>([
+  'id', 'ownerId', 'schoolId', 'title', 'subject', 'phase', 'classId', 'className',
+  'academicYear', 'semester', 'planScope', 'meetingNumber', 'unitName', 'element',
+  'materialIds', 'materialNames', 'jpCount', 'minutesPerJp', 'totalMinutes',
+  'graduateDimensions', 'timeAllocation', 'meetingCount', 'cpId', 'atpId', 'tpIds',
+  'initialKnowledge', 'p5Profile', 'learningModel', 'method', 'media', 'sources',
+  'essentialQuestions', 'openingActivity', 'coreActivity', 'closingActivity',
+  'differentiation', 'assessment', 'reflection', 'remedialEnrichment', 'attachments',
+  'notes', 'rpmData', 'status', 'calendarVersion', 'version', 'isArchived',
+  'driveFileId', 'driveFolderId', 'driveWebViewLink', 'driveSyncedAt',
+  'driveSyncStatus', 'driveChecksumSha256', 'storageMode',
+  'createdAt', 'updatedAt',
+]);
 
+const REQUIRED_LESSON_PLAN_KEYS = [
+  'id', 'ownerId', 'schoolId', 'title', 'subject', 'phase', 'academicYear',
+  'semester', 'planScope', 'timeAllocation', 'meetingCount', 'tpIds',
+  'status', 'version', 'createdAt', 'updatedAt',
+] as const;
+
+/**
+ * Mirrors `firestore.rules` `isValidLessonPlan` + `allow create/update` checks client-side
+ * so `permission-denied` errors surface the exact offending field rather than a blind code.
+ */
+export function diagnoseLessonPlanRulesFailure(
+  plan: Record<string, unknown>,
+  authInfo: {
+    uid?: string | null;
+    emailVerified?: boolean | null;
+    isCreate?: boolean;
+  },
+): string[] {
+  const issues: string[] = [];
+  if (!authInfo.uid) issues.push('auth.uid kosong');
+  if (authInfo.emailVerified !== true) issues.push('email belum terverifikasi');
+
+  const keys = Object.keys(plan).filter((k) => plan[k] !== undefined);
+  const missing = REQUIRED_LESSON_PLAN_KEYS.filter((k) => !keys.includes(k));
+  if (missing.length > 0) issues.push(`kolom wajib hilang: ${missing.join(', ')}`);
+
+  const extra = keys.filter((k) => !ALLOWED_LESSON_PLAN_KEYS.has(k));
+  if (extra.length > 0) issues.push(`kolom tidak dikenal: ${extra.join(', ')}`);
+
+  const idRe = /^[a-zA-Z0-9_-]{1,160}$/;
+  const schoolRe = /^[a-zA-Z0-9_-]{1,80}$/;
+  const strMax = (k: string, max: number, min = 0) => {
+    const v = plan[k];
+    if (v === undefined) return;
+    if (typeof v !== 'string') {
+      issues.push(`${k} bukan string`);
+    } else if (v.length < min || v.length > max) {
+      issues.push(`${k} panjang ${v.length} (batas ${min}..${max})`);
+    }
+  };
+  const numRange = (k: string, min: number, max: number) => {
+    const v = plan[k];
+    if (v === undefined) return;
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < min || v > max) {
+      issues.push(`${k} bernilai ${String(v)} (batas ${min}..${max})`);
+    }
+  };
+  const strArr = (k: string, max: number) => {
+    const v = plan[k];
+    if (v === undefined) return;
+    if (!Array.isArray(v)) {
+      issues.push(`${k} bukan array`);
+    } else if (v.length > max) {
+      issues.push(`${k} berisi ${v.length} item (maks ${max})`);
+    } else if (v.length > 0 && typeof v[0] !== 'string') {
+      issues.push(`${k}[0] bukan string`);
+    }
+  };
+  const isoDate = (k: string) => {
+    const v = plan[k];
+    if (v === undefined) return;
+    if (typeof v !== 'string' || v.length < 10 || v.length > 40) {
+      issues.push(`${k} format tanggal tidak valid`);
+    }
+  };
+
+  if (typeof plan.id !== 'string' || !idRe.test(plan.id)) issues.push('id tidak valid');
+  if (typeof plan.ownerId !== 'string' || !idRe.test(plan.ownerId)) issues.push('ownerId tidak valid');
+  if (authInfo.isCreate && authInfo.uid && plan.ownerId !== authInfo.uid) {
+    issues.push('ownerId berbeda dari UID akun login');
+  }
+  if (typeof plan.schoolId !== 'string' || !schoolRe.test(plan.schoolId)) issues.push('schoolId tidak valid');
+
+  strMax('title', 240, 1);
+  strMax('subject', 120, 1);
+  strMax('phase', 20, 0);
+  strMax('classId', 160);
+  strMax('className', 100);
+  strMax('academicYear', 20, 4);
+  if (plan.semester !== 'Ganjil' && plan.semester !== 'Genap') issues.push('semester tidak valid');
+  if (!['meeting', 'unit', 'semester'].includes(String(plan.planScope))) issues.push('planScope tidak valid');
+  strMax('meetingNumber', 60);
+  strMax('unitName', 120);
+  strMax('element', 200);
+  strArr('materialIds', 20);
+  strArr('materialNames', 20);
+  numRange('jpCount', 0, 100);
+  numRange('minutesPerJp', 0, 180);
+  numRange('totalMinutes', 0, 10000);
+  strArr('graduateDimensions', 12);
+  strMax('timeAllocation', 80, 0);
+  numRange('meetingCount', 1, 100);
+  strMax('cpId', 160);
+  strMax('atpId', 160);
+  strArr('tpIds', 60);
+  strMax('initialKnowledge', 2000);
+  strMax('p5Profile', 1000);
+  strMax('learningModel', 300);
+  strMax('method', 500);
+  strMax('media', 1000);
+  strMax('sources', 1000);
+  strMax('essentialQuestions', 1500);
+  strMax('openingActivity', 3000);
+  strMax('coreActivity', 6000);
+  strMax('closingActivity', 3000);
+  strMax('differentiation', 3000);
+  strMax('assessment', 4000);
+  strMax('reflection', 2500);
+  strMax('remedialEnrichment', 2500);
+  strMax('attachments', 1500);
+  strMax('notes', 1500);
+
+  if (plan.rpmData !== undefined) {
+    if (!plan.rpmData || typeof plan.rpmData !== 'object' || Array.isArray(plan.rpmData)) {
+      issues.push('rpmData bukan objek');
+    } else if (Object.keys(plan.rpmData as Record<string, unknown>).length > 20) {
+      issues.push(`rpmData punya ${Object.keys(plan.rpmData as Record<string, unknown>).length} kunci (maks 20)`);
+    }
+  }
+  if (!['not_created', 'draft', 'review', 'final', 'needs_update'].includes(String(plan.status))) {
+    issues.push(`status tidak valid: ${String(plan.status)}`);
+  }
+  numRange('calendarVersion', 0, 10000);
+  numRange('version', 1, 10000);
+  if (plan.isArchived !== undefined && typeof plan.isArchived !== 'boolean') {
+    issues.push('isArchived bukan boolean');
+  }
+  strMax('driveFileId', 160);
+  strMax('driveFolderId', 160);
+  if (plan.driveWebViewLink !== undefined) {
+    if (
+      typeof plan.driveWebViewLink !== 'string' ||
+      plan.driveWebViewLink.length > 500 ||
+      !plan.driveWebViewLink.startsWith('https://')
+    ) {
+      issues.push('driveWebViewLink tidak valid');
+    }
+  }
+  isoDate('driveSyncedAt');
+  if (
+    plan.driveSyncStatus !== undefined &&
+    !['synced', 'pending_drive', 'error'].includes(String(plan.driveSyncStatus))
+  ) {
+    issues.push('driveSyncStatus tidak valid');
+  }
+  if (
+    plan.driveChecksumSha256 !== undefined &&
+    (typeof plan.driveChecksumSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(plan.driveChecksumSha256))
+  ) {
+    issues.push('driveChecksumSha256 tidak valid');
+  }
+  if (
+    plan.storageMode !== undefined &&
+    !['google_drive', 'hybrid', 'firebase'].includes(String(plan.storageMode))
+  ) {
+    issues.push('storageMode tidak valid');
+  }
+  isoDate('createdAt');
+  isoDate('updatedAt');
+  return issues;
+}

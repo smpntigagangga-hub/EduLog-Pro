@@ -120,6 +120,8 @@ interface AdministrasiGuruHubProps {
       silent?: boolean;
       skipRevision?: boolean;
       onError?: (message: string, code: string) => void;
+      onCompactFallback?: (reason: 'drive_only' | 'local_only') => void;
+      onIndexSaveFailed?: (reason: 'drive_only' | 'local_only', message: string) => void;
     },
   ) => Promise<boolean | void>;
   onDeleteRpp: (id: string) => Promise<void>;
