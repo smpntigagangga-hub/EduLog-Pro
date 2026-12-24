@@ -276,9 +276,19 @@ export function computeTimeBalance(
 ): TimeBalanceSummary {
   const sum = (steps?: RpmActivityStep[]) =>
     (steps || []).reduce((acc, s) => acc + Math.max(0, Math.round(Number(s.durationMinutes) || 0)), 0);
-  const memahamiMinutes = sum(exp?.memahami?.steps);
-  const mengaplikasiMinutes = sum(exp?.mengaplikasi?.steps);
-  const merefleksiMinutes = sum(exp?.merefleksi?.steps);
+  const meetings = Array.isArray(exp?.meetingExperiences) ? exp.meetingExperiences : [];
+  const memahamiMinutes =
+    meetings.length > 0
+      ? meetings.reduce((acc, m) => acc + sum(m.memahami?.steps), 0)
+      : sum(exp?.memahami?.steps);
+  const mengaplikasiMinutes =
+    meetings.length > 0
+      ? meetings.reduce((acc, m) => acc + sum(m.mengaplikasi?.steps), 0)
+      : sum(exp?.mengaplikasi?.steps);
+  const merefleksiMinutes =
+    meetings.length > 0
+      ? meetings.reduce((acc, m) => acc + sum(m.merefleksi?.steps), 0)
+      : sum(exp?.merefleksi?.steps);
   const usedMinutes = memahamiMinutes + mengaplikasiMinutes + merefleksiMinutes;
   const target = Math.max(0, Math.round(Number(targetMinutes) || 0));
   const diffMinutes = usedMinutes - target;
@@ -293,10 +303,10 @@ export function computeTimeBalance(
   };
 }
 
-export function normalizeExperienceMinutes(
-  exp: RpmLearningExperience,
+function normalizePhaseSetMinutes(
+  phases: Pick<RpmLearningExperience, 'memahami' | 'mengaplikasi' | 'merefleksi'>,
   targetMinutes: number,
-): RpmLearningExperience {
+): Pick<RpmLearningExperience, 'memahami' | 'mengaplikasi' | 'merefleksi'> {
   const target = Math.max(20, Math.round(Number(targetMinutes) || 80));
   const allPhases: Array<'memahami' | 'mengaplikasi' | 'merefleksi'> = [
     'memahami',
@@ -305,7 +315,7 @@ export function normalizeExperienceMinutes(
   ];
   const flatSteps: Array<{ phase: 'memahami' | 'mengaplikasi' | 'merefleksi'; idx: number; raw: number }> = [];
   allPhases.forEach((phase) => {
-    exp[phase].steps.forEach((step, idx) => {
+    (phases[phase]?.steps || []).forEach((step, idx) => {
       flatSteps.push({
         phase,
         idx,
@@ -313,7 +323,7 @@ export function normalizeExperienceMinutes(
       });
     });
   });
-  if (flatSteps.length === 0) return exp;
+  if (flatSteps.length === 0) return phases;
 
   const rawTotal = flatSteps.reduce((acc, s) => acc + s.raw, 0);
   const minStep = target >= flatSteps.length * 3 ? 3 : 1;
@@ -321,7 +331,6 @@ export function normalizeExperienceMinutes(
   let currentSum = scaled.reduce((acc, v) => acc + v, 0);
   let delta = target - currentSum;
 
-  // Apply remainder onto largest core step first so phase balance stays realistic
   const order = flatSteps
     .map((s, i) => ({ i, phase: s.phase, val: scaled[i] }))
     .sort((a, b) => {
@@ -343,16 +352,47 @@ export function normalizeExperienceMinutes(
     }
   }
 
-  const next: RpmLearningExperience = {
-    ...exp,
-    memahami: { ...exp.memahami, steps: exp.memahami.steps.map((s) => ({ ...s })) },
-    mengaplikasi: { ...exp.mengaplikasi, steps: exp.mengaplikasi.steps.map((s) => ({ ...s })) },
-    merefleksi: { ...exp.merefleksi, steps: exp.merefleksi.steps.map((s) => ({ ...s })) },
+  const next = {
+    memahami: { ...phases.memahami, steps: (phases.memahami?.steps || []).map((s) => ({ ...s })) },
+    mengaplikasi: { ...phases.mengaplikasi, steps: (phases.mengaplikasi?.steps || []).map((s) => ({ ...s })) },
+    merefleksi: { ...phases.merefleksi, steps: (phases.merefleksi?.steps || []).map((s) => ({ ...s })) },
   };
   flatSteps.forEach((s, i) => {
     next[s.phase].steps[s.idx].durationMinutes = scaled[i];
   });
   return next;
+}
+
+export function normalizeExperienceMinutes(
+  exp: RpmLearningExperience,
+  targetMinutes: number,
+): RpmLearningExperience {
+  const meetings = Array.isArray(exp.meetingExperiences) ? exp.meetingExperiences : [];
+  if (meetings.length >= 2) {
+    const perMeetingDefault = Math.max(20, Math.round((Number(targetMinutes) || 80) / meetings.length));
+    const normalizedMeetings = meetings.map((m) => {
+      const mTarget = Math.max(20, Math.round(Number(m.targetMinutes) || perMeetingDefault));
+      const normalized = normalizePhaseSetMinutes(m, mTarget);
+      return {
+        ...m,
+        targetMinutes: mTarget,
+        ...normalized,
+      };
+    });
+    const first = normalizedMeetings[0];
+    return {
+      ...exp,
+      memahami: first.memahami,
+      mengaplikasi: first.mengaplikasi,
+      merefleksi: first.merefleksi,
+      meetingExperiences: normalizedMeetings,
+    };
+  }
+  const normalized = normalizePhaseSetMinutes(exp, targetMinutes);
+  return {
+    ...exp,
+    ...normalized,
+  };
 }
 
 export function buildPhaseMinutesSplit(totalMinutes: number): {
@@ -741,7 +781,16 @@ export function syncRpmToFlatLessonPlanFields(plan: LessonPlan): LessonPlan {
   }
 
   const attachmentParts: string[] = [];
-  if (lkpd?.title) attachmentParts.push(`LKPD: ${lkpd.title}`);
+  if (lkpd?.meetingLkpds?.length && lkpd.meetingLkpds.length >= 2) {
+    lkpd.meetingLkpds.forEach((item, idx) => {
+      const mNum = item.meetingNumber || idx + 1;
+      const fmt = item.activityFormat ? ` (${item.activityFormat})` : '';
+      attachmentParts.push(`LKPD Pertemuan ${mNum}: ${item.title || `LKPD ${mNum}`}${fmt}`);
+    });
+  } else if (lkpd?.title) {
+    const fmt = lkpd.activityFormat ? ` (${lkpd.activityFormat})` : '';
+    attachmentParts.push(`LKPD: ${lkpd.title}${fmt}`);
+  }
   if (rubric?.lkpdCriteria?.length) {
     attachmentParts.push(`Rubrik LKPD (${rubric.lkpdCriteria.length} kriteria)`);
   }
@@ -778,9 +827,30 @@ export function syncRpmToFlatLessonPlanFields(plan: LessonPlan): LessonPlan {
     ),
     initialKnowledge: clamp(design?.initialKnowledge || plan.initialKnowledge, 2000),
     essentialQuestions: clamp(design?.essentialQuestions || plan.essentialQuestions, 1500),
-    openingActivity: clamp(formatPhaseToText(exp?.memahami) || plan.openingActivity, 3000),
-    coreActivity: clamp(formatPhaseToText(exp?.mengaplikasi) || plan.coreActivity, 6000),
-    closingActivity: clamp(formatPhaseToText(exp?.merefleksi) || plan.closingActivity, 3000),
+    openingActivity: clamp(
+      exp?.meetingExperiences && exp.meetingExperiences.length >= 2
+        ? exp.meetingExperiences
+            .map((m) => `Pertemuan ${m.meetingNumber}:\n${formatPhaseToText(m.memahami)}`)
+            .join('\n\n')
+        : formatPhaseToText(exp?.memahami) || plan.openingActivity,
+      3000,
+    ),
+    coreActivity: clamp(
+      exp?.meetingExperiences && exp.meetingExperiences.length >= 2
+        ? exp.meetingExperiences
+            .map((m) => `Pertemuan ${m.meetingNumber}:\n${formatPhaseToText(m.mengaplikasi)}`)
+            .join('\n\n')
+        : formatPhaseToText(exp?.mengaplikasi) || plan.coreActivity,
+      6000,
+    ),
+    closingActivity: clamp(
+      exp?.meetingExperiences && exp.meetingExperiences.length >= 2
+        ? exp.meetingExperiences
+            .map((m) => `Pertemuan ${m.meetingNumber}:\n${formatPhaseToText(m.merefleksi)}`)
+            .join('\n\n')
+        : formatPhaseToText(exp?.merefleksi) || plan.closingActivity,
+      3000,
+    ),
     differentiation: clamp(design?.differentiation || plan.differentiation, 3000),
     assessment: clamp(
       assessmentTextParts.join('\n') || plan.assessment,

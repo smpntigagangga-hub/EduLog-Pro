@@ -805,10 +805,31 @@ export function RppModularView({
             principleFocus: phase?.principleFocus || principleFocus,
             steps: Array.isArray(phase?.steps) ? phase.steps : [],
           });
+          const rawMeetings = Array.isArray(e.meetingExperiences) ? e.meetingExperiences : [];
+          const meetingExperiences =
+            rawMeetings.length >= 2
+              ? rawMeetings.map((m, idx) => ({
+                  meetingNumber: Math.max(1, Math.round(Number(m?.meetingNumber) || idx + 1)),
+                  title: String(m?.title ?? `Pertemuan ${idx + 1}`).trim(),
+                  focusTp: String(m?.focusTp ?? '').trim() || undefined,
+                  targetMinutes: Math.max(20, Math.round(Number(m?.targetMinutes) || 0)) || undefined,
+                  memahami: ensurePhase(m?.memahami, 'Memahami (Pendahuluan)', 'Menghadirkan kesadaran penuh dan kesiapan belajar', 'Mindful & Meaningful'),
+                  mengaplikasi: ensurePhase(m?.mengaplikasi, 'Mengaplikasi (Kegiatan Inti)', 'Penerapan sintaks pembelajaran', 'Meaningful & Joyful'),
+                  merefleksi: ensurePhase(m?.merefleksi, 'Merefleksi (Penutup)', 'Penguatan makna dan refleksi diri', 'Mindful & Joyful'),
+                }))
+              : undefined;
+          const firstMeeting = meetingExperiences?.[0];
           nextRpm.learningExperience = {
-            memahami: ensurePhase(e.memahami, 'Memahami (Pendahuluan)', 'Menghadirkan kesadaran penuh dan kesiapan belajar', 'Mindful & Meaningful'),
-            mengaplikasi: ensurePhase(e.mengaplikasi, 'Mengaplikasi (Kegiatan Inti)', 'Penerapan sintaks pembelajaran', 'Meaningful & Joyful'),
-            merefleksi: ensurePhase(e.merefleksi, 'Merefleksi (Penutup)', 'Penguatan makna dan refleksi diri', 'Mindful & Joyful'),
+            memahami: firstMeeting
+              ? firstMeeting.memahami
+              : ensurePhase(e.memahami, 'Memahami (Pendahuluan)', 'Menghadirkan kesadaran penuh dan kesiapan belajar', 'Mindful & Meaningful'),
+            mengaplikasi: firstMeeting
+              ? firstMeeting.mengaplikasi
+              : ensurePhase(e.mengaplikasi, 'Mengaplikasi (Kegiatan Inti)', 'Penerapan sintaks pembelajaran', 'Meaningful & Joyful'),
+            merefleksi: firstMeeting
+              ? firstMeeting.merefleksi
+              : ensurePhase(e.merefleksi, 'Merefleksi (Penutup)', 'Penguatan makna dan refleksi diri', 'Mindful & Joyful'),
+            ...(meetingExperiences ? { meetingExperiences } : {}),
             teacherReflection: String(e.teacherReflection ?? ''),
             remedialEnrichment: String(e.remedialEnrichment ?? ''),
           };
@@ -836,26 +857,45 @@ export function RppModularView({
             },
           };
         } else if (moduleKey === 'lkpd') {
-          const lkpdRaw = obj as unknown as Partial<RpmLkpdModule>;
-          nextRpm.lkpd = {
-            title: String(lkpdRaw.title ?? 'LKPD'),
-            subtitle: String(lkpdRaw.subtitle ?? ''),
-            objective: String(lkpdRaw.objective ?? ''),
-            studentInstructions: Array.isArray(lkpdRaw.studentInstructions) ? lkpdRaw.studentInstructions : [],
-            toolsAndMaterials: Array.isArray(lkpdRaw.toolsAndMaterials) ? lkpdRaw.toolsAndMaterials : [],
-            stimulusText: String(lkpdRaw.stimulusText ?? ''),
-            activitySteps: Array.isArray(lkpdRaw.activitySteps) ? lkpdRaw.activitySteps : [],
-            tasks: Array.isArray(lkpdRaw.tasks) ? lkpdRaw.tasks : [],
-            workspaceTable: lkpdRaw.workspaceTable
-              ? {
-                  title: String(lkpdRaw.workspaceTable.title ?? 'Tabel Kerja Peserta Didik'),
-                  columns: Array.isArray(lkpdRaw.workspaceTable.columns) ? lkpdRaw.workspaceTable.columns : [],
-                  rows: toFirestoreSafeTableRows(lkpdRaw.workspaceTable.rows),
-                }
-              : { title: 'Tabel Kerja Peserta Didik', columns: [], rows: [] },
-            expectedProduct: String(lkpdRaw.expectedProduct ?? ''),
-            studentReflection: Array.isArray(lkpdRaw.studentReflection) ? lkpdRaw.studentReflection : [],
+          const normalizeSingleLkpd = (raw: Partial<RpmLkpdModule>, fallbackNum?: number): RpmLkpdModule => {
+            const cols = Array.isArray(raw.workspaceTable?.columns)
+              ? raw.workspaceTable.columns.map((c) => String(c ?? '').trim()).filter(Boolean)
+              : [];
+            return {
+              ...(fallbackNum || raw.meetingNumber ? { meetingNumber: Number(raw.meetingNumber) || fallbackNum } : {}),
+              ...(raw.activityFormat ? { activityFormat: String(raw.activityFormat).trim() } : {}),
+              ...(raw.creativeWorkspacePrompt ? { creativeWorkspacePrompt: String(raw.creativeWorkspacePrompt).trim() } : {}),
+              title: String(raw.title ?? (fallbackNum ? `LKPD Pertemuan ${fallbackNum}` : 'LKPD')),
+              subtitle: String(raw.subtitle ?? ''),
+              objective: String(raw.objective ?? ''),
+              studentInstructions: Array.isArray(raw.studentInstructions) ? raw.studentInstructions : [],
+              toolsAndMaterials: Array.isArray(raw.toolsAndMaterials) ? raw.toolsAndMaterials : [],
+              stimulusText: String(raw.stimulusText ?? ''),
+              activitySteps: Array.isArray(raw.activitySteps) ? raw.activitySteps : [],
+              tasks: Array.isArray(raw.tasks) ? raw.tasks : [],
+              workspaceTable:
+                cols.length > 0 && raw.workspaceTable
+                  ? {
+                      title: String(raw.workspaceTable.title ?? 'Tabel Kerja Peserta Didik'),
+                      columns: cols,
+                      rows: toFirestoreSafeTableRows(raw.workspaceTable.rows),
+                    }
+                  : { title: '', columns: [], rows: [] },
+              expectedProduct: String(raw.expectedProduct ?? ''),
+              studentReflection: Array.isArray(raw.studentReflection) ? raw.studentReflection : [],
+            };
           };
+          const lkpdRaw = obj as unknown as Partial<RpmLkpdModule>;
+          const rawList = Array.isArray(lkpdRaw.meetingLkpds) ? lkpdRaw.meetingLkpds : [];
+          if (rawList.length >= 2) {
+            const meetingLkpds = rawList.map((item, idx) => normalizeSingleLkpd(item || {}, idx + 1));
+            nextRpm.lkpd = {
+              ...meetingLkpds[0],
+              meetingLkpds,
+            };
+          } else {
+            nextRpm.lkpd = normalizeSingleLkpd(lkpdRaw);
+          }
         } else if (moduleKey === 'rubric') {
           const r = obj as unknown as Partial<RpmRubricModule>;
           nextRpm.rubric = {

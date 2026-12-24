@@ -571,10 +571,21 @@ export interface RpmPhaseBlock {
   steps: RpmActivityStep[];
 }
 
+export interface RpmMeetingExperience {
+  meetingNumber: number;
+  title?: string;
+  focusTp?: string;
+  targetMinutes?: number;
+  memahami: RpmPhaseBlock;
+  mengaplikasi: RpmPhaseBlock;
+  merefleksi: RpmPhaseBlock;
+}
+
 export interface RpmLearningExperience {
   memahami: RpmPhaseBlock;
   mengaplikasi: RpmPhaseBlock;
   merefleksi: RpmPhaseBlock;
+  meetingExperiences?: RpmMeetingExperience[];
   teacherReflection?: string;
   remedialEnrichment?: string;
 }
@@ -628,6 +639,9 @@ export interface RpmAssessmentModule {
 }
 
 export interface RpmLkpdModule {
+  meetingNumber?: number;
+  activityFormat?: string;
+  creativeWorkspacePrompt?: string;
   title: string;
   subtitle?: string;
   objective: string;
@@ -647,6 +661,7 @@ export interface RpmLkpdModule {
   };
   expectedProduct: string;
   studentReflection: string[];
+  meetingLkpds?: RpmLkpdModule[];
 }
 
 export interface RpmRubricCriterion {

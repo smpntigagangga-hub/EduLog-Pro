@@ -115,9 +115,24 @@ export function buildRppPrintableHtml(
       </table>
 
       <h3 style="margin:12px 0 4px;font-size:12.5px;background:#ecfdf5;border-left:4px solid #059669;padding:4px 8px;">D. PENGALAMAN BELAJAR (PEMBELAJARAN MENDALAM)</h3>
-      ${renderPhaseTable(exp?.memahami)}
-      ${renderPhaseTable(exp?.mengaplikasi)}
-      ${renderPhaseTable(exp?.merefleksi)}
+      ${exp?.meetingExperiences && exp.meetingExperiences.length >= 2
+        ? exp.meetingExperiences
+            .map((m) => {
+              const mTotal =
+                (m.memahami?.steps || []).reduce((a, b) => a + (Number(b.durationMinutes) || 0), 0) +
+                (m.mengaplikasi?.steps || []).reduce((a, b) => a + (Number(b.durationMinutes) || 0), 0) +
+                (m.merefleksi?.steps || []).reduce((a, b) => a + (Number(b.durationMinutes) || 0), 0);
+              return `
+                <div style="margin:10px 0 14px;border:1px solid #c7d2fe;border-left:4px solid #4f46e5;padding:8px 10px;background:#ffffff;">
+                  <h4 style="margin:0 0 4px;font-size:12.5px;color:#312e81;">PERTEMUAN ${m.meetingNumber}: ${escapeHtml(m.title || `Pertemuan ${m.meetingNumber}`)} <span style="font-weight:normal;color:#475569;">(${mTotal} menit${m.focusTp ? ` · Fokus ${escapeHtml(m.focusTp)}` : ''})</span></h4>
+                  ${renderPhaseTable(m.memahami)}
+                  ${renderPhaseTable(m.mengaplikasi)}
+                  ${renderPhaseTable(m.merefleksi)}
+                </div>
+              `;
+            })
+            .join('')
+        : `${renderPhaseTable(exp?.memahami)}${renderPhaseTable(exp?.mengaplikasi)}${renderPhaseTable(exp?.merefleksi)}`}
       ${exp?.teacherReflection || exp?.remedialEnrichment ? `
         <table style="width:100%;border-collapse:collapse;font-size:11px;margin-top:8px;">
           <tbody>
@@ -196,35 +211,52 @@ export function buildRppPrintableHtml(
   }
 
   if (includeLkpd && lkpd) {
-    html += `
-      <div class="page-break"></div>
-      <div style="border:1.5px solid #0f172a;padding:12px;">
-        <h3 style="margin:0 0 2px;font-size:14px;text-align:center;">${escapeHtml(lkpd.title)}</h3>
-        <p style="margin:0 0 8px;font-size:11px;text-align:center;color:#475569;">${escapeHtml(lkpd.subtitle || `${plan.subject} · Kelas ${plan.className || '-'}`)}</p>
-        <p style="font-size:11px;border:1px solid #cbd5e1;padding:6px;margin-bottom:8px;">Nama / Kelompok: .......................................... &nbsp;&nbsp; Kelas: ${escapeHtml(plan.className || '........')} &nbsp;&nbsp; Tanggal: ...................</p>
-        <p style="font-size:11px;"><strong>Tujuan Pembelajaran:</strong> ${escapeHtml(lkpd.objective)}</p>
-        <p style="font-size:11px;margin:6px 0 2px;"><strong>Petunjuk Pengerjaan:</strong></p>
-        <ol style="font-size:11px;margin:0 0 6px 18px;">${(lkpd.studentInstructions || []).map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ol>
-        <p style="font-size:11px;margin:6px 0 2px;"><strong>Alat &amp; Bahan:</strong> ${(lkpd.toolsAndMaterials || []).map((x) => escapeHtml(x)).join(', ')}</p>
-        <div style="background:#f8fafc;border:1px solid #cbd5e1;padding:8px;margin:8px 0;font-size:11px;">
-          <strong>Stimulus / Informasi Pendukung:</strong><br/>${renderHtmlLines(lkpd.stimulusText)}
+    const lkpdList =
+      lkpd.meetingLkpds && lkpd.meetingLkpds.length >= 2
+        ? lkpd.meetingLkpds
+        : [lkpd];
+    lkpdList.forEach((item, idx) => {
+      const mLabel =
+        lkpdList.length >= 2 || item.meetingNumber
+          ? `LKPD PERTEMUAN ${item.meetingNumber || idx + 1}`
+          : '';
+      html += `
+        <div class="page-break"></div>
+        <div style="border:1.5px solid #0f172a;padding:12px;">
+          ${mLabel || item.activityFormat ? `<p style="margin:0 0 4px;font-size:10.5px;text-align:center;color:#4338ca;font-weight:bold;letter-spacing:0.3px;">${escapeHtml([mLabel, item.activityFormat ? `Format: ${item.activityFormat}` : ''].filter(Boolean).join(' · '))}</p>` : ''}
+          <h3 style="margin:0 0 2px;font-size:14px;text-align:center;">${escapeHtml(item.title)}</h3>
+          <p style="margin:0 0 8px;font-size:11px;text-align:center;color:#475569;">${escapeHtml(item.subtitle || `${plan.subject} · Kelas ${plan.className || '-'}`)}</p>
+          <p style="font-size:11px;border:1px solid #cbd5e1;padding:6px;margin-bottom:8px;">Nama / Kelompok: .......................................... &nbsp;&nbsp; Kelas: ${escapeHtml(plan.className || '........')} &nbsp;&nbsp; Tanggal: ...................</p>
+          <p style="font-size:11px;"><strong>Tujuan Pembelajaran:</strong> ${escapeHtml(item.objective)}</p>
+          <p style="font-size:11px;margin:6px 0 2px;"><strong>Petunjuk Pengerjaan:</strong></p>
+          <ol style="font-size:11px;margin:0 0 6px 18px;">${(item.studentInstructions || []).map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ol>
+          <p style="font-size:11px;margin:6px 0 2px;"><strong>Alat &amp; Bahan:</strong> ${(item.toolsAndMaterials || []).map((x) => escapeHtml(x)).join(', ')}</p>
+          <div style="background:#f8fafc;border:1px solid #cbd5e1;padding:8px;margin:8px 0;font-size:11px;">
+            <strong>Stimulus / Informasi Pendukung:</strong><br/>${renderHtmlLines(item.stimulusText)}
+          </div>
+          <p style="font-size:11px;margin:6px 0 2px;"><strong>Langkah Kegiatan:</strong></p>
+          <ol style="font-size:11px;margin:0 0 6px 18px;">${(item.activitySteps || []).map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ol>
+          <p style="font-size:11px;margin:6px 0 2px;"><strong>Tantangan / Aktivitas:</strong></p>
+          <ol style="font-size:11px;margin:0 0 6px 18px;">${(item.tasks || []).map((t) => `<li>${escapeHtml(t.prompt)}${t.responseHint ? `<br/><span style="color:#64748b;font-size:10px;">Petunjuk: ${escapeHtml(t.responseHint)}</span>` : ''}</li>`).join('')}</ol>
+          ${item.creativeWorkspacePrompt ? `
+            <div style="background:#f5f3ff;border:1.5px dashed #8b5cf6;padding:10px;margin:8px 0;font-size:11px;min-height:90px;">
+              <strong>Ruang Karya Kreatif${item.activityFormat ? ` — ${escapeHtml(item.activityFormat)}` : ''}:</strong><br/>
+              ${renderHtmlLines(item.creativeWorkspacePrompt)}
+            </div>
+          ` : ''}
+          ${item.workspaceTable?.columns?.length ? `
+            <p style="font-size:11px;margin:8px 0 4px;"><strong>${escapeHtml(item.workspaceTable.title)}</strong></p>
+            <table style="width:100%;border-collapse:collapse;font-size:10.5px;">
+              <thead><tr style="background:#f1f5f9;">${item.workspaceTable.columns.map((c) => `<th>${escapeHtml(c)}</th>`).join('')}</tr></thead>
+              <tbody>${normalizeWorkspaceTableRows(item.workspaceTable.rows).map((r) => `<tr>${r.map((cell) => `<td style="min-height:26px;height:28px;">${escapeHtml(cell)}</td>`).join('')}</tr>`).join('')}</tbody>
+            </table>
+          ` : ''}
+          <p style="font-size:11px;margin:8px 0 4px;"><strong>Produk / Hasil Akhir:</strong> ${escapeHtml(item.expectedProduct)}</p>
+          <p style="font-size:11px;margin:6px 0 2px;"><strong>Refleksi Peserta Didik:</strong></p>
+          <ul style="font-size:11px;margin:0 0 4px 18px;">${(item.studentReflection || []).map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul>
         </div>
-        <p style="font-size:11px;margin:6px 0 2px;"><strong>Langkah Kegiatan:</strong></p>
-        <ol style="font-size:11px;margin:0 0 6px 18px;">${(lkpd.activitySteps || []).map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ol>
-        <p style="font-size:11px;margin:6px 0 2px;"><strong>Pertanyaan / Tugas:</strong></p>
-        <ol style="font-size:11px;margin:0 0 6px 18px;">${(lkpd.tasks || []).map((t) => `<li>${escapeHtml(t.prompt)}${t.responseHint ? `<br/><span style="color:#64748b;font-size:10px;">Petunjuk: ${escapeHtml(t.responseHint)}</span>` : ''}</li>`).join('')}</ol>
-        ${lkpd.workspaceTable?.columns?.length ? `
-          <p style="font-size:11px;margin:8px 0 4px;"><strong>${escapeHtml(lkpd.workspaceTable.title)}</strong></p>
-          <table style="width:100%;border-collapse:collapse;font-size:10.5px;">
-            <thead><tr style="background:#f1f5f9;">${lkpd.workspaceTable.columns.map((c) => `<th>${escapeHtml(c)}</th>`).join('')}</tr></thead>
-            <tbody>${normalizeWorkspaceTableRows(lkpd.workspaceTable.rows).map((r) => `<tr>${r.map((cell) => `<td style="min-height:26px;height:28px;">${escapeHtml(cell)}</td>`).join('')}</tr>`).join('')}</tbody>
-          </table>
-        ` : ''}
-        <p style="font-size:11px;margin:8px 0 4px;"><strong>Produk / Hasil Akhir:</strong> ${escapeHtml(lkpd.expectedProduct)}</p>
-        <p style="font-size:11px;margin:6px 0 2px;"><strong>Refleksi Peserta Didik:</strong></p>
-        <ul style="font-size:11px;margin:0 0 4px 18px;">${(lkpd.studentReflection || []).map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul>
-      </div>
-    `;
+      `;
+    });
   }
 
   return html;

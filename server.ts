@@ -2227,6 +2227,9 @@ async function startServer() {
     lkpd: {
       type: 'object',
       properties: {
+        meetingNumber: { type: 'number' },
+        activityFormat: { type: 'string' },
+        creativeWorkspacePrompt: { type: 'string' },
         title: { type: 'string' },
         subtitle: { type: 'string' },
         objective: { type: 'string' },
@@ -2259,6 +2262,7 @@ async function startServer() {
         studentReflection: { type: 'array', items: { type: 'string' } },
       },
       required: [
+        'activityFormat',
         'title',
         'objective',
         'studentInstructions',
@@ -2266,7 +2270,6 @@ async function startServer() {
         'stimulusText',
         'activitySteps',
         'tasks',
-        'workspaceTable',
         'expectedProduct',
         'studentReflection',
       ],
@@ -2553,12 +2556,27 @@ async function startServer() {
     startTpAtpJob(res, async (ai) => {
       const meetingRule =
         meetingCount > 1
-          ? `ATURAN PERTEMUAN (${meetingCount} PERTEMUAN): Seluruh TP ini diajarkan selama ${meetingCount} kali pertemuan (${jpPerMeeting} JP/pertemuan × ${minutesPerJp} menit = ${minutesPerMeeting} menit per pertemuan; total ${totalJp} JP = ${totalMinutes} menit). Wajib rancang alur belajar, pembagian aktivitas, LKPD, asesmen, dan rubrik secara proporsional untuk ${meetingCount} pertemuan (cantumkan label seperti "[Pertemuan 1]", "[Pertemuan 2]", dst. pada langkah-langkah kegiatan agar jelas mana untuk pertemuan ke-1, ke-2, dst.).`
+          ? `ATURAN PERTEMUAN (${meetingCount} PERTEMUAN — WAJIB DIPISAH UTUH): Seluruh TP diajarkan dalam ${meetingCount} pertemuan (${jpPerMeeting} JP/pertemuan × ${minutesPerJp} menit = ${minutesPerMeeting} menit per pertemuan; total ${totalJp} JP = ${totalMinutes} menit). Setiap pertemuan WAJIB berdiri sendiri secara lengkap dan TIDAK BOLEH dicampur antara pertemuan ke-1, ke-2, dst.`
           : `ATURAN PERTEMUAN: 1 kali pertemuan (${jpPerMeeting} JP × ${minutesPerJp} menit = ${totalMinutes} menit).`;
 
       const stimulusRule = hasStimulus
         ? `ATURAN STIMULUS GURU (WAJIB DIINTEGRASIKAN): Guru telah menyiapkan stimulus berjudul "${stimulusTitle || 'Stimulus Utama'}". Gunakan isi/gambaran stimulus ini sebagai jangkar kontekstual utama pada pertanyaan pemantik, kegiatan awal/mengamati, soal LKPD (masukkan atau rujuk stimulus ini di stimulusText), serta asesmen dan rubrik.`
         : '';
+
+      const lkpdFormatCatalog = [
+        'Peta Konsep Visual / Mind Mapping',
+        'Studi Kasus & Debat Mini',
+        'Poster / Infografis Kampanye',
+        'Investigasi & Wawancara Mini',
+        'Bermain Peran (Roleplay / Simulasi)',
+        'Kartu Argumen / Sortir & Klasifikasi',
+        'Jurnal Observasi / Eksperimen Mini',
+        'Tantangan Detektif Teks / Teka-Teki Analisis',
+        'Komik Strip / Cerita Visual Kreatif',
+        'Galeri Berjalan (Gallery Walk)',
+      ];
+      const shuffledFormats = [...lkpdFormatCatalog].sort(() => Math.random() - 0.5);
+      const suggestedFormats = shuffledFormats.slice(0, Math.max(2, Math.min(meetingCount, 5)));
 
       const moduleInstructions: Record<string, string> = {
         design: [
@@ -2574,11 +2592,21 @@ async function startServer() {
         ].filter(Boolean).join('\n'),
         experience: [
           'Anda adalah praktisi Pembelajaran Mendalam (Mindful, Meaningful, Joyful) untuk EduLog Pro.',
-          'Tugas: Susun modul PENGALAMAN BELAJAR operasional dalam 3 fase wajib: `memahami` (Pendahuluan), `mengaplikasi` (Kegiatan Inti), dan `merefleksi` (Penutup).',
+          meetingCount > 1
+            ? `Tugas: Susun array \`meetingExperiences\` berisi TEPAT ${meetingCount} objek pertemuan yang TERPISAH UTUH (Pertemuan 1, Pertemuan 2, ..., Pertemuan ${meetingCount}).`
+            : 'Tugas: Susun modul PENGALAMAN BELAJAR operasional dalam 3 fase wajib: `memahami` (Pendahuluan), `mengaplikasi` (Kegiatan Inti), dan `merefleksi` (Penutup).',
           meetingRule,
           stimulusRule,
-          `ATURAN SINTAKS: Fase \`mengaplikasi\` WAJIB mengikuti urutan sintaks model "${selectedModel === 'Lainnya' ? customModelName || 'Model Kustom' : selectedModel}" yang diberikan di \`modelSyntax\` secara PERSIS (satu step per sintaks). Jika lebih dari 1 pertemuan, distribusikan sintaks tersebut secara logis lintas Pertemuan 1..${meetingCount} dan beri penanda "[Pertemuan k]" di \`syntaxLabel\` atau awal \`teacherActivity\`.`,
-          `ATURAN WAKTU: Total \`durationMinutes\` seluruh step di \`memahami\` + \`mengaplikasi\` + \`merefleksi\` HARUS tepat sama dengan ${totalMinutes} menit.`,
+          meetingCount > 1
+            ? `ATURAN PEMISAHAN PERTEMUAN (WAJIB):
+- Selesaikan dulu seluruh rangkaian Pertemuan 1 (\`memahami\` → \`mengaplikasi\` → \`merefleksi\` sampai tuntas, total TEPAT ${minutesPerMeeting} menit), BARU kemudian objek Pertemuan 2 (\`memahami\` → \`mengaplikasi\` → \`merefleksi\` sampai tuntas, total TEPAT ${minutesPerMeeting} menit), dst.
+- DILARANG mencampur langkah Pertemuan 1 dan Pertemuan 2 dalam satu fase/tabel.
+- Isi \`title\` (fokus materi pertemuan tersebut) dan \`focusTp\` (kode TP yang disasar pertemuan tersebut).
+- Pada setiap pertemuan, fase \`mengaplikasi\` mengikuti sintaks model "${selectedModel === 'Lainnya' ? customModelName || 'Model Kustom' : selectedModel}" yang relevan untuk pertemuan itu (boleh menyelesaikan siklus sintaks penuh tiap pertemuan dengan pendalaman bertahap, atau membagi sintaks logis tanpa membingungkan guru).`
+            : `ATURAN SINTAKS: Fase \`mengaplikasi\` WAJIB mengikuti urutan sintaks model "${selectedModel === 'Lainnya' ? customModelName || 'Model Kustom' : selectedModel}" yang diberikan di \`modelSyntax\` secara PERSIS (satu step per sintaks).`,
+          meetingCount > 1
+            ? `ATURAN WAKTU: Di SETIAP objek pertemuan dalam \`meetingExperiences\`, jumlah \`durationMinutes\` dari \`memahami\` + \`mengaplikasi\` + \`merefleksi\` HARUS tepat ${minutesPerMeeting} menit.`
+            : `ATURAN WAKTU: Total \`durationMinutes\` seluruh step di \`memahami\` + \`mengaplikasi\` + \`merefleksi\` HARUS tepat sama dengan ${totalMinutes} menit.`,
           'ATURAN KUALITAS:',
           '- Tulis `teacherActivity` dan `studentActivity` secara konkret dan operasional (sebut topik materi dan aksi nyata, bukan kalimat klise/generik).',
           '- Integrasikan prinsip Mindful (kesadaran/fokus), Meaningful (konteks nyata/alasan), dan Joyful (interaktif/apresiasi/ice breaking ringan) secara alami.',
@@ -2595,11 +2623,21 @@ async function startServer() {
           '3. `summative` (Asesmen Sumatif): WAJIB selaras dengan kompetensi dominan TP (Menulis→Produk/Karya tertulis, Berbicara→Unjuk kerja lisan/presentasi, Menyimak→Pemahaman simakan, Membaca/Memirsa→Analisis teks). JANGAN otomatis memilih presentasi jika TP tidak menuntut keterampilan berbicara.',
         ].filter(Boolean).join('\n'),
         lkpd: [
-          'Anda adalah perancang Lembar Kerja Peserta Didik (LKPD) bermutu tinggi untuk EduLog Pro.',
+          'Anda adalah perancang Lembar Kerja Peserta Didik (LKPD) kreatif, menyenangkan, dan tidak membosankan untuk EduLog Pro.',
           meetingRule,
           stimulusRule,
-          'Tugas: Susun LKPD lengkap 11 komponen sesuai struktur JSON: title, subtitle, objective, studentInstructions, toolsAndMaterials, stimulusText (jika guru sudah menyediakan stimulus, WAJIB gunakan/adaptasi utuh dari stimulus guru tersebut; jangan menggantinya dengan topik lain), activitySteps, tasks (minimal 3 tugas bertahap dari mudah ke HOTS sesuai TP dan pembagian pertemuan bila >1 pertemuan), workspaceTable (tabel kerja siswa siap cetak dengan kolom & baris bermakna), expectedProduct, dan studentReflection (3 pertanyaan refleksi).',
-          'Selaraskan langsung dengan TP, materi, dan model pembelajaran yang dipilih guru.',
+          meetingCount > 1
+            ? `ATURAN PEMISAHAN LKPD (${meetingCount} LKPD BERBEDA):
+- WAJIB hasilkan array \`meetingLkpds\` berisi TEPAT ${meetingCount} dokumen LKPD TERPISAH (LKPD Pertemuan 1, LKPD Pertemuan 2, ..., LKPD Pertemuan ${meetingCount}). DILARANG menggabungkan dua pertemuan ke dalam satu LKPD!
+- SETIAP LKPD wajib memiliki \`meetingNumber\` (1, 2, ...), \`title\` yang menyebutkan "Pertemuan X", serta \`activityFormat\` yang BERBEDA satu sama lain (saran kombinasi variatif: ${suggestedFormats.join(' vs ')}).`
+            : `Gunakan \`activityFormat\` kreatif yang segar & sesuai TP (contoh inspirasi: ${suggestedFormats[0]}).`,
+          'ATURAN VARIASI ANTI-MONOTON (WAJIB):',
+          '- JANGAN membuat semua LKPD dengan pola klasik "jawab soal lalu isi tabel"!',
+          '- Pilih `activityFormat` yang variatif, menarik, dan sesuai karakteristik TP dari ragam berikut: ' + lkpdFormatCatalog.join(', ') + '.',
+          '- Jika format yang dipilih bersifat visual/kreatif/interaktif (misal Peta Konsep, Poster/Infografis, Komik Strip, Roleplay, Debat Mini, Kartu Argumen), KOSONGKAN `workspaceTable` (`{ "title": "", "columns": [], "rows": [] }`) dan tuliskan panduan ruang kerja kreatif yang konkret, terukur, serta memicu antusiasme siswa di `creativeWorkspacePrompt`.',
+          '- Hanya isi `workspaceTable` bila format aktivitas memang benar-benar membutuhkan tabel perbandingan/observasi/data (dan tetap padukan dengan `creativeWorkspacePrompt` singkat bila memperkaya pengalaman belajar).',
+          '- Jika guru sudah menyediakan stimulus, WAJIB gunakan/adaptasi stimulus guru tersebut di `stimulusText`.',
+          '- Pastikan setiap LKPD memuat: `activityFormat`, `creativeWorkspacePrompt`, `title`, `subtitle`, `objective`, `studentInstructions`, `toolsAndMaterials`, `stimulusText`, `activitySteps`, `tasks` (minimal 3 tantangan/aktivitas bertahap dari mudah ke HOTS sesuai format yang dipilih, bukan sekadar soal hafalan), `workspaceTable`, `expectedProduct`, dan `studentReflection` (3 pertanyaan refleksi).',
         ].filter(Boolean).join('\n'),
         rubric: [
           'Anda adalah pakar penilaian rubrik autentik Kurikulum Merdeka.',
@@ -2620,7 +2658,7 @@ async function startServer() {
           '1. TP → Desain & Model Pembelajaran',
           `2. Alokasi Waktu & Jumlah Pertemuan (${meetingCount} pertemuan × ${jpPerMeeting} JP = ${totalJp} JP / ${totalMinutes} menit) → Langkah Pembelajaran`,
           '3. TP → Langkah Pengalaman Belajar',
-          '4. TP & Stimulus Guru → LKPD',
+          '4. TP & Stimulus Guru → LKPD (termasuk variasi bentuk aktivitas)',
           '5. TP → Indikator Asesmen (Awal, Formatif, Sumatif)',
           '6. Asesmen & LKPD → Rubrik Penilaian',
           'ATURAN KEJUJURAN: Beri status "Sesuai" | "Perlu perbaikan" | "Belum terukur". JANGAN pernah memberi "Sesuai" jika ada komponen yang kosong, tidak terukur, keterampilan TP tidak muncul di asesmen/rubrik, atau waktu tidak seimbang.',
@@ -2655,6 +2693,48 @@ async function startServer() {
         generatedAt: variationTimestamp,
       });
 
+      const expSchemaBase = RPP_SCHEMAS.experience as { properties: Record<string, unknown> };
+      const singlePhaseProps = {
+        memahami: expSchemaBase.properties.memahami,
+        mengaplikasi: expSchemaBase.properties.mengaplikasi,
+        merefleksi: expSchemaBase.properties.merefleksi,
+      };
+      const moduleSchema: Record<string, unknown> =
+        moduleKey === 'experience' && meetingCount > 1
+          ? {
+              type: 'object',
+              properties: {
+                meetingExperiences: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      meetingNumber: { type: 'number' },
+                      title: { type: 'string' },
+                      focusTp: { type: 'string' },
+                      ...singlePhaseProps,
+                    },
+                    required: ['meetingNumber', 'title', 'focusTp', 'memahami', 'mengaplikasi', 'merefleksi'],
+                  },
+                },
+                teacherReflection: { type: 'string' },
+                remedialEnrichment: { type: 'string' },
+              },
+              required: ['meetingExperiences', 'teacherReflection', 'remedialEnrichment'],
+            }
+          : moduleKey === 'lkpd' && meetingCount > 1
+            ? {
+                type: 'object',
+                properties: {
+                  meetingLkpds: {
+                    type: 'array',
+                    items: RPP_SCHEMAS.lkpd,
+                  },
+                },
+                required: ['meetingLkpds'],
+              }
+            : RPP_SCHEMAS[moduleKey];
+
       const interaction = await callFastGemini(ai, {
         model: 'gemini-helium',
         generation_config: { thinking_level: 'low' },
@@ -2664,7 +2744,7 @@ async function startServer() {
         response_format: {
           type: 'text',
           mime_type: 'application/json',
-          schema: RPP_SCHEMAS[moduleKey],
+          schema: moduleSchema,
         },
       });
 
@@ -2729,16 +2809,14 @@ async function startServer() {
             specialNote: String(s.specialNote ?? '').trim() || undefined,
           }));
         };
-        const rawPhases = {
-          memahami: mapSteps(parsed.memahami, 'mem'),
-          mengaplikasi: mapSteps(parsed.mengaplikasi, 'apl'),
-          merefleksi: mapSteps(parsed.merefleksi, 'ref'),
-        };
-        normalizeStepDurationsToTotal(rawPhases, totalMinutes);
-        return {
-          ok: true,
-          statusCode: 200,
-          data: {
+        const buildPhaseBlockSet = (source: Record<string, unknown>, idSuffix: string, targetMins: number) => {
+          const rawPhases = {
+            memahami: mapSteps(source.memahami, `mem${idSuffix}`),
+            mengaplikasi: mapSteps(source.mengaplikasi, `apl${idSuffix}`),
+            merefleksi: mapSteps(source.merefleksi, `ref${idSuffix}`),
+          };
+          normalizeStepDurationsToTotal(rawPhases, targetMins);
+          return {
             memahami: {
               title: 'Memahami (Pendahuluan)',
               subtitle: 'Menghadirkan kesadaran penuh, koneksi bermakna, dan kesiapan belajar',
@@ -2757,6 +2835,43 @@ async function startServer() {
               principleFocus: 'Mindful & Joyful',
               steps: rawPhases.merefleksi,
             },
+          };
+        };
+
+        if (meetingCount > 1 && Array.isArray(parsed.meetingExperiences) && parsed.meetingExperiences.length > 0) {
+          const rawMeetings = parsed.meetingExperiences.slice(0, meetingCount) as Array<Record<string, unknown>>;
+          const meetingExperiences = rawMeetings.map((m, idx) => {
+            const mNum = Math.max(1, Math.round(Number(m?.meetingNumber) || idx + 1));
+            const blocks = buildPhaseBlockSet(m || {}, `-p${mNum}`, minutesPerMeeting);
+            return {
+              meetingNumber: mNum,
+              title: String(m?.title ?? `Pertemuan ${mNum}`).trim(),
+              focusTp: String(m?.focusTp ?? tps[0]?.code ?? 'TP').trim(),
+              targetMinutes: minutesPerMeeting,
+              ...blocks,
+            };
+          });
+          const first = meetingExperiences[0];
+          return {
+            ok: true,
+            statusCode: 200,
+            data: {
+              memahami: first.memahami,
+              mengaplikasi: first.mengaplikasi,
+              merefleksi: first.merefleksi,
+              meetingExperiences,
+              teacherReflection: String(parsed.teacherReflection ?? '').trim(),
+              remedialEnrichment: String(parsed.remedialEnrichment ?? '').trim(),
+            },
+          };
+        }
+
+        const singleBlocks = buildPhaseBlockSet(parsed, '', totalMinutes);
+        return {
+          ok: true,
+          statusCode: 200,
+          data: {
+            ...singleBlocks,
             teacherReflection: String(parsed.teacherReflection ?? '').trim(),
             remedialEnrichment: String(parsed.remedialEnrichment ?? '').trim(),
           },
@@ -2846,25 +2961,81 @@ async function startServer() {
         };
       }
 
-      // Normalize LKPD table rows into Firestore-safe objects ({ cells: string[] }[])
-      if (
-        moduleKey === 'lkpd' &&
-        parsed.workspaceTable &&
-        typeof parsed.workspaceTable === 'object'
-      ) {
-        const wt = parsed.workspaceTable as Record<string, unknown>;
-        if (Array.isArray(wt.rows)) {
-          wt.rows = wt.rows.map((row) =>
-            Array.isArray(row)
-              ? { cells: row.map((cell) => String(cell ?? '')) }
-              : row && typeof row === 'object' && Array.isArray((row as { cells?: unknown }).cells)
-                ? { cells: (row as { cells: unknown[] }).cells.map((cell) => String(cell ?? '')) }
-                : { cells: [] },
-          );
+      if (moduleKey === 'lkpd') {
+        const normalizeLkpdObject = (item: Record<string, unknown>, fallbackMeetingNum?: number) => {
+          const wt =
+            item.workspaceTable && typeof item.workspaceTable === 'object'
+              ? (item.workspaceTable as Record<string, unknown>)
+              : {};
+          const columns = Array.isArray(wt.columns)
+            ? wt.columns.map((c) => String(c ?? '').trim()).filter(Boolean)
+            : [];
+          const rows =
+            columns.length > 0 && Array.isArray(wt.rows)
+              ? wt.rows.map((row) =>
+                  Array.isArray(row)
+                    ? { cells: row.map((cell) => String(cell ?? '')) }
+                    : row && typeof row === 'object' && Array.isArray((row as { cells?: unknown }).cells)
+                      ? { cells: (row as { cells: unknown[] }).cells.map((cell) => String(cell ?? '')) }
+                      : { cells: [] },
+                )
+              : [];
+          return {
+            meetingNumber: fallbackMeetingNum ?? (Number(item.meetingNumber) || undefined),
+            activityFormat: String(item.activityFormat ?? '').trim() || undefined,
+            creativeWorkspacePrompt: String(item.creativeWorkspacePrompt ?? '').trim() || undefined,
+            title: String(item.title ?? (fallbackMeetingNum ? `LKPD Pertemuan ${fallbackMeetingNum}` : 'LKPD')).trim(),
+            subtitle: String(item.subtitle ?? '').trim(),
+            objective: String(item.objective ?? '').trim(),
+            studentInstructions: Array.isArray(item.studentInstructions)
+              ? item.studentInstructions.map((x) => String(x ?? '').trim()).filter(Boolean)
+              : [],
+            toolsAndMaterials: Array.isArray(item.toolsAndMaterials)
+              ? item.toolsAndMaterials.map((x) => String(x ?? '').trim()).filter(Boolean)
+              : [],
+            stimulusText: String(item.stimulusText ?? '').trim(),
+            activitySteps: Array.isArray(item.activitySteps)
+              ? item.activitySteps.map((x) => String(x ?? '').trim()).filter(Boolean)
+              : [],
+            tasks: (Array.isArray(item.tasks) ? item.tasks : []).map((t, idx) => {
+              const tObj = (t || {}) as Record<string, unknown>;
+              return {
+                number: Math.max(1, Number(tObj.number) || idx + 1),
+                prompt: String(tObj.prompt ?? '').trim(),
+                responseHint: String(tObj.responseHint ?? '').trim() || undefined,
+              };
+            }),
+            workspaceTable: {
+              title: columns.length > 0 ? String(wt.title ?? 'Tabel Kerja Peserta Didik').trim() : '',
+              columns,
+              rows,
+            },
+            expectedProduct: String(item.expectedProduct ?? '').trim(),
+            studentReflection: Array.isArray(item.studentReflection)
+              ? item.studentReflection.map((x) => String(x ?? '').trim()).filter(Boolean)
+              : [],
+          };
+        };
+
+        if (meetingCount > 1 && Array.isArray(parsed.meetingLkpds) && parsed.meetingLkpds.length > 0) {
+          const meetingLkpds = (parsed.meetingLkpds as Array<Record<string, unknown>>)
+            .slice(0, meetingCount)
+            .map((item, idx) => normalizeLkpdObject(item || {}, Math.max(1, Math.round(Number(item?.meetingNumber) || idx + 1))));
+          const first = meetingLkpds[0];
+          return {
+            ok: true,
+            statusCode: 200,
+            data: {
+              ...first,
+              meetingLkpds,
+            },
+          };
         }
+
+        return { ok: true, statusCode: 200, data: normalizeLkpdObject(parsed) };
       }
 
-      // assessment & lkpd return structured JSON directly matching schema
+      // assessment returns structured JSON directly matching schema
       return { ok: true, statusCode: 200, data: parsed };
     });
   });
