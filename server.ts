@@ -132,6 +132,76 @@ function createAiClient(): GoogleGenAI | null {
   });
 }
 
+function formatGeminiErrorServer(err: unknown): { status: number; message: string } {
+  const e = err as { status?: number; code?: number; message?: string };
+  const status = Number(e?.status || e?.code || 0);
+  const raw = String(e?.message || err || '').slice(0, 260);
+  if (status === 429 || /429|RESOURCE_EXHAUSTED|quota|rate limit/i.test(raw)) {
+    return {
+      status: 429,
+      message:
+        'Kuota atau batas kecepatan API Gemini sementara penuh (HTTP 429). Tunggu sekitar 30–60 detik lalu coba ulang.',
+    };
+  }
+  if (status === 401 || status === 403 || /API_KEY_INVALID|invalid api key|PERMISSION_DENIED|unauthenticated/i.test(raw)) {
+    return {
+      status: 403,
+      message:
+        'GEMINI_API_KEY tidak valid atau belum memiliki akses Gemini API. Periksa panel Settings > Secrets.',
+    };
+  }
+  if (status === 503 || /503|UNAVAILABLE|overloaded/i.test(raw)) {
+    return {
+      status: 503,
+      message: 'Server Gemini sedang padat sementara (HTTP 503). Tunggu beberapa detik lalu coba ulang.',
+    };
+  }
+  if (/timeout|timed out|DEADLINE_EXCEEDED|aborted/i.test(raw)) {
+    return {
+      status: 504,
+      message: 'Permintaan AI melewati batas waktu. Coba kurangi jumlah TP/teks lalu ulangi.',
+    };
+  }
+  return {
+    status: 500,
+    message: `Gagal menghubungi Gemini AI${status ? ` (HTTP ${status})` : ''}: ${raw.slice(0, 140) || 'kesalahan tak terduga'}.`,
+  };
+}
+
+async function callFastGemini(
+  ai: GoogleGenAI,
+  params: Parameters<GoogleGenAI['interactions']['create']>[0],
+) {
+  const { model: _m, generation_config: _g, ...rest } = params as Record<string, unknown>;
+  const attempts: Array<Record<string, unknown>> = [
+    { model: 'gemini-3.5-flash-lite' },
+    { model: 'gemini-helium', generation_config: { thinking_level: 'minimal' } },
+  ];
+  let lastErr: unknown = null;
+  for (const attempt of attempts) {
+    try {
+      const interaction = await ai.interactions.create({
+        ...rest,
+        ...attempt,
+        store: false,
+      } as Parameters<GoogleGenAI['interactions']['create']>[0]);
+      if (interaction && String((interaction as { output_text?: string }).output_text || '').trim()) {
+        return interaction as { output_text?: string };
+      }
+      lastErr = new Error(`Model ${String(attempt.model)} mengembalikan respons kosong.`);
+    } catch (err) {
+      lastErr = err;
+      const e = err as { status?: number; message?: string };
+      const raw = String(e?.message || '');
+      if (Number(e?.status) === 401 || Number(e?.status) === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(raw)) {
+        throw err;
+      }
+      console.warn(`Gemini attempt failed (${String(attempt.model)}):`, raw.slice(0, 180));
+    }
+  }
+  throw lastErr || new Error('Layanan Gemini AI tidak mengembalikan hasil.');
+}
+
 function getFileExt(fileName: string): string {
   const parts = fileName.toLowerCase().split('.');
   return parts.length > 1 ? parts[parts.length - 1] : '';
@@ -367,7 +437,7 @@ async function executeCalendarAnalysis(
   }
 
   // Use gemini-helium for high-accuracy structured extraction & OCR
-  const interaction = await ai.interactions.create({
+  const interaction = await callFastGemini(ai, {
     model: 'gemini-helium',
         generation_config: { thinking_level: 'low' },
     system_instruction: systemInstruction,
@@ -950,10 +1020,11 @@ async function startServer() {
         console.error('TP-ATP AI job error:', err);
         const current = TP_ATP_JOBS.get(jobId);
         if (!current) return;
+        const formatted = formatGeminiErrorServer(err);
         current.finishedAt = Date.now();
         current.status = 'error';
-        current.statusCode = 500;
-        current.error = 'Terjadi gangguan saat memproses analisis AI TP–ATP. Silakan coba lagi atau lanjutkan secara manual.';
+        current.statusCode = formatted.status;
+        current.error = formatted.message;
       });
   };
 
@@ -1063,7 +1134,7 @@ async function startServer() {
         daftarTpYangDianalisis: tps,
       });
 
-      const interaction = await ai.interactions.create({
+      const interaction = await callFastGemini(ai, {
         model: 'gemini-helium',
         generation_config: { thinking_level: 'low' },
         system_instruction: systemInstruction,
@@ -1243,7 +1314,7 @@ async function startServer() {
       });
 
       const variationId = crypto.randomUUID();
-      const interaction = await ai.interactions.create({
+      const interaction = await callFastGemini(ai, {
         model: 'gemini-helium',
         generation_config: { thinking_level: 'low' },
         system_instruction: `${systemInstruction}\nWAJIB: Setiap kali diminta menyusun ulang, gunakan sudut pandang pedagogis, pilihan kata kerja, dan susunan kalimat Bahasa Indonesia yang SEGAR dan BERBEDA (jangan menyalin pola template yang sama). ID variasi: ${variationId}.`,
@@ -1320,7 +1391,7 @@ async function startServer() {
 
     startTpAtpJob(res, async (ai) => {
       const variationId = crypto.randomUUID();
-      const interaction = await ai.interactions.create({
+      const interaction = await callFastGemini(ai, {
         model: 'gemini-helium',
         generation_config: { thinking_level: 'low' },
         system_instruction:
@@ -1398,7 +1469,7 @@ async function startServer() {
         'Gunakan Bahasa Indonesia objektif, ringkas, dan konstruktif.',
       ].join('\n');
 
-      const interaction = await ai.interactions.create({
+      const interaction = await callFastGemini(ai, {
         model: 'gemini-helium',
         generation_config: { thinking_level: 'low' },
         system_instruction: systemInstruction,
@@ -1526,7 +1597,7 @@ async function startServer() {
       });
 
       const variationId = crypto.randomUUID();
-      const interaction = await ai.interactions.create({
+      const interaction = await callFastGemini(ai, {
         model: 'gemini-helium',
         generation_config: { thinking_level: 'low' },
         system_instruction: `${systemInstruction}\nVARIASI KREATIF (ID: ${variationId}): Susun rumusan ATP yang autentik, segar, dan tidak mengulang kalimat baku yang sama jika diminta generate ulang.`,
@@ -1633,7 +1704,7 @@ async function startServer() {
         daftarTp: tps,
       });
 
-      const interaction = await ai.interactions.create({
+      const interaction = await callFastGemini(ai, {
         model: 'gemini-helium',
         generation_config: { thinking_level: 'low' },
         system_instruction: systemInstruction,
@@ -1757,7 +1828,7 @@ async function startServer() {
       });
 
       const variationId = crypto.randomUUID();
-      const interaction = await ai.interactions.create({
+      const interaction = await callFastGemini(ai, {
         model: 'gemini-helium',
         generation_config: { thinking_level: 'low' },
         system_instruction: `${systemInstruction}\nVARIASI KREATIF (ID: ${variationId}): Rumuskan kalimat TP dengan struktur dan konteks segar yang berbeda dari template umum.`,
@@ -1883,7 +1954,7 @@ async function startServer() {
         sisaTp: leftoverTps,
       });
 
-      const interaction = await ai.interactions.create({
+      const interaction = await callFastGemini(ai, {
         model: 'gemini-helium',
         generation_config: { thinking_level: 'low' },
         system_instruction: systemInstruction,
@@ -2458,7 +2529,7 @@ async function startServer() {
         generatedAt: variationTimestamp,
       });
 
-      const interaction = await ai.interactions.create({
+      const interaction = await callFastGemini(ai, {
         model: 'gemini-helium',
         generation_config: { thinking_level: 'low' },
         system_instruction: `${moduleInstructions[moduleKey]}\n\nATURAN ORISINALITAS & VARIASI REAL-TIME (ID: ${variationId}, waktu: ${variationTimestamp}):\n- Tulis seluruh isi secara ORISINAL dari awal menggunakan pemikiran pedagogis nyata — DILARANG menggunakan kalimat template berulang atau klise buku teks generik.\n- Gunakan gaya pengembangan: ${chosenStyle}.\n- Variasikan pembukaan, contoh konkret, analogi, pertanyaan pemantik, dan struktur kalimat agar setiap kali guru menekan Generate/Generate Ulang, hasilnya selalu berbeda, kaya, dan relevan langsung dengan materi.`,
@@ -2706,7 +2777,7 @@ async function startServer() {
         promptParts.push(`Arahan Tambahan Guru:\n${extraInstruction}`);
       }
 
-      const interaction = await ai.interactions.create({
+      const interaction = await callFastGemini(ai, {
         model: 'gemini-helium',
         generation_config: { thinking_level: 'low' },
         system_instruction:

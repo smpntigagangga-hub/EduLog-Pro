@@ -525,6 +525,86 @@ function createAiClient() {
   });
 }
 
+function formatGeminiError(err) {
+  const status = Number(err?.status || err?.code || 0);
+  const raw = String(err?.message || err || '').slice(0, 260);
+  if (status === 429 || /429|RESOURCE_EXHAUSTED|quota|rate limit/i.test(raw)) {
+    return {
+      status: 429,
+      message:
+        'Kuota atau batas kecepatan API Gemini sementara penuh (HTTP 429). Tunggu sekitar 30–60 detik lalu coba ulang, atau periksa kuota GEMINI_API_KEY Anda.',
+    };
+  }
+  if (status === 401 || status === 403 || /API_KEY_INVALID|invalid api key|PERMISSION_DENIED|unauthenticated/i.test(raw)) {
+    return {
+      status: 403,
+      message:
+        'GEMINI_API_KEY di Vercel/Netlify tidak valid atau tidak memiliki izin akses Gemini API. Perbarui key lalu Redeploy.',
+    };
+  }
+  if (status === 503 || /503|UNAVAILABLE|overloaded/i.test(raw)) {
+    return {
+      status: 503,
+      message:
+        'Server Gemini sedang padat sementara (HTTP 503). Tunggu beberapa detik lalu klik Generate Ulang.',
+    };
+  }
+  if (/timeout|timed out|DEADLINE_EXCEEDED|aborted/i.test(raw)) {
+    return {
+      status: 504,
+      message:
+        'Permintaan AI terlalu lama dan melewati batas waktu server. Coba kurangi jumlah TP/teks lalu ulangi.',
+    };
+  }
+  if (status === 400 || /INVALID_ARGUMENT/i.test(raw)) {
+    return {
+      status: 400,
+      message: `Permintaan AI ditolak oleh Gemini (HTTP 400): ${raw.slice(0, 140)}`,
+    };
+  }
+  return {
+    status: 500,
+    message: `Gagal menghubungi Gemini AI${status ? ` (HTTP ${status})` : ''}: ${raw.slice(0, 140) || 'kesalahan tak terduga'}.`,
+  };
+}
+
+/**
+ * Runs real-time Gemini AI using the fastest model first (`gemini-3.5-flash-lite`, ~1s)
+ * and automatically falls back once to `gemini-helium` with `thinking_level: "minimal"` (~1.7s)
+ * if the primary call fails or returns empty text. Keeps responses well inside Vercel's 60s limit.
+ */
+async function callFastGemini(ai, params) {
+  const { model: _ignored, generation_config: _cfg, ...baseParams } = params;
+  const attempts = [
+    { model: 'gemini-3.5-flash-lite' },
+    { model: 'gemini-helium', generation_config: { thinking_level: 'minimal' } },
+  ];
+  let lastErr = null;
+  for (const attempt of attempts) {
+    try {
+      const interaction = await ai.interactions.create({
+        ...baseParams,
+        ...attempt,
+        store: false,
+      });
+      if (interaction && String(interaction.output_text || '').trim()) {
+        return interaction;
+      }
+      lastErr = new Error(`Model ${attempt.model} mengembalikan respons kosong.`);
+    } catch (err) {
+      lastErr = err;
+      const raw = String(err?.message || '');
+      const status = Number(err?.status || 0);
+      // Do not waste time retrying invalid API key errors
+      if (status === 401 || status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(raw)) {
+        throw err;
+      }
+      console.warn(`Gemini attempt failed (${attempt.model}):`, raw.slice(0, 180));
+    }
+  }
+  throw lastErr || new Error('Layanan Gemini AI tidak mengembalikan hasil.');
+}
+
 export default async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: getCorsHeaders(req) });
@@ -602,7 +682,7 @@ export default async (req) => {
         'Tidak semua TP harus cocok; bisa 1, beberapa, atau 0 TP yang sesuai. Evaluasi SELURUH tpId input tanpa terlewat.',
       ].join('\n');
 
-      const interaction = await ai.interactions.create({
+      const interaction = await callFastGemini(ai, {
         model: 'gemini-helium',
         system_instruction: systemInstruction,
         input: `Saring TP yang sesuai dengan elemen dan CP target:\n${JSON.stringify({
@@ -695,7 +775,7 @@ export default async (req) => {
       ].join('\n');
 
       const variationId = crypto.randomUUID();
-      const interaction = await ai.interactions.create({
+      const interaction = await callFastGemini(ai, {
         model: 'gemini-helium',
         system_instruction: `${systemInstruction}\nVARIASI KREATIF (ID: ${variationId}): Rumuskan kalimat TP dengan struktur dan konteks segar yang berbeda dari template umum.`,
         input: `Buatkan ${desiredCount} TP baru sesuai elemen & CP (ID variasi: ${variationId}):\n${JSON.stringify({
@@ -793,7 +873,7 @@ export default async (req) => {
         'Tulis `reason` pedagogis yang spesifik (1–2 kalimat Bahasa Indonesia) serta `confidence` (tinggi|sedang|rendah).',
       ].join('\n');
 
-      const interaction = await ai.interactions.create({
+      const interaction = await callFastGemini(ai, {
         model: 'gemini-helium',
         system_instruction: systemInstruction,
         input: `Analisis dan tempatkan setiap Sisa TP ke baris elemen yang paling mendekati:\n${JSON.stringify({
@@ -887,7 +967,7 @@ export default async (req) => {
         'fokus pada skenario proyek mini aplikatif yang memicu keterlibatan aktif setiap siswa',
       ];
       const chosenStyle = variationStyles[Math.floor(Math.random() * variationStyles.length)];
-      const interaction = await ai.interactions.create({
+      const interaction = await callFastGemini(ai, {
         model: 'gemini-helium',
         system_instruction: `Anda pakar Kurikulum Merdeka & Pembelajaran Mendalam EduLog Pro. Jawab JSON murni sesuai struktur modul "${moduleKey}".\n${systemMap[moduleKey]}\nATURAN ORISINALITAS REAL-TIME (ID: ${variationId}, waktu: ${variationTimestamp}): Tulis isi secara orisinal dengan gaya ${chosenStyle} — jangan mengulang kalimat template.`,
         input: JSON.stringify({ ...ctx, tps, totalMinutes, variationSeed: variationId, generatedAt: variationTimestamp }),
@@ -1203,7 +1283,7 @@ export default async (req) => {
       ].join('\n');
 
       const variationId = crypto.randomUUID();
-      const interaction = await ai.interactions.create({
+      const interaction = await callFastGemini(ai, {
         model: 'gemini-helium',
         system_instruction: `${systemInstruction}\nVARIASI KREATIF (ID: ${variationId}): Susun rumusan ATP yang autentik, segar, dan tidak mengulang kalimat baku yang sama jika diminta generate ulang.`,
         input: `Susun langkah ATP yang mendalam, mengacu kuat pada seluruh TP dan indikator, serta berurutan logis dari mudah ke sulit (LOTS -> MOTS -> HOTS) untuk baris tabel berikut (ID variasi: ${variationId}):\n${JSON.stringify({
@@ -1280,7 +1360,7 @@ export default async (req) => {
 
       const allowedElementIds = new Set(elements.map((e) => e.id));
       const allowedTpIds = new Set(tps.map((t) => t.id));
-      const interaction = await ai.interactions.create({
+      const interaction = await callFastGemini(ai, {
         model: 'gemini-helium',
         system_instruction:
           'Anda adalah AI TP Element Mapper Kurikulum Merdeka untuk EduLog Pro. Analisis substansi setiap TP terhadap CP & elemen input. Jika TP tidak relevan dengan CP, isi isRelevantToCp = false dan primaryElementId = "". Jangan mengarang tpId atau elementId.',
@@ -1361,7 +1441,7 @@ export default async (req) => {
       const allowedTpMap = new Map(mappedTps.map((t) => [t.tpId, t]));
 
       const variationId = crypto.randomUUID();
-      const interaction = await ai.interactions.create({
+      const interaction = await callFastGemini(ai, {
         model: 'gemini-helium',
         system_instruction:
           `Susun Alur Tujuan Pembelajaran (ATP) Kurikulum Merdeka yang mendalam, mengacu kuat pada seluruh TP sumber, berorientasi proses, dan diurutkan logis dari MUDAH ke SULIT (LOTS -> MOTS -> HOTS / C1–C2 -> C3–C4 -> C5–C6). Wajib olah substansi TP secara alami (bukan salinan mentah), boleh memecah TP kompleks menjadi prasyarat mudah lalu puncak kompetensi, dan wajib pakai elementId serta sourceTpIds persis dari input. Variasi segar ID: ${variationId}.`,
@@ -1418,7 +1498,7 @@ export default async (req) => {
       if (!TASK_PROMPTS[task]) {
         return jsonResponse(req, { error: 'Jenis tugas asisten tidak valid.' }, 400);
       }
-      const interaction = await ai.interactions.create({
+      const interaction = await callFastGemini(ai, {
         model: 'gemini-helium',
         system_instruction:
           'Anda adalah asisten administrasi Kurikulum Merdeka Indonesia untuk guru. Berikan respons ringkas, terstruktur, segar, dan praktis dalam Bahasa Indonesia.',
@@ -1433,12 +1513,9 @@ export default async (req) => {
 
     return jsonResponse(req, { error: 'Endpoint AI tidak ditemukan di Netlify Functions.' }, 404);
   } catch (err) {
-    console.error('Netlify AI function error:', err);
-    return jsonResponse(
-      req,
-      { error: 'Terjadi gangguan saat menghubungi layanan Gemini AI. Coba beberapa saat lagi.' },
-      500,
-    );
+    console.error('Netlify/Vercel AI function error:', err);
+    const formatted = formatGeminiError(err);
+    return jsonResponse(req, { error: formatted.message }, formatted.status);
   }
 };
 
