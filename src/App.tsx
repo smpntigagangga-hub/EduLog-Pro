@@ -11,6 +11,7 @@ import {
   testConnection,
   type SaveOptions,
 } from './lib/firebase';
+import firebaseConfig from '../firebase-applet-config.json';
 import {
   appendCloudAuditLog,
   buildDefaultUserProfile,
@@ -2843,6 +2844,53 @@ function EduLogApp() {
               }
             }
 
+            // Step C: Bisect whether the 7 Google Drive metadata fields are what the server rejects
+            // (e.g. stale deployed rules missing drive* keys or a Drive field regex mismatch).
+            let noDriveErrCode: string | null = null;
+            if (savedToDrive && !serverDoc) {
+              try {
+                const {
+                  driveFileId: _d1,
+                  driveFolderId: _d2,
+                  driveWebViewLink: _d3,
+                  driveSyncedAt: _d4,
+                  driveSyncStatus: _d5,
+                  driveChecksumSha256: _d6,
+                  storageMode: _d7,
+                  ...cleanWithoutDrive
+                } = cleanRpp;
+                void _d1;
+                void _d2;
+                void _d3;
+                void _d4;
+                void _d5;
+                void _d6;
+                void _d7;
+                await cloudPutDoc('lessonPlans', cleanWithoutDrive, OperationType.CREATE);
+                // Full RPP saved in Drive + full RPP (without drive* keys) saved in Firestore!
+                saveDraft(`rpp_${candidatePlan.id}`, candidatePlan);
+                options?.onCompactFallback?.('drive_only');
+                setSnapshot((prev) => ({
+                  ...prev,
+                  lessonPlans: upsertArrayItem(prev.lessonPlans, candidatePlan),
+                }));
+                if (!options?.skipRevision) {
+                  await appendRevision('rpp', candidatePlan.id, candidatePlan.version, summary);
+                }
+                if (!options?.silent) {
+                  notify(
+                    'warning',
+                    `RPP/RPM "${cleanRpp.title}" berhasil disimpan di Google Drive sekolah & database (tanpa kolom tautan Drive karena server menolak kolom drive*).`,
+                  );
+                }
+                return true;
+              } catch (noDriveErr) {
+                noDriveErrCode = extractFirestoreErrorCode(noDriveErr);
+                console.error('Diagnostik simpan RPP tanpa kolom Drive juga gagal:', noDriveErr);
+              }
+            }
+
+            // Also probe if minimal non-Drive required fields pass rules (strictly read-only comparison via log)
             const ruleIssues = diagnoseLessonPlanRulesFailure(
               cleanRpp as unknown as Record<string, unknown>,
               {
@@ -2863,7 +2911,8 @@ function EduLogApp() {
                 ? `baca_gagal:${readErrCode}`
                 : 'baru';
             const ownerMatch = Boolean(auth.currentUser?.uid && cleanRpp.ownerId === auth.currentUser.uid);
-            const diagTag = `doc=${docStatusLabel}, tokenVerif=${String(tokenVerified ?? auth.currentUser?.emailVerified)}, ownerCocok=${ownerMatch ? 'ya' : 'tidak'}, keys=${Object.keys(cleanRpp).length}, rpmKeys=${cleanRpp.rpmData ? Object.keys(cleanRpp.rpmData).length : 0}, drive=${cleanRpp.driveFileId ? 'ya' : 'tidak'}, ukuran=${approxKb}KB${compactErrCode ? `, compact=${compactErrCode}` : ''}`;
+            const dbTag = String(firebaseConfig.firestoreDatabaseId || 'default').slice(0, 18);
+            const diagTag = `db=${dbTag}, doc=${docStatusLabel}, tokenVerif=${String(tokenVerified ?? auth.currentUser?.emailVerified)}, ownerCocok=${ownerMatch ? 'ya' : 'tidak'}, keys=${Object.keys(cleanRpp).length}, rpmKeys=${cleanRpp.rpmData ? Object.keys(cleanRpp.rpmData).length : 0}, drive=${cleanRpp.driveFileId ? 'ya' : 'tidak'}, ukuran=${approxKb}KB${compactErrCode ? `, compact=${compactErrCode}` : ''}${noDriveErrCode ? `, noDrive=${noDriveErrCode}` : ''}`;
 
             console.error(
               serverDoc
@@ -2871,14 +2920,17 @@ function EduLogApp() {
                 : 'Diagnostik penolakan create RPP/RPM:',
               {
                 path: `lessonPlans/${cleanRpp.id}`,
+                dbId: firebaseConfig.firestoreDatabaseId,
                 uid: auth.currentUser?.uid,
+                email: auth.currentUser?.email,
                 emailVerified: auth.currentUser?.emailVerified,
                 tokenVerified,
                 readErrCode,
                 compactErrCode,
+                noDriveErrCode,
                 ownerId: cleanRpp.ownerId,
                 schoolId: cleanRpp.schoolId,
-                incomingKeyCount: Object.keys(cleanRpp).length,
+                keys: Object.keys(cleanRpp),
                 rpmDataKeyCount: cleanRpp.rpmData ? Object.keys(cleanRpp.rpmData).length : 0,
                 hasDriveFields: Boolean(cleanRpp.driveFileId),
                 driveChecksumLen: cleanRpp.driveChecksumSha256?.length ?? 0,
