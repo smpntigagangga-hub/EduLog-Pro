@@ -2645,10 +2645,57 @@ function EduLogApp() {
           }
 
           if (writeCode === 'permission-denied') {
+            // Step A: Refresh Firebase ID token once in case JWT claims went stale during long AI generation or Drive popup
+            let tokenVerified: boolean | null = null;
+            try {
+              const fbUser = auth.currentUser;
+              if (fbUser) {
+                await fbUser.getIdToken(true);
+                const tokenRes = await fbUser.getIdTokenResult();
+                tokenVerified = tokenRes.claims?.email_verified === true;
+                await cloudPutDoc(
+                  'lessonPlans',
+                  cleanRpp,
+                  existingDoc ? OperationType.UPDATE : OperationType.CREATE,
+                );
+                setSnapshot(apply);
+                if (!options?.skipRevision) {
+                  await appendRevision('rpp', cleanRpp.id, cleanRpp.version, summary);
+                }
+                if (currentUser) {
+                  void recordConfirmedCloudWrite({
+                    userId: currentUser.uid,
+                    userName: currentUser.fullName,
+                    schoolId: cleanRpp.schoolId,
+                    module: 'RPP/RPM',
+                    entityId: cleanRpp.id,
+                    collectionName: 'lessonPlans',
+                    operationType: existingDoc ? 'update' : 'create',
+                  });
+                }
+                if (!options?.silent) {
+                  notify(
+                    'success',
+                    savedToDrive
+                      ? `RPP/RPM "${cleanRpp.title}" berhasil disimpan ke Google Drive sekolah.`
+                      : `RPP/RPM "${cleanRpp.title}" berhasil disimpan.`,
+                  );
+                }
+                return true;
+              }
+            } catch (retryErr) {
+              const retryCode = extractFirestoreErrorCode(retryErr);
+              if (retryCode !== 'permission-denied') {
+                console.warn('Retry simpan RPP setelah refresh token gagal:', retryErr);
+              }
+            }
+
             let serverDoc: Record<string, unknown> | null = null;
+            let readErrCode: string | null = null;
             try {
               serverDoc = await fetchCloudDocRaw('lessonPlans', cleanRpp.id);
             } catch (readErr) {
+              readErrCode = extractFirestoreErrorCode(readErr);
               console.error('Diagnostik baca dokumen RPP server gagal:', readErr);
             }
 
@@ -2735,10 +2782,24 @@ function EduLogApp() {
               cleanRpp as unknown as Record<string, unknown>,
               {
                 uid: auth.currentUser?.uid,
-                emailVerified: auth.currentUser?.emailVerified,
+                emailVerified: tokenVerified ?? auth.currentUser?.emailVerified,
                 isCreate: !serverDoc,
               },
             );
+            let approxKb = 0;
+            try {
+              approxKb = Math.round(JSON.stringify(cleanRpp).length / 1024);
+            } catch {
+              approxKb = -1;
+            }
+            const docStatusLabel = serverDoc
+              ? 'ada'
+              : readErrCode
+                ? `baca_gagal:${readErrCode}`
+                : 'baru';
+            const ownerMatch = Boolean(auth.currentUser?.uid && cleanRpp.ownerId === auth.currentUser.uid);
+            const diagTag = `doc=${docStatusLabel}, tokenVerif=${String(tokenVerified ?? auth.currentUser?.emailVerified)}, ownerCocok=${ownerMatch ? 'ya' : 'tidak'}, keys=${Object.keys(cleanRpp).length}, rpmKeys=${cleanRpp.rpmData ? Object.keys(cleanRpp.rpmData).length : 0}, drive=${cleanRpp.driveFileId ? 'ya' : 'tidak'}, ukuran=${approxKb}KB`;
+
             console.error(
               serverDoc
                 ? 'Diagnostik penolakan update RPP/RPM (tanpa selisih immutable):'
@@ -2747,6 +2808,8 @@ function EduLogApp() {
                 path: `lessonPlans/${cleanRpp.id}`,
                 uid: auth.currentUser?.uid,
                 emailVerified: auth.currentUser?.emailVerified,
+                tokenVerified,
+                readErrCode,
                 ownerId: cleanRpp.ownerId,
                 schoolId: cleanRpp.schoolId,
                 incomingKeyCount: Object.keys(cleanRpp).length,
@@ -2756,6 +2819,7 @@ function EduLogApp() {
                 driveUrlOk: cleanRpp.driveWebViewLink
                   ? cleanRpp.driveWebViewLink.startsWith('https://')
                   : true,
+                approxKb,
                 ruleIssues,
               },
             );
@@ -2768,8 +2832,10 @@ function EduLogApp() {
                   ? `Detail: ${ruleIssues.join('; ')}.`
                   : serverDoc
                     ? 'Aturan server menolak pembaruan dokumen ini.'
-                    : 'Aturan keamanan database server perlu disinkronkan atau menolak dokumen baru ini.';
-              const warningMsg = `RPP/RPM "${cleanRpp.title}" berhasil disimpan ke Google Drive sekolah, tetapi indeks database belum terperbarui (permission-denied). ${detail} Salinan lokal tetap dipertahankan di perangkat ini.`;
+                    : readErrCode
+                      ? 'Gagal memeriksa status dokumen lama di server.'
+                      : 'Aturan keamanan database server perlu disinkronkan atau menolak dokumen baru ini.';
+              const warningMsg = `RPP/RPM "${cleanRpp.title}" berhasil disimpan ke Google Drive sekolah, tetapi indeks database belum terperbarui (permission-denied). ${detail} [${diagTag}] Salinan lokal tetap dipertahankan di perangkat ini.`;
               setSnapshot((prev) => ({
                 ...prev,
                 lessonPlans: upsertArrayItem(prev.lessonPlans, candidatePlan),

@@ -608,7 +608,7 @@ service cloud.firestore {
         && (!('driveWebViewLink' in data) || (data.driveWebViewLink is string && data.driveWebViewLink.size() <= 500 && data.driveWebViewLink.matches('^https://.*')))
         && (!('driveSyncedAt' in data) || isValidIsoDate(data.driveSyncedAt))
         && (!('driveSyncStatus' in data) || data.driveSyncStatus in ['synced', 'pending_drive', 'error'])
-        && (!('driveChecksumSha256' in data) || (data.driveChecksumSha256 is string && data.driveChecksumSha256.matches('^[a-f0-9]{64}$')))
+        && (!('driveChecksumSha256' in data) || (data.driveChecksumSha256 is string && data.driveChecksumSha256.size() == 64 && data.driveChecksumSha256.matches('^[a-f0-9]+$')))
         && (!('storageMode' in data) || data.storageMode in ['google_drive', 'hybrid', 'firebase'])
         && isValidIsoDate(data.createdAt)
         && isValidIsoDate(data.updatedAt);
@@ -981,7 +981,7 @@ service cloud.firestore {
 
     // Modular Lesson Plans / RPP (owner or admin only)
     match /lessonPlans/{planId} {
-      allow get: if isValidId(planId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isValidId(planId) && isSignedIn() && (resource == null || existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidId(planId) && isValidLessonPlan(incoming()) && incoming().ownerId == request.auth.uid && incoming().id == planId;
       allow update: if isVerifiedUser() && isValidId(planId) && isValidLessonPlan(incoming()) && incoming().ownerId == existing().ownerId && incoming().schoolId == existing().schoolId && incoming().id == existing().id && incoming().createdAt == existing().createdAt && (isOwner(existing().ownerId) || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subject', 'phase', 'classId', 'className', 'academicYear', 'semester', 'planScope', 'meetingNumber', 'unitName', 'element', 'materialIds', 'materialNames', 'jpCount', 'minutesPerJp', 'totalMinutes', 'graduateDimensions', 'timeAllocation', 'meetingCount', 'cpId', 'atpId', 'tpIds', 'initialKnowledge', 'p5Profile', 'learningModel', 'method', 'media', 'sources', 'essentialQuestions', 'openingActivity', 'coreActivity', 'closingActivity', 'differentiation', 'assessment', 'reflection', 'remedialEnrichment', 'attachments', 'notes', 'rpmData', 'status', 'calendarVersion', 'version', 'isArchived', 'driveFileId', 'driveFolderId', 'driveWebViewLink', 'driveSyncedAt', 'driveSyncStatus', 'driveChecksumSha256', 'storageMode', 'updatedAt']);
