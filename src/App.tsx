@@ -2778,6 +2778,71 @@ function EduLogApp() {
               }
             }
 
+            // Step B: When full lossless JSON is already safe in Google Drive, try storing the compact
+            // Firestore index (omitting heavy rpmData while keeping all Drive links/checksums).
+            let compactErrCode: string | null = null;
+            if (savedToDrive) {
+              try {
+                const compactSourceDoc = serverDoc
+                  ? {
+                      id: typeof serverDoc.id === 'string' ? serverDoc.id : cleanRpp.id,
+                      ownerId:
+                        typeof serverDoc.ownerId === 'string' ? serverDoc.ownerId : cleanRpp.ownerId,
+                      schoolId:
+                        typeof serverDoc.schoolId === 'string'
+                          ? serverDoc.schoolId
+                          : cleanRpp.schoolId,
+                      createdAt:
+                        typeof serverDoc.createdAt === 'string'
+                          ? serverDoc.createdAt
+                          : cleanRpp.createdAt,
+                    }
+                  : existingDoc;
+                const compactPayload = stripUndefinedForFirestore(
+                  buildCompactLessonPlanIndex(candidatePlan, {
+                    fallbackOwnerId: fallbackOwner,
+                    fallbackSchoolId: userSchoolId,
+                    existingDoc: compactSourceDoc,
+                  }),
+                );
+                await cloudPutDoc(
+                  'lessonPlans',
+                  compactPayload,
+                  serverDoc || existingDoc ? OperationType.UPDATE : OperationType.CREATE,
+                );
+                saveDraft(`rpp_${candidatePlan.id}`, candidatePlan);
+                options?.onCompactFallback?.('drive_only');
+                setSnapshot((prev) => ({
+                  ...prev,
+                  lessonPlans: upsertArrayItem(prev.lessonPlans, candidatePlan),
+                }));
+                if (!options?.skipRevision) {
+                  await appendRevision('rpp', compactPayload.id, compactPayload.version, summary);
+                }
+                if (currentUser) {
+                  void recordConfirmedCloudWrite({
+                    userId: currentUser.uid,
+                    userName: currentUser.fullName,
+                    schoolId: compactPayload.schoolId,
+                    module: 'RPP/RPM',
+                    entityId: compactPayload.id,
+                    collectionName: 'lessonPlans',
+                    operationType: serverDoc || existingDoc ? 'update' : 'create',
+                  });
+                }
+                if (!options?.silent) {
+                  notify(
+                    'success',
+                    `RPP/RPM "${compactPayload.title}" tersimpan penuh di Google Drive sekolah & indeks database.`,
+                  );
+                }
+                return true;
+              } catch (compactErr) {
+                compactErrCode = extractFirestoreErrorCode(compactErr);
+                console.error('Diagnostik fallback indeks ringkas RPP/RPM gagal:', compactErr);
+              }
+            }
+
             const ruleIssues = diagnoseLessonPlanRulesFailure(
               cleanRpp as unknown as Record<string, unknown>,
               {
@@ -2798,7 +2863,7 @@ function EduLogApp() {
                 ? `baca_gagal:${readErrCode}`
                 : 'baru';
             const ownerMatch = Boolean(auth.currentUser?.uid && cleanRpp.ownerId === auth.currentUser.uid);
-            const diagTag = `doc=${docStatusLabel}, tokenVerif=${String(tokenVerified ?? auth.currentUser?.emailVerified)}, ownerCocok=${ownerMatch ? 'ya' : 'tidak'}, keys=${Object.keys(cleanRpp).length}, rpmKeys=${cleanRpp.rpmData ? Object.keys(cleanRpp.rpmData).length : 0}, drive=${cleanRpp.driveFileId ? 'ya' : 'tidak'}, ukuran=${approxKb}KB`;
+            const diagTag = `doc=${docStatusLabel}, tokenVerif=${String(tokenVerified ?? auth.currentUser?.emailVerified)}, ownerCocok=${ownerMatch ? 'ya' : 'tidak'}, keys=${Object.keys(cleanRpp).length}, rpmKeys=${cleanRpp.rpmData ? Object.keys(cleanRpp.rpmData).length : 0}, drive=${cleanRpp.driveFileId ? 'ya' : 'tidak'}, ukuran=${approxKb}KB${compactErrCode ? `, compact=${compactErrCode}` : ''}`;
 
             console.error(
               serverDoc
@@ -2810,6 +2875,7 @@ function EduLogApp() {
                 emailVerified: auth.currentUser?.emailVerified,
                 tokenVerified,
                 readErrCode,
+                compactErrCode,
                 ownerId: cleanRpp.ownerId,
                 schoolId: cleanRpp.schoolId,
                 incomingKeyCount: Object.keys(cleanRpp).length,
@@ -2834,7 +2900,7 @@ function EduLogApp() {
                     ? 'Aturan server menolak pembaruan dokumen ini.'
                     : readErrCode
                       ? 'Gagal memeriksa status dokumen lama di server.'
-                      : 'Aturan keamanan database server perlu disinkronkan atau menolak dokumen baru ini.';
+                      : 'Aturan keamanan database server menolak penyimpanan dokumen ini.';
               const warningMsg = `RPP/RPM "${cleanRpp.title}" berhasil disimpan ke Google Drive sekolah, tetapi indeks database belum terperbarui (permission-denied). ${detail} [${diagTag}] Salinan lokal tetap dipertahankan di perangkat ini.`;
               setSnapshot((prev) => ({
                 ...prev,
