@@ -806,13 +806,22 @@ export function AdministrasiGuruHub({
           archives={adminArchives}
           revisions={documentRevisions}
           templates={documentTemplates}
+          schoolCalendars={schoolCalendars}
+          effectiveWeeks={effectiveWeeks}
+          curriculumPlans={curriculumPlans}
+          lessonPlans={lessonPlans}
+          teachingSchedules={teachingSchedules}
+          officialScheduleFiles={officialScheduleFiles}
           onRestoreArchive={onRestoreArchive}
           onDeleteArchive={onDeleteArchive}
+          onArchiveRpp={onArchiveRpp}
           onUseTemplate={async (tpl) => {
             await onUseTemplate(tpl);
             if (tpl.docType === 'rpp') setSubTab('rpp');
           }}
           onDeleteTemplate={onDeleteTemplate}
+          onNavigateModule={(tab) => setSubTab(tab)}
+          notify={notify}
         />
       )}
     </div>
