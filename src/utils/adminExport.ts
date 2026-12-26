@@ -15,6 +15,7 @@ import {
 import {
   CALENDAR_CATEGORY_META,
   INDO_DAYS,
+  splitScheduleTeachers,
   type EffectiveWeekCalculationResult,
 } from './adminCalc';
 
@@ -592,16 +593,25 @@ export async function exportAtpExcel(params: {
   );
 }
 
-export async function exportScheduleExcel(schedule: TeachingSchedule, schoolName: string) {
-  const wb = new ExcelJS.Workbook();
-  const ws = wb.addWorksheet('Jadwal Pelajaran');
+export interface ExportScheduleOptions {
+  slotsOverride?: ScheduleSlot[];
+  filterLabel?: string;
+  fileSuffix?: string;
+  groupBy?: 'class' | 'teacher';
+}
 
+function writeScheduleSheet(
+  ws: ExcelJS.Worksheet,
+  title: string,
+  subtitle: string,
+  slots: ScheduleSlot[],
+) {
   ws.mergeCells('A1:G1');
-  ws.getCell('A1').value = `${schedule.title.toUpperCase()} — ${schoolName.toUpperCase()}`;
+  ws.getCell('A1').value = title;
   ws.getCell('A1').font = { bold: true, size: 13 };
   ws.getCell('A1').alignment = { horizontal: 'center' };
   ws.mergeCells('A2:G2');
-  ws.getCell('A2').value = `TA ${schedule.academicYear} · Semester ${schedule.semester}${schedule.breakTimes ? ` · Istirahat: ${schedule.breakTimes}` : ''}`;
+  ws.getCell('A2').value = subtitle;
   ws.getCell('A2').alignment = { horizontal: 'center' };
 
   ws.addRow([]);
@@ -618,7 +628,7 @@ export async function exportScheduleExcel(schedule: TeachingSchedule, schoolName
     };
   });
 
-  const sorted = [...schedule.slots].sort((a, b) =>
+  const sorted = [...slots].sort((a, b) =>
     a.dayOfWeek !== b.dayOfWeek ? a.dayOfWeek - b.dayOfWeek : a.startTime.localeCompare(b.startTime),
   );
   sorted.forEach((slot) => {
@@ -652,13 +662,98 @@ export async function exportScheduleExcel(schedule: TeachingSchedule, schoolName
     { width: 24 },
     { width: 18 },
   ];
+}
+
+function makeUniqueSheetName(raw: string, used: Set<string>): string {
+  const cleaned = raw.replace(/[:\\/?*[\]]+/g, ' ').replace(/\s+/g, ' ').trim() || 'Jadwal';
+  let base = cleaned.slice(0, 31);
+  let candidate = base;
+  let counter = 2;
+  while (used.has(candidate.toLowerCase())) {
+    const suffix = ` ${counter}`;
+    candidate = `${base.slice(0, 31 - suffix.length)}${suffix}`;
+    counter += 1;
+  }
+  used.add(candidate.toLowerCase());
+  return candidate;
+}
+
+export async function exportScheduleExcel(
+  schedule: TeachingSchedule,
+  schoolName: string,
+  options?: ExportScheduleOptions,
+) {
+  const wb = new ExcelJS.Workbook();
+  const usedNames = new Set<string>();
+  const targetSlots = options?.slotsOverride ?? schedule.slots;
+  const baseSubtitle = `TA ${schedule.academicYear} · Semester ${schedule.semester}${schedule.breakTimes ? ` · Istirahat: ${schedule.breakTimes}` : ''}`;
+
+  if (options?.groupBy) {
+    const groups = new Map<string, ScheduleSlot[]>();
+    targetSlots.forEach((slot) => {
+      if (options.groupBy === 'class') {
+        const key = slot.className.trim() || 'Tanpa Kelas';
+        const arr = groups.get(key) || [];
+        arr.push(slot);
+        groups.set(key, arr);
+      } else {
+        const teachers = splitScheduleTeachers(slot.teacherName);
+        if (teachers.length === 0) {
+          const arr = groups.get('Tanpa Nama Guru') || [];
+          arr.push(slot);
+          groups.set('Tanpa Nama Guru', arr);
+        } else {
+          teachers.forEach((t) => {
+            const arr = groups.get(t) || [];
+            arr.push(slot);
+            groups.set(t, arr);
+          });
+        }
+      }
+    });
+
+    const summaryName = makeUniqueSheetName(
+      options.groupBy === 'class' ? 'Semua Kelas' : 'Semua Guru',
+      usedNames,
+    );
+    const summaryWs = wb.addWorksheet(summaryName);
+    writeScheduleSheet(
+      summaryWs,
+      `${schedule.title.toUpperCase()} — ${schoolName.toUpperCase()}${options.filterLabel ? ` (${options.filterLabel.toUpperCase()})` : ''}`,
+      baseSubtitle,
+      targetSlots,
+    );
+
+    const sortedKeys = Array.from(groups.keys()).sort((a, b) => a.localeCompare(b, 'id'));
+    sortedKeys.forEach((key) => {
+      const grpSlots = groups.get(key) || [];
+      const jpSum = grpSlots.reduce((acc, s) => acc + (s.jp || 0), 0);
+      const ws = wb.addWorksheet(makeUniqueSheetName(key, usedNames));
+      writeScheduleSheet(
+        ws,
+        `${options.groupBy === 'class' ? 'JADWAL KELAS' : 'JADWAL GURU'} ${key.toUpperCase()} — ${schoolName.toUpperCase()}`,
+        `${baseSubtitle} · Total ${jpSum} JP/minggu`,
+        grpSlots,
+      );
+    });
+  } else {
+    const ws = wb.addWorksheet(makeUniqueSheetName(options?.filterLabel || 'Jadwal Pelajaran', usedNames));
+    const totalJp = targetSlots.reduce((acc, s) => acc + (s.jp || 0), 0);
+    writeScheduleSheet(
+      ws,
+      `${schedule.title.toUpperCase()}${options?.filterLabel ? ` — ${options.filterLabel.toUpperCase()}` : ''} — ${schoolName.toUpperCase()}`,
+      `${baseSubtitle} · Total ${totalJp} JP/minggu`,
+      targetSlots,
+    );
+  }
 
   const buffer = await wb.xlsx.writeBuffer();
+  const suffix = options?.fileSuffix ? `_${safeSlug(options.fileSuffix)}` : '';
   triggerDownloadBlob(
     new Blob([buffer], {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     }),
-    `jadwal_${safeSlug(schedule.title)}.xlsx`,
+    `jadwal_${safeSlug(schedule.title)}${suffix}.xlsx`,
   );
 }
 

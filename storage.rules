@@ -41,6 +41,16 @@ service firebase.storage {
       allow delete: if isAdmin() && schoolId.matches('^[a-zA-Z0-9_-]{1,80}$');
     }
 
+    // Official school schedule documents scoped by schoolId
+    match /schools/{schoolId}/officialSchedules/{fileName} {
+      allow read: if isSignedIn() && schoolId.matches('^[a-zA-Z0-9_-]{1,80}$');
+      allow create, update: if isAdmin()
+        && schoolId.matches('^[a-zA-Z0-9_-]{1,80}$')
+        && fileName.size() <= 160
+        && isAllowedCalendarFile();
+      allow delete: if isAdmin() && schoolId.matches('^[a-zA-Z0-9_-]{1,80}$');
+    }
+
     // Deny everything else by default
     match /{allPaths=**} {
       allow read, write: if false;

@@ -25,6 +25,7 @@ import type {
   LearningMaterial,
   LearningObjective,
   LessonPlan,
+  OfficialScheduleFile,
   SchoolCalendar,
   SchoolBackupConfig,
   SchoolClass,
@@ -76,6 +77,7 @@ interface AdministrasiGuruHubProps {
   tpAtpMappings: TpAtpMappingDoc[];
   lessonPlans: LessonPlan[];
   teachingSchedules: TeachingSchedule[];
+  officialScheduleFiles?: OfficialScheduleFile[];
   documentTemplates: DocumentTemplate[];
   adminArchives: AdminArchiveItem[];
   documentRevisions: DocumentRevision[];
@@ -129,6 +131,18 @@ interface AdministrasiGuruHubProps {
   onSaveTemplateFromRpp: (rpp: LessonPlan) => Promise<void>;
   onSaveSchedule: (schedule: TeachingSchedule, summary: string) => Promise<void>;
   onDeleteSchedule: (id: string) => Promise<void>;
+  onUploadOfficialFile?: (params: {
+    file: File;
+    title: string;
+    academicYear: string;
+    semester: Semester;
+    isPublished: boolean;
+  }) => Promise<void>;
+  onToggleOfficialFilePublish?: (
+    fileDoc: OfficialScheduleFile,
+    isPublished: boolean,
+  ) => Promise<void>;
+  onDeleteOfficialFile?: (fileDoc: OfficialScheduleFile) => Promise<void>;
   onRestoreArchive: (item: AdminArchiveItem) => Promise<void>;
   onDeleteArchive: (id: string) => Promise<void>;
   onUseTemplate: (tpl: DocumentTemplate) => Promise<void>;
@@ -164,6 +178,7 @@ export function AdministrasiGuruHub({
   tpAtpMappings,
   lessonPlans,
   teachingSchedules,
+  officialScheduleFiles = [],
   documentTemplates,
   adminArchives,
   documentRevisions,
@@ -189,6 +204,9 @@ export function AdministrasiGuruHub({
   onSaveTemplateFromRpp,
   onSaveSchedule,
   onDeleteSchedule,
+  onUploadOfficialFile,
+  onToggleOfficialFilePublish,
+  onDeleteOfficialFile,
   onRestoreArchive,
   onDeleteArchive,
   onUseTemplate,
@@ -196,7 +214,8 @@ export function AdministrasiGuruHub({
   schoolBackupConfig,
   notify,
 }: AdministrasiGuruHubProps) {
-  const [subTab, setSubTab] = useState<AdminGuruTab>('dashboard');
+  const isBk = user.role === 'bk';
+  const [subTab, setSubTab] = useState<AdminGuruTab>(isBk ? 'jadwal' : 'dashboard');
 
   const sortedCalendars = useMemo(
     () => [...schoolCalendars].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
@@ -372,7 +391,7 @@ export function AdministrasiGuruHub({
     return notices;
   }, [activeCalendar, latestEffectiveWeekPlan, atps, activeRpps]);
 
-  const navItems: Array<{ id: AdminGuruTab; label: string; icon: typeof LayoutDashboard }> = [
+  const allNavItems: Array<{ id: AdminGuruTab; label: string; icon: typeof LayoutDashboard }> = [
     { id: 'dashboard', label: 'Ringkasan', icon: LayoutDashboard },
     { id: 'kalender', label: 'Kalender', icon: CalendarDays },
     { id: 'minggu_efektif', label: 'Minggu Efektif', icon: Calculator },
@@ -381,6 +400,9 @@ export function AdministrasiGuruHub({
     { id: 'jadwal', label: 'Jadwal', icon: Clock },
     { id: 'arsip', label: 'Arsip & Riwayat', icon: Archive },
   ];
+  const navItems = isBk
+    ? allNavItems.filter((item) => item.id === 'kalender' || item.id === 'jadwal')
+    : allNavItems;
 
   const subjectLabel = activeClass?.subject || user.subject || '-';
   const academicYearLabel =
@@ -766,10 +788,14 @@ export function AdministrasiGuruHub({
         <JadwalPelajaranView
           user={user}
           schedules={teachingSchedules}
+          officialScheduleFiles={officialScheduleFiles}
           activeCalendar={activeCalendar}
           defaultSubject={activeClass?.subject || user.subject || 'Matematika'}
           onSaveSchedule={onSaveSchedule}
           onDeleteSchedule={onDeleteSchedule}
+          onUploadOfficialFile={onUploadOfficialFile}
+          onToggleOfficialFilePublish={onToggleOfficialFilePublish}
+          onDeleteOfficialFile={onDeleteOfficialFile}
           notify={notify}
         />
       )}

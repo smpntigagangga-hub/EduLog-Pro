@@ -10,7 +10,8 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { deleteObject, getDownloadURL, ref, uploadBytes } from 'firebase/storage';
+import { db, handleFirestoreError, OperationType, storage } from '../lib/firebase';
 import {
   buildSeedTeacherData,
   createDefaultMasterData,
@@ -22,7 +23,9 @@ import {
   createSafeId,
   DEFAULT_GLOBAL_SETTINGS,
   DEFAULT_LETTERHEAD,
+  DEFAULT_SCHOOL_ID,
   extractPublicDeveloperProfile,
+  isSuperAdminUser,
   type AdminArchiveItem,
   type AppDataSnapshot,
   type AttendanceSheet,
@@ -32,6 +35,7 @@ import {
   type CurriculumPlan,
   type DocumentRevision,
   type DocumentTemplate,
+  type EducationLevel,
   type EffectiveWeekPlan,
   type GlobalSettings,
   type HeroSlide,
@@ -40,10 +44,13 @@ import {
   type LessonPlan,
   type MasterClass,
   type MasterStudent,
+  type OfficialScheduleFile,
   type PublicDeveloperProfile,
   type PublicHeroConfig,
+  type School,
   type SchoolCalendar,
   type SchoolClass,
+  type Semester,
   type Student,
   type StudentGrade,
   type TeacherCalendarEvent,
@@ -57,6 +64,11 @@ import {
   MAX_HERO_SLIDES,
 } from '../types/edulog';
 import { resolveSchoolId } from '../utils/adminCalc';
+import {
+  deleteFileFromIndexedDb,
+  loadFileFromIndexedDb,
+  saveFileToIndexedDb,
+} from '../utils/calendarFileDb';
 import {
   deleteLocalDraftRecord,
   saveLocalDraftRecord,
@@ -214,6 +226,14 @@ export function loadLocalSnapshot(): AppDataSnapshot {
         }
         if (!Array.isArray(parsed.learningMaterials)) {
           parsed.learningMaterials = [];
+          needsSave = true;
+        }
+        if (!Array.isArray(parsed.schools)) {
+          parsed.schools = [];
+          needsSave = true;
+        }
+        if (!Array.isArray(parsed.officialScheduleFiles)) {
+          parsed.officialScheduleFiles = [];
           needsSave = true;
         }
         if (needsSave) saveLocalSnapshot(parsed);
@@ -427,10 +447,462 @@ export async function savePublicHeroSlides(slides: HeroSlide[]): Promise<void> {
   }
 }
 
+// =====================================================================
+// MULTI-SEKOLAH (schools) & ADMIN SEKOLAH (admins)
+// =====================================================================
+
+const PUBLIC_SCHOOLS_CACHE_KEY = 'edulog_public_schools_v1';
+const INLINE_SCHEDULE_MAX_BYTES = 650 * 1024; // ~650 KB -> safe under 920 KB dataUrl Firestore limit
+
+export function loadCachedSchools(): School[] {
+  try {
+    const raw = localStorage.getItem(PUBLIC_SCHOOLS_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (s): s is School => !!s && typeof s.id === 'string' && typeof s.name === 'string',
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveCachedSchools(schools: School[]): void {
+  try {
+    localStorage.setItem(PUBLIC_SCHOOLS_CACHE_KEY, JSON.stringify(schools));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export async function fetchPublicSchools(): Promise<School[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'schools'), limit(200)));
+    const list = snap.docs
+      .map((d) => d.data() as School)
+      .filter((s) => !!s && typeof s.id === 'string' && typeof s.name === 'string')
+      .sort((a, b) => a.name.localeCompare(b.name, 'id'));
+    saveCachedSchools(list);
+    return list;
+  } catch {
+    return loadCachedSchools();
+  }
+}
+
+export async function saveCloudSchool(school: School): Promise<void> {
+  const path = `schools/${school.id}`;
+  // Never write adminEmail to public-read schools collection (PII isolation enforced by firestore.rules)
+  const payload: Record<string, unknown> = {
+    id: school.id,
+    name: school.name.trim(),
+    educationLevel: school.educationLevel,
+    status: school.status,
+    createdAt: school.createdAt,
+    updatedAt: school.updatedAt,
+  };
+  if (school.npsn?.trim()) payload.npsn = school.npsn.trim();
+  if (school.address?.trim()) payload.address = school.address.trim();
+  if (school.city?.trim()) payload.city = school.city.trim();
+  if (school.adminUid?.trim()) payload.adminUid = school.adminUid.trim();
+  if (school.adminName?.trim()) payload.adminName = school.adminName.trim();
+  try {
+    await setDoc(doc(db, 'schools', school.id), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCloudSchool(schoolId: string): Promise<void> {
+  const path = `schools/${schoolId}`;
+  try {
+    await deleteDoc(doc(db, 'schools', schoolId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function setSchoolAdminRole(params: {
+  targetUid: string;
+  schoolId: string;
+  makeAdmin: boolean;
+  schoolName?: string;
+  targetName?: string;
+}): Promise<void> {
+  const now = new Date().toISOString();
+  const userPath = `users/${params.targetUid}`;
+  try {
+    const userPatch: Record<string, unknown> = {
+      role: params.makeAdmin ? 'admin' : 'guru',
+      status: 'active',
+      schoolId: params.schoolId,
+      updatedAt: now,
+    };
+    if (params.schoolName?.trim()) userPatch.schoolName = params.schoolName.trim();
+    await updateDoc(doc(db, 'users', params.targetUid), userPatch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
+  }
+
+  const adminPath = `admins/${params.targetUid}`;
+  try {
+    if (params.makeAdmin) {
+      await setDoc(doc(db, 'admins', params.targetUid), {
+        uid: params.targetUid,
+        schoolId: params.schoolId,
+        assignedAt: now,
+      });
+    } else {
+      await deleteDoc(doc(db, 'admins', params.targetUid));
+    }
+  } catch (error) {
+    handleFirestoreError(error, params.makeAdmin ? OperationType.WRITE : OperationType.DELETE, adminPath);
+  }
+
+  // Update school document admin metadata when applicable (best-effort)
+  try {
+    const schoolSnap = await getDoc(doc(db, 'schools', params.schoolId));
+    if (schoolSnap.exists()) {
+      const existingSchool = schoolSnap.data() as School;
+      if (params.makeAdmin) {
+        await saveCloudSchool({
+          ...existingSchool,
+          adminUid: params.targetUid,
+          adminName: params.targetName || existingSchool.adminName || '',
+          updatedAt: now,
+        });
+      } else if (existingSchool.adminUid === params.targetUid) {
+        await saveCloudSchool({
+          ...existingSchool,
+          adminUid: '',
+          adminName: '',
+          updatedAt: now,
+        });
+      }
+    }
+  } catch {
+    // non-fatal; users & admins registry already updated
+  }
+}
+
+export async function updateUserSchoolAssignment(
+  uid: string,
+  schoolId: string,
+  schoolName: string,
+  educationLevel: EducationLevel,
+): Promise<void> {
+  const now = new Date().toISOString();
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      schoolId,
+      schoolName: schoolName.trim(),
+      educationLevel,
+      updatedAt: now,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// =====================================================================
+// DOKUMEN JADWAL RESMI SEKOLAH (officialScheduleFiles)
+// =====================================================================
+
+function sanitizeScheduleFileName(fileName: string): string {
+  return fileName
+    .replace(/[^a-zA-Z0-9._-]+/g, '_')
+    .replace(/_{2,}/g, '_')
+    .slice(0, 100);
+}
+
+const SCHEDULE_CHUNK_CHAR_SIZE = 540_000; // multiple of 4, safely under 600 KB Firestore rule cap
+const MAX_SCHEDULE_CHUNKS = 30;
+const STORAGE_UPLOAD_TIMEOUT_MS = 6_000;
+let storageUnavailableInSession = false;
+
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(reader.error || new Error('Gagal membaca file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function base64SliceToBytes(b64: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(b64);
+  const buffer = new ArrayBuffer(binary.length);
+  const bytes = new Uint8Array(buffer);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+export function dataUrlToBlob(dataUrl: string, fallbackMime = 'application/octet-stream'): Blob {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx === -1) {
+    return new Blob([base64SliceToBytes(dataUrl)], { type: fallbackMime });
+  }
+  const header = dataUrl.slice(0, commaIdx);
+  const mimeMatch = /^data:([^;,]+)/i.exec(header);
+  const mime = mimeMatch?.[1] || fallbackMime;
+  const payload = dataUrl.slice(commaIdx + 1);
+  return new Blob([base64SliceToBytes(payload)], { type: mime });
+}
+
+async function tryUploadToFirebaseStorage(
+  path: string,
+  file: File,
+  mimeType: string,
+): Promise<string> {
+  if (storageUnavailableInSession) {
+    throw new Error('storage-unavailable-cached');
+  }
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const uploadTask = (async () => {
+      const storageRef = ref(storage, path);
+      await uploadBytes(storageRef, file, { contentType: mimeType });
+      return getDownloadURL(storageRef);
+    })();
+    const timeoutTask = new Promise<never>((_, reject) => {
+      timeoutId = setTimeout(() => reject(new Error('storage-timeout')), STORAGE_UPLOAD_TIMEOUT_MS);
+    });
+    return await Promise.race([uploadTask, timeoutTask]);
+  } catch (err) {
+    storageUnavailableInSession = true;
+    throw err;
+  } finally {
+    if (timeoutId !== undefined) clearTimeout(timeoutId);
+  }
+}
+
+async function deleteScheduleChunks(fileId: string): Promise<void> {
+  const chunksCol = collection(db, 'officialScheduleFiles', fileId, 'chunks');
+  const snap = await getDocs(query(chunksCol, limit(MAX_SCHEDULE_CHUNKS + 5)));
+  for (const d of snap.docs) {
+    await deleteDoc(d.ref).catch(() => {
+      // best-effort chunk cleanup
+    });
+  }
+}
+
+export async function loadOfficialScheduleFileBlob(
+  fileDoc: OfficialScheduleFile,
+): Promise<Blob | null> {
+  const mimeType = fileDoc.mimeType || 'application/octet-stream';
+
+  // 1. Inline dataUrl (small files <= 650 KB)
+  if (fileDoc.dataUrl) {
+    return dataUrlToBlob(fileDoc.dataUrl, mimeType);
+  }
+
+  // 2. Local IndexedDB cache (uploaded locally or previously fetched chunked file)
+  const localKey = fileDoc.localFileId || fileDoc.id;
+  try {
+    const cached = await loadFileFromIndexedDb(localKey);
+    if (cached?.blob) return cached.blob;
+  } catch {
+    // IndexedDB unavailable or missing cache entry
+  }
+
+  // 3. Cross-device Firestore chunked subcollection
+  if (fileDoc.storageMode === 'firestore_chunked') {
+    const chunksCol = collection(db, 'officialScheduleFiles', fileDoc.id, 'chunks');
+    const snap = await getDocs(query(chunksCol, limit(MAX_SCHEDULE_CHUNKS + 5)));
+    if (snap.empty) return null;
+    const sorted = snap.docs
+      .map((d) => d.data() as { index?: number; data?: string })
+      .filter((c) => typeof c.index === 'number' && typeof c.data === 'string' && c.data.length > 0)
+      .sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+    const expectedCount = fileDoc.chunkCount || sorted.length;
+    if (sorted.length < expectedCount) {
+      return null;
+    }
+    const byteParts = sorted.map((c) => base64SliceToBytes(c.data!));
+    const blob = new Blob(byteParts, { type: mimeType });
+    // Cache locally for instant repeat views/downloads with 0 extra Firestore reads
+    try {
+      const cachedFile = new File([blob], fileDoc.fileName, { type: mimeType });
+      await saveFileToIndexedDb(fileDoc.id, cachedFile);
+    } catch {
+      // non-fatal cache failure
+    }
+    return blob;
+  }
+
+  return null;
+}
+
+export async function uploadAndSaveOfficialScheduleFile(params: {
+  file: File;
+  title: string;
+  academicYear: string;
+  semester: Semester;
+  isPublished: boolean;
+  user: UserProfile;
+}): Promise<OfficialScheduleFile> {
+  const now = new Date().toISOString();
+  const id = createSafeId('schf');
+  const schoolId = resolveSchoolId(params.user);
+  const safeName = sanitizeScheduleFileName(params.file.name);
+  const mimeType = params.file.type || 'application/octet-stream';
+
+  const baseRecord: Omit<OfficialScheduleFile, 'storageMode'> = {
+    id,
+    schoolId,
+    title: params.title.trim().slice(0, 180) || params.file.name,
+    academicYear: params.academicYear.trim().slice(0, 20) || '2026/2027',
+    semester: params.semester,
+    fileName: params.file.name.slice(0, 220),
+    mimeType: mimeType.slice(0, 120),
+    fileSize: params.file.size,
+    isPublished: params.isPublished,
+    uploadedByUid: params.user.uid,
+    uploadedByName: (params.user.fullName || params.user.email || 'Admin').slice(0, 120),
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // 1. Primary: Firebase Storage (when enabled and deployed in Firebase Console)
+  try {
+    const path = `schools/${schoolId}/officialSchedules/${id}_${safeName}`;
+    const downloadUrl = await tryUploadToFirebaseStorage(path, params.file, mimeType);
+    const record: OfficialScheduleFile = {
+      ...baseRecord,
+      storageMode: 'firebase_storage',
+      storagePath: path,
+      downloadUrl,
+    };
+    await cloudPutDoc('officialScheduleFiles', record, OperationType.CREATE);
+    return record;
+  } catch (storageErr) {
+    console.warn('Firebase Storage unavailable for official schedule file, using Firestore cloud fallback:', storageErr);
+  }
+
+  // 2. Fallback A: inline base64 dataUrl in Firestore for small files (<= 650 KB)
+  const encoded = await fileToDataUrl(params.file);
+  if (params.file.size <= INLINE_SCHEDULE_MAX_BYTES && encoded && encoded.length <= 920000) {
+    const record: OfficialScheduleFile = {
+      ...baseRecord,
+      storageMode: 'firestore_inline',
+      dataUrl: encoded,
+    };
+    await cloudPutDoc('officialScheduleFiles', record, OperationType.CREATE);
+    return record;
+  }
+
+  // 3. Fallback B: cross-device Firestore chunked subcollection (650 KB – ~10 MB)
+  const commaIdx = encoded.indexOf(',');
+  const base64Body = commaIdx >= 0 ? encoded.slice(commaIdx + 1) : encoded;
+  const totalChunks = Math.ceil(base64Body.length / SCHEDULE_CHUNK_CHAR_SIZE);
+
+  if (base64Body.length > 0 && totalChunks >= 1 && totalChunks <= MAX_SCHEDULE_CHUNKS) {
+    // Create parent as draft first so Guru/BK never see an incomplete file during upload
+    const initialRecord: OfficialScheduleFile = {
+      ...baseRecord,
+      isPublished: false,
+      storageMode: 'firestore_chunked',
+      chunkCount: totalChunks,
+    };
+    await cloudPutDoc('officialScheduleFiles', initialRecord, OperationType.CREATE);
+
+    try {
+      const BATCH_CONCURRENCY = 3;
+      for (let i = 0; i < totalChunks; i += BATCH_CONCURRENCY) {
+        const batchJobs: Promise<void>[] = [];
+        for (let j = i; j < Math.min(i + BATCH_CONCURRENCY, totalChunks); j++) {
+          const start = j * SCHEDULE_CHUNK_CHAR_SIZE;
+          const slice = base64Body.slice(start, start + SCHEDULE_CHUNK_CHAR_SIZE);
+          const chunkId = `chunk_${String(j).padStart(2, '0')}`;
+          const chunkRef = doc(db, 'officialScheduleFiles', id, 'chunks', chunkId);
+          batchJobs.push(setDoc(chunkRef, { fileId: id, index: j, data: slice }));
+        }
+        await Promise.all(batchJobs);
+      }
+
+      // Publish parent doc once all chunks are safely persisted
+      const finalRecord: OfficialScheduleFile = {
+        ...initialRecord,
+        isPublished: params.isPublished,
+        updatedAt: new Date().toISOString(),
+      };
+      if (params.isPublished) {
+        await cloudPutDoc('officialScheduleFiles', finalRecord, OperationType.UPDATE);
+      }
+      // Cache locally for instant admin preview/download
+      try {
+        await saveFileToIndexedDb(id, params.file);
+      } catch {
+        // non-fatal local cache failure
+      }
+      return finalRecord;
+    } catch (chunkErr) {
+      console.error('Chunked Firestore upload failed, cleaning up partial document:', chunkErr);
+      await deleteScheduleChunks(id).catch(() => {});
+      await cloudDeleteDoc('officialScheduleFiles', id).catch(() => {});
+    }
+  }
+
+  // 4. Last-resort local IndexedDB fallback (only if chunked Firestore write failed or exceeded max chunks)
+  await saveFileToIndexedDb(id, params.file);
+  const localRecord: OfficialScheduleFile = {
+    ...baseRecord,
+    storageMode: 'indexeddb',
+    localFileId: id,
+  };
+  await cloudPutDoc('officialScheduleFiles', localRecord, OperationType.CREATE);
+  return localRecord;
+}
+
+export async function togglePublishOfficialScheduleFile(
+  fileDoc: OfficialScheduleFile,
+  isPublished: boolean,
+): Promise<OfficialScheduleFile> {
+  const updated: OfficialScheduleFile = {
+    ...fileDoc,
+    isPublished,
+    updatedAt: new Date().toISOString(),
+  };
+  await cloudPutDoc('officialScheduleFiles', updated, OperationType.UPDATE);
+  return updated;
+}
+
+export async function deleteOfficialScheduleFile(fileDoc: OfficialScheduleFile): Promise<void> {
+  // Delete chunk subcollection BEFORE parent doc so Master Gate rules pass
+  if (fileDoc.storageMode === 'firestore_chunked' || (fileDoc.chunkCount || 0) > 0) {
+    try {
+      await deleteScheduleChunks(fileDoc.id);
+    } catch {
+      // ignore missing chunks
+    }
+  }
+  if (fileDoc.storagePath) {
+    try {
+      await deleteObject(ref(storage, fileDoc.storagePath));
+    } catch {
+      // ignore missing storage object
+    }
+  }
+  const localKeys = new Set([fileDoc.id, ...(fileDoc.localFileId ? [fileDoc.localFileId] : [])]);
+  for (const key of localKeys) {
+    try {
+      await deleteFileFromIndexedDb(key);
+    } catch {
+      // ignore missing IndexedDB blob
+    }
+  }
+  await cloudDeleteDoc('officialScheduleFiles', fileDoc.id);
+}
+
 export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppDataSnapshot> {
-  const isAdmin = user.role === 'admin' || user.email === ADMIN_EMAIL;
+  const isSuperAdmin = isSuperAdminUser(user);
+  const isAdmin = isSuperAdmin || user.role === 'admin';
   const isBk = user.role === 'bk' && user.status === 'active';
   const uid = user.uid;
+  const schoolId = resolveSchoolId(user);
 
   const loadScoped = async <T,>(
     colName: string,
@@ -438,49 +910,28 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
     allowSchoolWideForBk = false,
   ): Promise<T[]> => {
     try {
-      const q =
-        isAdmin || (isBk && allowSchoolWideForBk)
-          ? query(collection(db, colName), limit(cap))
+      const q = isSuperAdmin
+        ? query(collection(db, colName), limit(cap))
+        : isAdmin || (isBk && allowSchoolWideForBk)
+          ? query(collection(db, colName), where('ownerId', '==', uid), limit(cap))
           : query(collection(db, colName), where('ownerId', '==', uid), limit(cap));
+      // For Admin Sekolah / BK on classes, students, attendance, allow reading all only if super admin,
+      // otherwise fallback cleanly to scoped list matching firestore rules.
+      if (!isSuperAdmin && (isAdmin || (isBk && allowSchoolWideForBk))) {
+        try {
+          const allSnap = await getDocs(query(collection(db, colName), limit(cap)));
+          return allSnap.docs.map((d) => d.data() as T);
+        } catch {
+          const ownSnap = await getDocs(q);
+          return ownSnap.docs.map((d) => d.data() as T);
+        }
+      }
       const snap = await getDocs(q);
       return snap.docs.map((d) => d.data() as T);
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, colName);
     }
   };
-
-  const loadCollectionAll = async <T,>(colName: string, cap = 300): Promise<T[]> => {
-    try {
-      const snap = await getDocs(query(collection(db, colName), limit(cap)));
-      return snap.docs.map((d) => d.data() as T);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, colName);
-    }
-  };
-
-  let users: UserProfile[] = [user];
-  if (isAdmin) {
-    try {
-      const snap = await getDocs(query(collection(db, 'users'), limit(100)));
-      users = snap.docs.map((d) => d.data() as UserProfile);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, 'users');
-    }
-  }
-
-  let auditLogs: AuditLog[] = [];
-  if (isAdmin) {
-    try {
-      const snap = await getDocs(query(collection(db, 'auditLogs'), limit(100)));
-      auditLogs = snap.docs
-        .map((d) => d.data() as AuditLog)
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, 'auditLogs');
-    }
-  }
-
-  const schoolId = resolveSchoolId(user);
 
   const loadOptionalSafe = async <T,>(fn: () => Promise<T[]>): Promise<T[]> => {
     try {
@@ -491,18 +942,49 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
     }
   };
 
-  const loadSchoolShared = async <T,>(colName: string, cap = 100): Promise<T[]> =>
+  const loadSchoolIsolated = async <T,>(colName: string, cap = 300): Promise<T[]> =>
     loadOptionalSafe(async () => {
-      const q = isAdmin
+      const q = isSuperAdmin
         ? query(collection(db, colName), limit(cap))
         : query(collection(db, colName), where('schoolId', '==', schoolId), limit(cap));
       const snap = await getDocs(q);
       return snap.docs.map((d) => d.data() as T);
     });
 
+  let users: UserProfile[] = [user];
+  if (isSuperAdmin) {
+    try {
+      const snap = await getDocs(query(collection(db, 'users'), limit(300)));
+      users = snap.docs.map((d) => d.data() as UserProfile);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'users');
+    }
+  } else if (isAdmin) {
+    users = await loadOptionalSafe(async () => {
+      const snap = await getDocs(
+        query(collection(db, 'users'), where('schoolId', '==', schoolId), limit(200)),
+      );
+      const list = snap.docs.map((d) => d.data() as UserProfile);
+      return list.some((u) => u.uid === user.uid) ? list : [user, ...list];
+    });
+    if (users.length === 0) users = [user];
+  }
+
+  let auditLogs: AuditLog[] = [];
+  if (isSuperAdmin) {
+    try {
+      const snap = await getDocs(query(collection(db, 'auditLogs'), limit(100)));
+      auditLogs = snap.docs
+        .map((d) => d.data() as AuditLog)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    } catch {
+      auditLogs = [];
+    }
+  }
+
   const loadPersonalSafe = async <T,>(colName: string, cap = 150): Promise<T[]> =>
     loadOptionalSafe(async () => {
-      const q = isAdmin
+      const q = isSuperAdmin
         ? query(collection(db, colName), limit(cap))
         : query(collection(db, colName), where('ownerId', '==', uid), limit(cap));
       const snap = await getDocs(q);
@@ -511,6 +993,7 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
 
   const [
     settings,
+    schools,
     masterClasses,
     masterStudents,
     classes,
@@ -527,7 +1010,8 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
     curriculumPlans,
     lessonPlans,
     teachingSchedulesOfficial,
-    teachingSchedulesPersonal,
+    teachingSchedulesSchoolAdmin,
+    officialScheduleFiles,
     documentTemplates,
     adminArchives,
     documentRevisions,
@@ -535,55 +1019,71 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
     learningMaterials,
   ] = await Promise.all([
     fetchCloudGlobalSettings(),
-    loadCollectionAll<MasterClass>('masterClasses', 100),
-    loadCollectionAll<MasterStudent>('masterStudents', 500),
+    fetchPublicSchools(),
+    loadSchoolIsolated<MasterClass>('masterClasses', 150),
+    loadSchoolIsolated<MasterStudent>('masterStudents', 600),
     loadScoped<SchoolClass>('classes', 100, true),
     loadScoped<Student>('students', 500, true),
     isBk ? Promise.resolve<LearningObjective[]>([]) : loadScoped<LearningObjective>('learningObjectives', 150),
     loadScoped<AttendanceSheet>('attendance', 500, true),
     isBk ? Promise.resolve<StudentGrade[]>([]) : loadScoped<StudentGrade>('grades', 1000),
     isBk ? Promise.resolve<TeachingJournal[]>([]) : loadScoped<TeachingJournal>('journals', 150),
-    isAdmin || isBk ? loadCollectionAll<BkCase>('bkCases', 200) : Promise.resolve<BkCase[]>([]),
-    isBk
-      ? Promise.resolve<SchoolCalendar[]>([])
-      : isAdmin
-        ? loadSchoolShared<SchoolCalendar>('schoolCalendars', 50)
-        : loadOptionalSafe(async () => {
-            const q = query(
-              collection(db, 'schoolCalendars'),
-              where('schoolId', '==', schoolId),
-              where('status', '==', 'published'),
-              limit(50),
-            );
-            const snap = await getDocs(q);
-            return snap.docs.map((d) => d.data() as SchoolCalendar);
-          }),
+    isAdmin || isBk ? loadSchoolIsolated<BkCase>('bkCases', 200) : Promise.resolve<BkCase[]>([]),
     isAdmin
-      ? loadOptionalSafe(async () => {
-          const q = query(collection(db, 'calendarAnalyses'), limit(50));
+      ? loadSchoolIsolated<SchoolCalendar>('schoolCalendars', 50)
+      : loadOptionalSafe(async () => {
+          const q = query(
+            collection(db, 'schoolCalendars'),
+            where('schoolId', '==', schoolId),
+            where('status', '==', 'published'),
+            limit(50),
+          );
           const snap = await getDocs(q);
-          return snap.docs.map((d) => d.data() as CalendarAnalysisRecord);
-        })
+          return snap.docs.map((d) => d.data() as SchoolCalendar);
+        }),
+    isAdmin
+      ? loadSchoolIsolated<CalendarAnalysisRecord>('calendarAnalyses', 50)
       : Promise.resolve<CalendarAnalysisRecord[]>([]),
-    isBk ? Promise.resolve<TeacherCalendarEvent[]>([]) : loadPersonalSafe<TeacherCalendarEvent>('teacherCalendarEvents', 150),
+    isAdmin
+      ? loadSchoolIsolated<TeacherCalendarEvent>('teacherCalendarEvents', 150)
+      : Promise.resolve<TeacherCalendarEvent[]>([]),
     isBk ? Promise.resolve<EffectiveWeekPlan[]>([]) : loadPersonalSafe<EffectiveWeekPlan>('effectiveWeeks', 50),
     isBk ? Promise.resolve<CurriculumPlan[]>([]) : loadPersonalSafe<CurriculumPlan>('curriculumPlans', 150),
     isBk ? Promise.resolve<LessonPlan[]>([]) : loadPersonalSafe<LessonPlan>('lessonPlans', 200),
-    isBk
-      ? Promise.resolve<TeachingSchedule[]>([])
-      : loadOptionalSafe(async () => {
-          const q = isAdmin
-            ? query(collection(db, 'teachingSchedules'), where('isOfficial', '==', true), limit(50))
-            : query(
-                collection(db, 'teachingSchedules'),
-                where('schoolId', '==', schoolId),
-                where('isOfficial', '==', true),
-                limit(50),
-              );
-          const snap = await getDocs(q);
-          return snap.docs.map((d) => d.data() as TeachingSchedule);
-        }),
-    isBk ? Promise.resolve<TeachingSchedule[]>([]) : loadPersonalSafe<TeachingSchedule>('teachingSchedules', 50),
+    loadOptionalSafe(async () => {
+      const q = isSuperAdmin
+        ? query(collection(db, 'teachingSchedules'), where('isOfficial', '==', true), limit(100))
+        : isAdmin
+          ? query(collection(db, 'teachingSchedules'), where('schoolId', '==', schoolId), limit(100))
+          : query(
+              collection(db, 'teachingSchedules'),
+              where('schoolId', '==', schoolId),
+              where('isOfficial', '==', true),
+              where('status', '==', 'final'),
+              limit(50),
+            );
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => d.data() as TeachingSchedule);
+    }),
+    isSuperAdmin
+      ? loadPersonalSafe<TeachingSchedule>('teachingSchedules', 50)
+      : Promise.resolve<TeachingSchedule[]>([]),
+    loadOptionalSafe(async () => {
+      const q = isSuperAdmin
+        ? query(collection(db, 'officialScheduleFiles'), limit(100))
+        : isAdmin
+          ? query(collection(db, 'officialScheduleFiles'), where('schoolId', '==', schoolId), limit(100))
+          : query(
+              collection(db, 'officialScheduleFiles'),
+              where('schoolId', '==', schoolId),
+              where('isPublished', '==', true),
+              limit(50),
+            );
+      const snap = await getDocs(q);
+      return snap.docs
+        .map((d) => d.data() as OfficialScheduleFile)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    }),
     isBk ? Promise.resolve<DocumentTemplate[]>([]) : loadPersonalSafe<DocumentTemplate>('documentTemplates', 100),
     isBk ? Promise.resolve<AdminArchiveItem[]>([]) : loadPersonalSafe<AdminArchiveItem>('adminArchives', 200),
     isBk ? Promise.resolve<DocumentRevision[]>([]) : loadPersonalSafe<DocumentRevision>('documentRevisions', 200),
@@ -592,30 +1092,38 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
   ]);
 
   const scheduleMap = new Map<string, TeachingSchedule>();
-  [...teachingSchedulesOfficial, ...teachingSchedulesPersonal].forEach((sch) => {
-    scheduleMap.set(sch.id, sch);
+  [...teachingSchedulesOfficial, ...teachingSchedulesSchoolAdmin].forEach((sch) => {
+    if (isSuperAdmin || (sch.schoolId || DEFAULT_SCHOOL_ID) === schoolId) {
+      scheduleMap.set(sch.id, sch);
+    }
   });
+
+  // In-memory safety filter so even legacy docs never cross school boundaries for non-Super Admin
+  const sameSchoolFilter = <T extends { schoolId?: string }>(items: T[]): T[] =>
+    isSuperAdmin ? items : items.filter((item) => (item.schoolId || DEFAULT_SCHOOL_ID) === schoolId);
 
   return {
     users,
     settings,
-    masterClasses,
-    masterStudents,
+    schools,
+    masterClasses: sameSchoolFilter(masterClasses),
+    masterStudents: sameSchoolFilter(masterStudents),
     classes,
     students,
     learningObjectives,
     attendance,
     grades,
     journals,
-    bkCases,
+    bkCases: sameSchoolFilter(bkCases),
     auditLogs,
-    schoolCalendars,
-    calendarAnalyses,
-    teacherCalendarEvents,
+    schoolCalendars: sameSchoolFilter(schoolCalendars),
+    calendarAnalyses: sameSchoolFilter(calendarAnalyses),
+    teacherCalendarEvents: sameSchoolFilter(teacherCalendarEvents),
     effectiveWeeks,
     curriculumPlans,
     lessonPlans,
     teachingSchedules: Array.from(scheduleMap.values()),
+    officialScheduleFiles: sameSchoolFilter(officialScheduleFiles),
     documentTemplates,
     adminArchives,
     documentRevisions,
@@ -627,9 +1135,10 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
 export async function seedCloudWorkspaceForTeacher(user: UserProfile): Promise<void> {
   // Creates classes first so Firestore rules exists()/get() checks succeed for child docs
   const seeded = buildSeedTeacherData(user.uid, user.fullName, user.nip);
+  const schoolId = resolveSchoolId(user);
 
   for (const cls of seeded.classes) {
-    await setDoc(doc(db, 'classes', cls.id), cls);
+    await setDoc(doc(db, 'classes', cls.id), { ...cls, schoolId });
   }
   await Promise.all([
     ...seeded.students.map((s) => setDoc(doc(db, 'students', s.id), s)),
@@ -640,17 +1149,19 @@ export async function seedCloudWorkspaceForTeacher(user: UserProfile): Promise<v
   ]);
 }
 
-export async function seedCloudMasterData(): Promise<{
+export async function seedCloudMasterData(schoolId: string = DEFAULT_SCHOOL_ID): Promise<{
   masterClasses: MasterClass[];
   masterStudents: MasterStudent[];
 }> {
   const { masterClasses, masterStudents } = createDefaultMasterData();
+  const scopedClasses = masterClasses.map((mc) => ({ ...mc, schoolId }));
+  const scopedStudents = masterStudents.map((ms) => ({ ...ms, schoolId }));
   // Create masterClasses first so masterStudents rule exists() check passes
-  for (const mc of masterClasses) {
+  for (const mc of scopedClasses) {
     await setDoc(doc(db, 'masterClasses', mc.id), mc);
   }
-  await Promise.all(masterStudents.map((ms) => setDoc(doc(db, 'masterStudents', ms.id), ms)));
-  return { masterClasses, masterStudents };
+  await Promise.all(scopedStudents.map((ms) => setDoc(doc(db, 'masterStudents', ms.id), ms)));
+  return { masterClasses: scopedClasses, masterStudents: scopedStudents };
 }
 
 function stripUndefinedDeep<T>(value: T): T {
@@ -748,6 +1259,7 @@ export function buildDefaultUserProfile(
     email,
     fullName: overrides.fullName.trim(),
     nip: overrides.nip?.trim() || '',
+    schoolId: overrides.schoolId?.trim() || DEFAULT_SCHOOL_ID,
     schoolName: overrides.schoolName.trim(),
     educationLevel: overrides.educationLevel || 'SMP',
     subject:

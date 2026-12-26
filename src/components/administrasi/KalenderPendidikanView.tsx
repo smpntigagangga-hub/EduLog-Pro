@@ -509,8 +509,8 @@ export function KalenderPendidikanView({
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {isAdmin
-                ? 'Sebagai Admin Sekolah, Anda mengelola satu kalender resmi yang dibaca seluruh guru di sekolah yang sama.'
-                : 'Kalender resmi dikelola Admin Sekolah (baca saja). Anda dapat menambahkan agenda pribadi tanpa mengubah kalender resmi.'}
+                ? 'Sebagai Admin Sekolah, Anda mengelola satu kalender resmi yang dibaca seluruh guru & BK di sekolah yang sama.'
+                : 'Kalender Pendidikan resmi dikelola oleh Admin Sekolah. Guru Mapel & BK hanya dapat melihat dan mengunduh.'}
             </p>
           </div>
 
@@ -547,15 +547,15 @@ export function KalenderPendidikanView({
                   <Plus className="w-3.5 h-3.5" />
                   Kalender Baru
                 </button>
+                <button
+                  onClick={openAddPersonal}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Agenda Pribadi
+                </button>
               </>
             )}
-            <button
-              onClick={openAddPersonal}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Agenda Pribadi
-            </button>
           </div>
         </div>
 
@@ -1013,7 +1013,7 @@ export function KalenderPendidikanView({
                             </button>
                           </div>
                         )}
-                        {ev.source === 'personal' && (
+                        {ev.source === 'personal' && isAdmin && (
                           <div className="inline-flex items-center gap-1">
                             <button
                               onClick={() => {
@@ -1198,7 +1198,7 @@ export function KalenderPendidikanView({
       )}
 
       {/* Personal Event Modal */}
-      {personalModalOpen && (
+      {isAdmin && personalModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-[2px]">
           <form
             onSubmit={handleSubmitPersonal}

@@ -635,6 +635,44 @@
         "snapshotJson": { "type": "string", "maxLength": 40000 }
       },
       "required": ["id", "ownerId", "schoolId", "docType", "docId", "version", "summary", "changedByUid", "changedByName", "createdAt"]
+    },
+    "OfficialScheduleFile": {
+      "title": "OfficialScheduleFile",
+      "description": "Admin-uploaded official school schedule file metadata (supports Firebase Storage, inline Firestore dataUrl, or chunked Firestore subcollection).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "academicYear": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 220 },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "fileSize": { "type": "number" },
+        "storageMode": { "type": "string", "enum": ["firebase_storage", "firestore_inline", "firestore_chunked", "indexeddb"] },
+        "storagePath": { "type": "string", "maxLength": 320 },
+        "downloadUrl": { "type": "string", "maxLength": 1000 },
+        "dataUrl": { "type": "string", "maxLength": 920000 },
+        "localFileId": { "type": "string", "maxLength": 160 },
+        "chunkCount": { "type": "number" },
+        "isPublished": { "type": "boolean" },
+        "uploadedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uploadedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "title", "academicYear", "semester", "fileName", "mimeType", "fileSize", "storageMode", "isPublished", "uploadedByUid", "uploadedByName", "createdAt", "updatedAt"]
+    },
+    "OfficialScheduleChunk": {
+      "title": "OfficialScheduleChunk",
+      "description": "Base64 file slice stored under officialScheduleFiles/{fileId}/chunks for cross-device delivery of files > 650 KB when Firebase Storage is inactive.",
+      "type": "object",
+      "properties": {
+        "fileId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "index": { "type": "number" },
+        "data": { "type": "string", "minLength": 1, "maxLength": 600000 }
+      },
+      "required": ["fileId", "index", "data"]
     }
   },
   "firestore": {
@@ -725,6 +763,14 @@
     "/teachingSchedules/{scheduleId}": {
       "schema": { "$ref": "#/entities/TeachingSchedule" },
       "description": "Official school schedules (Admin) and personal teacher schedules."
+    },
+    "/officialScheduleFiles/{fileId}": {
+      "schema": { "$ref": "#/entities/OfficialScheduleFile" },
+      "description": "Admin-uploaded official school schedule documents isolated per schoolId."
+    },
+    "/officialScheduleFiles/{fileId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/OfficialScheduleChunk" },
+      "description": "Chunked base64 slices for cross-device official schedule files > 650 KB."
     },
     "/documentTemplates/{templateId}": {
       "schema": { "$ref": "#/entities/DocumentTemplate" },

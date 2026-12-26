@@ -408,6 +408,24 @@ function timeToMinutes(hhmm: string): number {
   return h * 60 + m;
 }
 
+export function splitScheduleTeachers(teacherName?: string): string[] {
+  if (!teacherName) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  teacherName
+    .split(/\s*\/\s*/)
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .forEach((name) => {
+      const key = name.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(name);
+      }
+    });
+  return out;
+}
+
 export function detectScheduleConflicts(slots: ScheduleSlot[]): ScheduleConflict[] {
   const conflicts: ScheduleConflict[] = [];
   for (let i = 0; i < slots.length; i += 1) {
@@ -445,20 +463,23 @@ export function detectScheduleConflicts(slots: ScheduleSlot[]): ScheduleConflict
           message: `Bentrok ruang ${a.room} pada ${dayLabel} (${a.startTime}–${a.endTime} & ${b.startTime}–${b.endTime}).`,
         });
       }
-      if (
-        a.teacherName &&
-        b.teacherName &&
-        a.teacherName.trim() !== '' &&
-        a.teacherName.trim().toLowerCase() === b.teacherName.trim().toLowerCase()
-      ) {
-        conflicts.push({
-          id: `tch_${a.id}_${b.id}`,
-          slotAId: a.id,
-          slotBId: b.id,
-          dayOfWeek: a.dayOfWeek,
-          type: 'teacher',
-          message: `Bentrok guru ${a.teacherName} pada ${dayLabel} (${a.startTime}–${a.endTime} & ${b.startTime}–${b.endTime}).`,
-        });
+      if (a.teacherName && b.teacherName && a.teacherName.trim() !== '' && b.teacherName.trim() !== '') {
+        const isTeamCombinedSameSubject =
+          (a.teacherName.includes('/') || b.teacherName.includes('/')) &&
+          a.subject.trim().toLowerCase() === b.subject.trim().toLowerCase();
+        if (
+          !isTeamCombinedSameSubject &&
+          a.teacherName.trim().toLowerCase() === b.teacherName.trim().toLowerCase()
+        ) {
+          conflicts.push({
+            id: `tch_${a.id}_${b.id}`,
+            slotAId: a.id,
+            slotBId: b.id,
+            dayOfWeek: a.dayOfWeek,
+            type: 'teacher',
+            message: `Bentrok guru ${a.teacherName} pada ${dayLabel} (${a.startTime}–${a.endTime} & ${b.startTime}–${b.endTime}).`,
+          });
+        }
       }
     }
   }

@@ -27,12 +27,14 @@ import {
 } from '../data/seedData';
 import { DeveloperCard } from './DeveloperCard';
 import {
+  DEFAULT_SCHOOL_ID,
   HERO_SLIDE_INTERVAL_MS,
   isSafeImageSrc,
   type EducationLevel,
   type GlobalSettings,
   type HeroSlide,
   type RegistrationMode,
+  type School,
   type UserProfile,
 } from '../types/edulog';
 
@@ -41,6 +43,7 @@ interface LandingAuthProps {
   onToggleDark: () => void;
   registrationMode: RegistrationMode;
   settings: GlobalSettings;
+  schools?: School[];
   heroSlides?: HeroSlide[];
   authLoading: boolean;
   needsOnboardingEmail?: string | null;
@@ -49,6 +52,7 @@ interface LandingAuthProps {
   onCompleteGoogleOnboarding: (payload: {
     fullName: string;
     nip: string;
+    schoolId: string;
     schoolName: string;
     educationLevel: EducationLevel;
     subject: string;
@@ -60,6 +64,7 @@ interface LandingAuthProps {
     fullName: string;
     nip: string;
     email: string;
+    schoolId: string;
     schoolName: string;
     educationLevel: EducationLevel;
     subject: string;
@@ -75,6 +80,7 @@ export function LandingAuth({
   onToggleDark,
   registrationMode,
   settings,
+  schools = [],
   heroSlides = [],
   authLoading,
   needsOnboardingEmail,
@@ -88,15 +94,42 @@ export function LandingAuth({
   onSignOut,
   demoUsers,
 }: LandingAuthProps) {
+  const activeSchools = useMemo(() => {
+    const list = schools.filter((s) => s.status === 'active');
+    if (list.length > 0) return list;
+    return [
+      {
+        id: DEFAULT_SCHOOL_ID,
+        name: settings.defaultSchoolName || 'SMP Negeri 3 Gangga',
+        educationLevel: 'SMP' as EducationLevel,
+        status: 'active' as const,
+        createdAt: '',
+        updatedAt: '',
+      },
+    ];
+  }, [schools, settings.defaultSchoolName]);
+
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
   const [fullName, setFullName] = useState(needsOnboardingName || '');
   const [nip, setNip] = useState('');
   const [email, setEmail] = useState('');
-  const [schoolName, setSchoolName] = useState('SMP Negeri 1 Nusantara');
-  const [educationLevel, setEducationLevel] = useState<EducationLevel>('SMP');
+  const [selectedSchoolId, setSelectedSchoolId] = useState(activeSchools[0]?.id || DEFAULT_SCHOOL_ID);
+  const [educationLevel, setEducationLevel] = useState<EducationLevel>(
+    activeSchools[0]?.educationLevel || 'SMP',
+  );
   const [subject, setSubject] = useState('Matematika');
   const [selectedRole, setSelectedRole] = useState<'guru' | 'bk'>('guru');
   const [formError, setFormError] = useState('');
+
+  useEffect(() => {
+    if (!activeSchools.some((s) => s.id === selectedSchoolId) && activeSchools.length > 0) {
+      setSelectedSchoolId(activeSchools[0].id);
+      setEducationLevel(activeSchools[0].educationLevel);
+    }
+  }, [activeSchools, selectedSchoolId]);
+
+  const selectedSchoolObj =
+    activeSchools.find((s) => s.id === selectedSchoolId) || activeSchools[0];
 
   // Lightweight 5-second school photo slideshow
   const [activeSlideIndex, setActiveSlideIndex] = useState(0);
@@ -130,16 +163,17 @@ export function LandingAuth({
 
   const handleOnboardingSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!fullName.trim() || !schoolName.trim()) {
-      setFormError('Nama lengkap dan nama sekolah wajib diisi.');
+    if (!fullName.trim() || !selectedSchoolObj?.name) {
+      setFormError('Nama lengkap dan sekolah wajib dipilih.');
       return;
     }
     setFormError('');
     await onCompleteGoogleOnboarding({
       fullName: fullName.trim(),
       nip: nip.trim(),
-      schoolName: schoolName.trim(),
-      educationLevel,
+      schoolId: selectedSchoolObj.id,
+      schoolName: selectedSchoolObj.name.trim(),
+      educationLevel: selectedSchoolObj.educationLevel || educationLevel,
       subject:
         selectedRole === 'bk' ? 'Bimbingan & Konseling' : subject.trim() || 'Umum',
       role: selectedRole,
@@ -148,8 +182,8 @@ export function LandingAuth({
 
   const handleDemoRegisterSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!fullName.trim() || !email.trim() || !schoolName.trim()) {
-      setFormError('Nama lengkap, email, dan nama sekolah wajib diisi.');
+    if (!fullName.trim() || !email.trim() || !selectedSchoolObj?.name) {
+      setFormError('Nama lengkap, email, dan sekolah wajib dipilih.');
       return;
     }
     if (!email.includes('@')) {
@@ -161,8 +195,9 @@ export function LandingAuth({
       fullName: fullName.trim(),
       nip: nip.trim(),
       email: email.trim().toLowerCase(),
-      schoolName: schoolName.trim(),
-      educationLevel,
+      schoolId: selectedSchoolObj.id,
+      schoolName: selectedSchoolObj.name.trim(),
+      educationLevel: selectedSchoolObj.educationLevel || educationLevel,
       subject:
         selectedRole === 'bk' ? 'Bimbingan & Konseling' : subject.trim() || 'Umum',
       role: selectedRole,
@@ -363,14 +398,28 @@ export function LandingAuth({
               </div>
               <div className="sm:col-span-2">
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Nama Sekolah
+                  Pilih Sekolah
                 </label>
-                <input
-                  value={schoolName}
-                  onChange={(e) => setSchoolName(e.target.value)}
+                <select
+                  value={selectedSchoolId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setSelectedSchoolId(nextId);
+                    const match = activeSchools.find((s) => s.id === nextId);
+                    if (match) setEducationLevel(match.educationLevel);
+                  }}
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   required
-                />
+                >
+                  {activeSchools.map((sch) => (
+                    <option key={sch.id} value={sch.id}>
+                      {sch.name} ({sch.educationLevel}{sch.city ? ` · ${sch.city}` : ''})
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  Data sekolah, kalender, dan jadwal Anda akan terisolasi hanya untuk sekolah yang dipilih.
+                </p>
               </div>
               <div className="sm:col-span-2">
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
@@ -581,13 +630,23 @@ export function LandingAuth({
                       <option value="guru">Daftar sebagai Guru Mata Pelajaran</option>
                       <option value="bk">Daftar sebagai Guru BK (Wajib Approval Admin)</option>
                     </select>
-                    <input
-                      value={schoolName}
-                      onChange={(e) => setSchoolName(e.target.value)}
-                      placeholder="Nama Sekolah"
+                    <select
+                      value={selectedSchoolId}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setSelectedSchoolId(nextId);
+                        const match = activeSchools.find((s) => s.id === nextId);
+                        if (match) setEducationLevel(match.educationLevel);
+                      }}
                       className="px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                       required
-                    />
+                    >
+                      {activeSchools.map((sch) => (
+                        <option key={sch.id} value={sch.id}>
+                          {sch.name} ({sch.educationLevel})
+                        </option>
+                      ))}
+                    </select>
                     {selectedRole === 'bk' ? (
                       <input
                         value="Bimbingan & Konseling"

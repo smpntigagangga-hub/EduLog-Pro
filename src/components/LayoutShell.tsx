@@ -134,7 +134,7 @@ const NAV_ITEMS: Array<{
     iconColor: 'text-cyan-600 dark:text-cyan-400',
     activeBg: 'bg-gradient-to-r from-cyan-600 to-indigo-600 text-white shadow-sm',
     mobileActive: 'text-cyan-600 dark:text-cyan-400',
-    roles: ['admin', 'guru'],
+    roles: ['admin', 'guru', 'bk'],
   },
   {
     id: 'rapot',

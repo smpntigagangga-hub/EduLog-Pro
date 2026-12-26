@@ -82,8 +82,46 @@ export const SUMMATIVE_UH_KEY = 'sumatif_uh';
 export const LEGACY_SUMMATIVE_UH_KEY = '__sumatif_uh__';
 export const DEFAULT_UH_COLUMNS = ['UH 1', 'UH 2'];
 
+export interface School {
+  id: string;
+  name: string;
+  npsn?: string;
+  educationLevel: EducationLevel;
+  address?: string;
+  city?: string;
+  status: 'active' | 'inactive';
+  adminUid?: string;
+  adminName?: string;
+  adminEmail?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OfficialScheduleFile {
+  id: string;
+  schoolId: string;
+  title: string;
+  academicYear: string;
+  semester: Semester;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  storageMode: 'firebase_storage' | 'firestore_inline' | 'firestore_chunked' | 'indexeddb';
+  storagePath?: string;
+  downloadUrl?: string;
+  dataUrl?: string;
+  localFileId?: string;
+  chunkCount?: number;
+  isPublished: boolean;
+  uploadedByUid: string;
+  uploadedByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface MasterClass {
   id: string;
+  schoolId?: string;
   name: string;
   academicYear: string;
   semester: Semester;
@@ -95,6 +133,7 @@ export interface MasterClass {
 
 export interface MasterStudent {
   id: string;
+  schoolId?: string;
   masterClassId: string;
   nis: string;
   name: string;
@@ -106,6 +145,7 @@ export interface MasterStudent {
 
 export interface BkCase {
   id: string;
+  schoolId?: string;
   studentId: string;
   studentName: string;
   studentNis: string;
@@ -125,6 +165,7 @@ export interface BkCase {
 export interface SchoolClass {
   id: string;
   ownerId: string;
+  schoolId?: string;
   masterClassId?: string;
   name: string;
   academicYear: string;
@@ -831,8 +872,24 @@ export interface TeachingSchedule {
   breakTimes?: string;
   slots: ScheduleSlot[];
   status: AdminDocStatus;
+  sourceFileName?: string;
+  aiSummary?: string;
+  publishedAt?: string;
+  publishedByName?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ScheduleAnalysisResult {
+  title: string;
+  academicYear: string;
+  semester: Semester;
+  breakTimes: string;
+  summary: string;
+  warnings: string[];
+  slots: ScheduleSlot[];
+  detectedClasses: string[];
+  detectedTeachers: string[];
 }
 
 export interface DocumentTemplate {
@@ -1071,6 +1128,8 @@ export interface AppDataSnapshot {
   curriculumPlans?: CurriculumPlan[];
   lessonPlans?: LessonPlan[];
   teachingSchedules?: TeachingSchedule[];
+  officialScheduleFiles?: OfficialScheduleFile[];
+  schools?: School[];
   documentTemplates?: DocumentTemplate[];
   adminArchives?: AdminArchiveItem[];
   documentRevisions?: DocumentRevision[];
@@ -1109,6 +1168,15 @@ export interface PrintOptions {
 }
 
 export const ADMIN_EMAIL = 'indrakusuma07@guru.smp.belajar.id';
+export const DEFAULT_SCHOOL_ID = 'school_default';
+
+export function isSuperAdminEmail(email?: string | null): boolean {
+  return (email || '').trim().toLowerCase() === ADMIN_EMAIL.toLowerCase();
+}
+
+export function isSuperAdminUser(user?: Pick<UserProfile, 'email'> | null): boolean {
+  return isSuperAdminEmail(user?.email);
+}
 
 export const DEFAULT_LETTERHEAD: LetterheadConfig = {
   agencyName: 'DINAS PENDIDIKAN DAN KEBUDAYAAN',

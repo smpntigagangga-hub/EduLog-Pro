@@ -202,6 +202,80 @@ async function callFastGemini(
   throw lastErr || new Error('Layanan Gemini AI tidak mengembalikan hasil.');
 }
 
+async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`Timeout setelah ${Math.round(ms / 1000)} detik (${label}).`)),
+          ms,
+        );
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function callAccurateGemini(
+  ai: GoogleGenAI,
+  params: Parameters<GoogleGenAI['interactions']['create']>[0],
+  timeoutMs = 95000,
+  preferFast = false,
+) {
+  const { model: _m, generation_config: _g, ...rest } = params as Record<string, unknown>;
+  const attempts: Array<{ config: Record<string, unknown>; ms: number }> = preferFast
+    ? [
+        {
+          config: { model: 'gemini-3.5-flash-lite' },
+          ms: Math.min(timeoutMs, 50000),
+        },
+        {
+          config: { model: 'gemini-helium', generation_config: { thinking_level: 'minimal' } },
+          ms: Math.min(timeoutMs, 80000),
+        },
+      ]
+    : [
+        {
+          config: { model: 'gemini-helium', generation_config: { thinking_level: 'minimal' } },
+          ms: timeoutMs,
+        },
+        {
+          config: { model: 'gemini-3.5-flash-lite' },
+          ms: Math.min(timeoutMs, 50000),
+        },
+      ];
+  let lastErr: unknown = null;
+  for (const { config, ms } of attempts) {
+    try {
+      const interaction = await withTimeout(
+        ai.interactions.create({
+          ...rest,
+          ...config,
+          store: false,
+        } as Parameters<GoogleGenAI['interactions']['create']>[0]),
+        ms,
+        String(config.model),
+      );
+      if (interaction && String((interaction as { output_text?: string }).output_text || '').trim()) {
+        return interaction as { output_text?: string };
+      }
+      lastErr = new Error(`Model ${String(config.model)} mengembalikan respons kosong.`);
+    } catch (err) {
+      lastErr = err;
+      const e = err as { status?: number; message?: string };
+      const raw = String(e?.message || '');
+      if (Number(e?.status) === 401 || Number(e?.status) === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(raw)) {
+        throw err;
+      }
+      console.warn(`Accurate Gemini attempt failed (${String(config.model)}):`, raw.slice(0, 180));
+    }
+  }
+  throw lastErr || new Error('Layanan Gemini AI tidak mengembalikan hasil.');
+}
+
 function getFileExt(fileName: string): string {
   const parts = fileName.toLowerCase().split('.');
   return parts.length > 1 ? parts[parts.length - 1] : '';
@@ -245,6 +319,7 @@ type CalendarJobResult =
 interface CalendarJobRecord {
   id: string;
   status: 'processing' | 'done' | 'error';
+  stageMessage?: string;
   createdAt: number;
   finishedAt?: number;
   statusCode?: number;
@@ -255,6 +330,974 @@ interface CalendarJobRecord {
 const CALENDAR_JOBS = new Map<string, CalendarJobRecord>();
 const CALENDAR_JOB_TTL_MS = 15 * 60 * 1000;
 const MAX_CALENDAR_JOBS = 30;
+
+const SCHEDULE_ANALYSIS_SCHEMA = {
+  type: 'object',
+  properties: {
+    title: { type: 'string', description: 'Judul jadwal pelajaran sekolah bila tertulis' },
+    academicYear: { type: 'string', description: 'Contoh: 2026/2027' },
+    semester: { type: 'string', enum: ['Ganjil', 'Genap'] },
+    breakTimes: {
+      type: 'string',
+      description: 'Ringkasan jam istirahat bila tertulis, contoh: Istirahat 1: 09:30-09:45',
+    },
+    summary: { type: 'string', description: 'Ringkasan singkat hasil pembacaan jadwal sekolah' },
+    warnings: { type: 'array', items: { type: 'string' } },
+    slots: {
+      type: 'array',
+      description: 'Daftar semua slot pelajaran per kelas dan guru dengan kunci ringkas.',
+      items: {
+        type: 'object',
+        properties: {
+          d: { type: 'integer', description: 'Hari: 1=Senin, 2=Selasa, 3=Rabu, 4=Kamis, 5=Jumat, 6=Sabtu' },
+          p: { type: 'string', description: 'Label jam pelajaran, contoh: Jam 1 atau Jam 1-2' },
+          st: { type: 'string', description: 'Jam mulai HH:mm (24 jam)' },
+          et: { type: 'string', description: 'Jam selesai HH:mm (24 jam)' },
+          s: { type: 'string', description: 'Nama mata pelajaran' },
+          c: { type: 'string', description: 'Nama kelas, contoh: VII-A, VIII-B, IX-1' },
+          t: { type: 'string', description: 'Nama guru pengampu bila tertulis' },
+          r: { type: 'string', description: 'Ruang/lab bila tertulis' },
+          jp: { type: 'integer', description: 'Jumlah JP slot ini (minimal 1)' },
+        },
+        required: ['d', 'p', 's', 'c'],
+      },
+    },
+  },
+  required: ['summary', 'slots', 'warnings'],
+};
+
+interface ScheduleAnalysisPayload {
+  fileName: string;
+  mimeType: string;
+  base64Data: string;
+  extractedText: string;
+  academicYearHint: string;
+  semesterHint: string;
+  titleHint: string;
+}
+
+const SCHEDULE_JOBS = new Map<string, CalendarJobRecord>();
+
+function pruneScheduleJobs() {
+  const now = Date.now();
+  for (const [id, job] of SCHEDULE_JOBS.entries()) {
+    if (now - job.createdAt > CALENDAR_JOB_TTL_MS) {
+      SCHEDULE_JOBS.delete(id);
+    }
+  }
+  if (SCHEDULE_JOBS.size > MAX_CALENDAR_JOBS) {
+    const oldest = Array.from(SCHEDULE_JOBS.entries()).sort(
+      (a, b) => a[1].createdAt - b[1].createdAt,
+    );
+    while (SCHEDULE_JOBS.size > MAX_CALENDAR_JOBS && oldest.length > 0) {
+      const [removeId] = oldest.shift()!;
+      SCHEDULE_JOBS.delete(removeId);
+    }
+  }
+}
+
+function normalizeHmTime(v: unknown, fallback = ''): string {
+  if (typeof v !== 'string') return fallback;
+  const trimmed = v.trim().replace('.', ':');
+  const m = trimmed.match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return fallback;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return fallback;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+function normalizeScheduleResult(
+  parsed: Record<string, unknown>,
+  hints: { academicYearHint: string; semesterHint: string; titleHint: string },
+): Record<string, unknown> {
+  const nowStamp = Date.now().toString(36);
+  const rawSlots = Array.isArray(parsed.slots) ? parsed.slots : [];
+  const slots = rawSlots
+    .slice(0, 600)
+    .map((item, idx) => {
+      const obj = (item || {}) as Record<string, unknown>;
+      const dayRaw = Number(obj.d ?? obj.dayOfWeek ?? 1);
+      const dayOfWeek = Number.isFinite(dayRaw) ? Math.min(6, Math.max(1, Math.round(dayRaw))) : 1;
+      const subject = String(obj.s ?? obj.subject ?? '').trim().slice(0, 120);
+      const className = String(obj.c ?? obj.className ?? '').trim().slice(0, 80);
+      if (!subject || !className) return null;
+      const teacherName = String(obj.t ?? obj.teacherName ?? '').trim().slice(0, 120);
+      const room = String(obj.r ?? obj.room ?? '').trim().slice(0, 80);
+      const periodLabel = String(obj.p ?? obj.periodLabel ?? `Jam ${idx + 1}`).trim().slice(0, 60) || 'Jam 1';
+      const startTime = normalizeHmTime(obj.st ?? obj.startTime, '07:30');
+      const endTime = normalizeHmTime(obj.et ?? obj.endTime, startTime);
+      const jpRaw = Number(obj.jp ?? 1);
+      const jp = Number.isFinite(jpRaw) && jpRaw >= 1 ? Math.min(12, Math.round(jpRaw)) : 1;
+      return {
+        id: `sl_ai_${nowStamp}_${idx}`,
+        dayOfWeek,
+        periodLabel,
+        startTime,
+        endTime,
+        subject,
+        className,
+        ...(teacherName ? { teacherName } : {}),
+        ...(room ? { room } : {}),
+        jp,
+      };
+    })
+    .filter((s): s is NonNullable<typeof s> => Boolean(s));
+
+  const classSet = new Set<string>();
+  const teacherSet = new Set<string>();
+  for (const sl of slots) {
+    if (sl.className) classSet.add(sl.className);
+    if (sl.teacherName) teacherSet.add(sl.teacherName);
+  }
+  const detectedClasses = Array.from(classSet).sort((a, b) => a.localeCompare(b, 'id'));
+  const detectedTeachers = Array.from(teacherSet).sort((a, b) => a.localeCompare(b, 'id'));
+
+  const semRaw = String(parsed.semester ?? hints.semesterHint ?? 'Ganjil');
+  const semester = semRaw === 'Genap' ? 'Genap' : 'Ganjil';
+  const rawWarnings = Array.isArray(parsed.warnings) ? parsed.warnings : [];
+  const warnings = rawWarnings
+    .map((w) => String(w ?? '').trim().slice(0, 260))
+    .filter(Boolean)
+    .slice(0, 30);
+
+  return {
+    title:
+      String(parsed.title ?? hints.titleHint ?? '').trim().slice(0, 160) ||
+      `Jadwal Pelajaran ${String(parsed.academicYear ?? hints.academicYearHint ?? '').trim()} (${semester})`.trim(),
+    academicYear: String(parsed.academicYear ?? hints.academicYearHint ?? '').trim().slice(0, 20),
+    semester,
+    breakTimes: String(parsed.breakTimes ?? '').trim().slice(0, 240),
+    summary: String(parsed.summary ?? '').trim().slice(0, 900),
+    warnings,
+    slots,
+    detectedClasses,
+    detectedTeachers,
+  };
+}
+
+function parseScheduleRequestBody(body: Record<string, unknown>): {
+  ok: true;
+  payload: ScheduleAnalysisPayload;
+  rawBuffer: Buffer;
+  ext: string;
+} | { ok: false; statusCode: number; error: string } {
+  const fileName = String(body.fileName ?? '').trim().slice(0, 200);
+  const mimeType = String(body.mimeType ?? '').trim().slice(0, 120);
+  const base64Data =
+    typeof body.base64Data === 'string' && body.base64Data.trim()
+      ? body.base64Data.trim()
+      : typeof body.fileBase64 === 'string'
+        ? body.fileBase64.trim()
+        : '';
+  const extractedText =
+    typeof body.extractedText === 'string' ? body.extractedText.trim().slice(0, 60000) : '';
+  const academicYearHint = String(body.academicYearHint ?? '').trim().slice(0, 20);
+  const semesterHint = String(body.semesterHint ?? '').trim().slice(0, 20);
+  const titleHint = String(body.titleHint ?? '').trim().slice(0, 160);
+
+  if (!fileName || (!base64Data && !extractedText)) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'Dokumen jadwal tidak lengkap. Silakan pilih ulang file jadwal sekolah.',
+    };
+  }
+
+  const ext = getFileExt(fileName);
+  const allowedScheduleExts = new Set([...ALLOWED_EXTS, 'xml']);
+  if (!allowedScheduleExts.has(ext)) {
+    return {
+      ok: false,
+      statusCode: 415,
+      error: `Format file ".${ext || '?'}" tidak didukung. Gunakan XML, PDF, DOCX, XLSX, XLS, CSV, JPG, atau PNG.`,
+    };
+  }
+
+  const rawBuffer = base64Data ? Buffer.from(base64Data, 'base64') : Buffer.alloc(0);
+  if (!extractedText && rawBuffer.length === 0) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'Isi file jadwal kosong atau rusak. Silakan unggah ulang dokumen.',
+    };
+  }
+  if (rawBuffer.length > MAX_UPLOAD_BYTES) {
+    return {
+      ok: false,
+      statusCode: 413,
+      error: 'Ukuran file melebihi batas maksimal 10 MB.',
+    };
+  }
+
+  return {
+    ok: true,
+    payload: {
+      fileName,
+      mimeType,
+      base64Data,
+      extractedText,
+      academicYearHint,
+      semesterHint,
+      titleHint,
+    },
+    rawBuffer,
+    ext,
+  };
+}
+
+const SCHEDULE_DAY_NAMES: Record<number, string> = {
+  1: 'SENIN',
+  2: 'SELASA',
+  3: 'RABU',
+  4: 'KAMIS',
+  5: 'JUMAT',
+  6: 'SABTU',
+};
+
+const SCHEDULE_META_SCHEMA = {
+  type: 'object',
+  properties: {
+    layoutType: {
+      type: 'string',
+      enum: ['matrix_coded', 'matrix_text', 'list'],
+      description:
+        'matrix_coded jika tabel matriks kolom=kelas dan sel berisi kode (misal 24-D, 8/6/22-A, 12-BK) dengan legenda di bawah/samping; matrix_text jika tabel matriks kolom=kelas berisi teks langsung; list jika format daftar baris per sesi.',
+    },
+    title: { type: 'string' },
+    academicYear: { type: 'string', description: 'Contoh: 2026/2027' },
+    semester: { type: 'string', enum: ['Ganjil', 'Genap'] },
+    breakTimes: { type: 'string' },
+    summary: { type: 'string' },
+    classes: {
+      type: 'array',
+      description: 'Daftar semua nama kolom kelas persis dari kiri ke kanan (contoh: VII.1, VII.2, ... IX.4).',
+      items: { type: 'string' },
+    },
+    activeDays: {
+      type: 'array',
+      description: 'Semua hari yang ada dalam dokumen jadwal (1=Senin, 2=Selasa, 3=Rabu, 4=Kamis, 5=Jumat, 6=Sabtu).',
+      items: { type: 'integer' },
+    },
+    teacherLegend: {
+      type: 'array',
+      description: 'Semua entri legenda kode guru (code -> name lengkap beserta gelar).',
+      items: {
+        type: 'object',
+        properties: {
+          code: { type: 'string' },
+          name: { type: 'string' },
+        },
+        required: ['code', 'name'],
+      },
+    },
+    subjectLegend: {
+      type: 'array',
+      description: 'Semua entri legenda kode mata pelajaran (code -> nama mata pelajaran).',
+      items: {
+        type: 'object',
+        properties: {
+          code: { type: 'string' },
+          name: { type: 'string' },
+        },
+        required: ['code', 'name'],
+      },
+    },
+    warnings: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['layoutType', 'summary', 'classes', 'activeDays', 'teacherLegend', 'subjectLegend', 'warnings'],
+};
+
+const SCHEDULE_DAY_MATRIX_SCHEMA = {
+  type: 'object',
+  properties: {
+    dayOfWeek: { type: 'integer' },
+    rows: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          p: { type: 'string', description: 'Nomor/label jam pada kolom JAM (contoh: 1, 2, 3, atau -)' },
+          st: { type: 'string', description: 'Jam mulai HH:mm (24 jam)' },
+          et: { type: 'string', description: 'Jam selesai HH:mm (24 jam)' },
+          isBreak: {
+            type: 'boolean',
+            description:
+              'true HANYA bila seluruh baris adalah kegiatan non-KBM (UPACARA BENDERA, SENAM PAGI, IMTAK, LITERASI NUMERASI, ISTIRAHAT, ISTIRAHAT JUMAT).',
+          },
+          cells: {
+            type: 'array',
+            description:
+              'Array teks sel persis satu per satu dari kiri ke kanan sesuai urutan classes. Gunakan "" jika sel kosong atau baris non-KBM.',
+            items: { type: 'string' },
+          },
+        },
+        required: ['p', 'st', 'et', 'isBreak', 'cells'],
+      },
+    },
+    warnings: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['dayOfWeek', 'rows', 'warnings'],
+};
+
+function safeParseJsonObj(raw: string): Record<string, unknown> | null {
+  const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  if (!cleaned) return null;
+  try {
+    return JSON.parse(cleaned) as Record<string, unknown>;
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try {
+        return JSON.parse(cleaned.slice(start, end + 1)) as Record<string, unknown>;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+const NON_TEACHING_RE = /^(?:upacara|senam|imtak|imtaq|literasi|numerasi|istirahat|sholat|shalat|kultum|apel|kokurikuler|-\s*$|kosong$|libur$)/i;
+
+function decodeMatrixCell(
+  rawCell: string,
+  layoutType: string,
+  teacherMap: Map<string, string>,
+  subjectMap: Map<string, string>,
+  unmappedCodes: Set<string>,
+): { subject: string; teacherName: string } | null {
+  const text = rawCell.replace(/\s+/g, ' ').trim();
+  if (!text || text === '-' || text === '—' || NON_TEACHING_RE.test(text)) return null;
+
+  // Format KodeGuru-KodeMapel, e.g. "24-D", "8/6/22-A", "5/25-A", "12-BK"
+  const compact = text.replace(/\s+/g, '');
+  const codedMatch = compact.match(/^(\d+(?:[/,]\d+)*)-([A-Za-z0-9]+)$/);
+  if (codedMatch && (layoutType === 'matrix_coded' || teacherMap.size > 0 || subjectMap.size > 0)) {
+    const teacherCodes = codedMatch[1].split(/[/,]/).filter(Boolean);
+    const subjCode = codedMatch[2].toUpperCase();
+    const subjName = subjectMap.get(subjCode);
+    if (!subjName) unmappedCodes.add(`Mapel:${subjCode}`);
+
+    const resolvedTeachers = teacherCodes.map((code) => {
+      const found = teacherMap.get(code);
+      if (!found) {
+        unmappedCodes.add(`Guru:${code}`);
+        return `Guru #${code}`;
+      }
+      return found;
+    });
+
+    return {
+      subject: subjName || subjCode,
+      teacherName: resolvedTeachers.join(' / '),
+    };
+  }
+
+  // Fallback text matrix cell (e.g. "Matematika | Budi" or "IPA - Ibu Susi" or "Matematika")
+  if (text.includes('|')) {
+    const [subj, tch] = text.split('|').map((x) => x.trim());
+    return subj ? { subject: subj.slice(0, 120), teacherName: (tch || '').slice(0, 160) } : null;
+  }
+  const parenMatch = text.match(/^(.+?)\s*\(([^)]+)\)$/);
+  if (parenMatch) {
+    return {
+      subject: parenMatch[1].trim().slice(0, 120),
+      teacherName: parenMatch[2].trim().slice(0, 160),
+    };
+  }
+  return { subject: text.slice(0, 120), teacherName: '' };
+}
+
+function formatPeriodRange(labels: string[]): string {
+  const cleaned = labels.map((l) => l.replace(/^jam\s*/i, '').trim()).filter(Boolean);
+  if (cleaned.length === 0) return 'Jam 1';
+  if (cleaned.length === 1) return /^jam/i.test(labels[0]) ? labels[0] : `Jam ${cleaned[0]}`;
+  return `Jam ${cleaned[0]}–${cleaned[cleaned.length - 1]}`;
+}
+
+interface RawMatrixSlot {
+  dayOfWeek: number;
+  segmentId: number;
+  periodLabel: string;
+  startTime: string;
+  endTime: string;
+  subject: string;
+  className: string;
+  teacherName: string;
+  jp: number;
+}
+
+function mergeConsecutiveMatrixSlots(items: RawMatrixSlot[]): Array<{
+  id: string;
+  dayOfWeek: number;
+  periodLabel: string;
+  startTime: string;
+  endTime: string;
+  subject: string;
+  className: string;
+  teacherName?: string;
+  jp: number;
+}> {
+  const nowStamp = Date.now().toString(36);
+  const byClassDay = new Map<string, RawMatrixSlot[]>();
+  for (const item of items) {
+    const key = `${item.dayOfWeek}__${item.className}`;
+    const arr = byClassDay.get(key) || [];
+    arr.push(item);
+    byClassDay.set(key, arr);
+  }
+
+  const merged: Array<{
+    id: string;
+    dayOfWeek: number;
+    periodLabel: string;
+    startTime: string;
+    endTime: string;
+    subject: string;
+    className: string;
+    teacherName?: string;
+    jp: number;
+  }> = [];
+
+  let counter = 0;
+  for (const arr of byClassDay.values()) {
+    let cur: (RawMatrixSlot & { labels: string[] }) | null = null;
+    for (const s of arr) {
+      if (
+        cur &&
+        cur.segmentId === s.segmentId &&
+        cur.subject === s.subject &&
+        cur.teacherName === s.teacherName &&
+        (cur.endTime === s.startTime || !cur.endTime || !s.startTime)
+      ) {
+        cur.endTime = s.endTime || cur.endTime;
+        cur.jp += s.jp;
+        cur.labels.push(s.periodLabel);
+      } else {
+        if (cur) {
+          merged.push({
+            id: `sl_ai_${nowStamp}_${counter++}`,
+            dayOfWeek: cur.dayOfWeek,
+            periodLabel: formatPeriodRange(cur.labels),
+            startTime: cur.startTime,
+            endTime: cur.endTime || cur.startTime,
+            subject: cur.subject,
+            className: cur.className,
+            ...(cur.teacherName ? { teacherName: cur.teacherName } : {}),
+            jp: Math.min(12, cur.jp),
+          });
+        }
+        cur = { ...s, labels: [s.periodLabel] };
+      }
+    }
+    if (cur) {
+      merged.push({
+        id: `sl_ai_${nowStamp}_${counter++}`,
+        dayOfWeek: cur.dayOfWeek,
+        periodLabel: formatPeriodRange(cur.labels),
+        startTime: cur.startTime,
+        endTime: cur.endTime || cur.startTime,
+        subject: cur.subject,
+        className: cur.className,
+        ...(cur.teacherName ? { teacherName: cur.teacherName } : {}),
+        jp: Math.min(12, cur.jp),
+      });
+    }
+  }
+
+  return merged
+    .sort((a, b) =>
+      a.dayOfWeek !== b.dayOfWeek
+        ? a.dayOfWeek - b.dayOfWeek
+        : a.startTime.localeCompare(b.startTime) || a.className.localeCompare(b.className, 'id', { numeric: true }),
+    )
+    .slice(0, 600);
+}
+
+function collectIndividualTeachers(slots: Array<{ teacherName?: string }>): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const s of slots) {
+    if (!s.teacherName) continue;
+    s.teacherName
+      .split(/\s*\/\s*/)
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .forEach((name) => {
+        const key = name.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          out.push(name);
+        }
+      });
+  }
+  return out.sort((a, b) => a.localeCompare(b, 'id'));
+}
+
+const COMPACT_FULL_SCHEDULE_SCHEMA = {
+  type: 'object',
+  properties: {
+    layoutType: { type: 'string', enum: ['matrix_coded', 'matrix_text', 'list'] },
+    title: { type: 'string' },
+    academicYear: { type: 'string' },
+    semester: { type: 'string', enum: ['Ganjil', 'Genap'] },
+    breakTimes: { type: 'string' },
+    classes: { type: 'array', items: { type: 'string' } },
+    expectedDays: {
+      type: 'array',
+      description: 'Nomor hari yang ada pada jadwal (1=Senin, 2=Selasa, 3=Rabu, 4=Kamis, 5=Jumat, 6=Sabtu)',
+      items: { type: 'integer' },
+    },
+    teacherLegend: {
+      type: 'array',
+      description: 'Setiap entri berformat "KODE=NAMA GURU LENGKAP", contoh: "2=Zasnul Arifin, S.Pd."',
+      items: { type: 'string' },
+    },
+    subjectLegend: {
+      type: 'array',
+      description: 'Setiap entri berformat "KODE=NAMA MAPEL", contoh: "A=PABP", "BK=BIMBINGAN KONSELING"',
+      items: { type: 'string' },
+    },
+    matrixRows: {
+      type: 'array',
+      description:
+        'SEMUA baris jadwal dari hari pertama sampai hari terakhir (Senin s.d. Sabtu), format string dipisah tanda | : DAY|JAM|MULAI|SELESAI|SEL1|SEL2|...|SEL_N. Untuk baris non-KBM (UPACARA/SENAM/IMTAK/LITERASI/ISTIRAHAT), tulis DAY|-|MULAI|SELESAI|BREAK.',
+      items: { type: 'string' },
+    },
+    warnings: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['layoutType', 'classes', 'expectedDays', 'teacherLegend', 'subjectLegend', 'matrixRows', 'warnings'],
+};
+
+const COMPACT_DAY_ROWS_SCHEMA = {
+  type: 'object',
+  properties: {
+    rows: {
+      type: 'array',
+      description:
+        'Baris jadwal HANYA untuk hari yang diminta, format pipe: DAY|JAM|MULAI|SELESAI|SEL1|SEL2|...|SEL_N. Untuk non-KBM/istirahat tulis DAY|-|MULAI|SELESAI|BREAK.',
+      items: { type: 'string' },
+    },
+    warnings: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['rows', 'warnings'],
+};
+
+function parseDayToken(raw: string): number {
+  const s = raw.trim().toUpperCase();
+  if (/^[1-6]$/.test(s)) return Number(s);
+  if (s.startsWith('SEN')) return 1;
+  if (s.startsWith('SEL')) return 2;
+  if (s.startsWith('RAB')) return 3;
+  if (s.startsWith('KAM')) return 4;
+  if (s.startsWith('JUM')) return 5;
+  if (s.startsWith('SAB')) return 6;
+  return 0;
+}
+
+function parseLegendEntries(entries: unknown, upperKey: boolean): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!Array.isArray(entries)) return map;
+  for (const item of entries) {
+    if (typeof item === 'string') {
+      const idx = item.indexOf('=');
+      const colonIdx = idx < 0 ? item.indexOf(':') : -1;
+      const splitIdx = idx >= 0 ? idx : colonIdx;
+      if (splitIdx <= 0) continue;
+      let k = item.slice(0, splitIdx).trim();
+      const v = item.slice(splitIdx + 1).trim();
+      if (upperKey) k = k.toUpperCase();
+      if (k && v) map.set(k, v);
+    } else if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>;
+      let k = String(obj.code ?? '').trim();
+      const v = String(obj.name ?? '').trim();
+      if (upperKey) k = k.toUpperCase();
+      if (k && v) map.set(k, v);
+    }
+  }
+  return map;
+}
+
+interface ParsedPipeRow {
+  dayNum: number;
+  periodLabel: string;
+  startTime: string;
+  endTime: string;
+  isBreak: boolean;
+  cells: string[];
+}
+
+function parsePipeMatrixRow(line: string, defaultDay = 0): ParsedPipeRow | null {
+  const trimmed = line.trim();
+  if (!trimmed) return null;
+  const parts = trimmed.split('|').map((p) => p.trim());
+  if (parts.length < 4) return null;
+
+  let dayNum = parseDayToken(parts[0]);
+  let offset = 1;
+  if (!dayNum && defaultDay > 0) {
+    dayNum = defaultDay;
+    offset = 0;
+  }
+  if (dayNum < 1 || dayNum > 6) return null;
+
+  const periodLabel = (parts[offset] || '').trim();
+  const startTime = normalizeHmTime(parts[offset + 1] || '', '');
+  const endTime = normalizeHmTime(parts[offset + 2] || '', startTime);
+  const cells = parts.slice(offset + 3);
+  const firstCell = (cells[0] || '').trim();
+  const isBreak =
+    /^BREAK$/i.test(firstCell) ||
+    (cells.length <= 2 && NON_TEACHING_RE.test(firstCell)) ||
+    /^(?:istirahat|upacara|senam|imtak|imtaq|literasi|numerasi)/i.test(periodLabel);
+
+  return { dayNum, periodLabel, startTime, endTime, isBreak, cells };
+}
+
+async function executeScheduleAnalysis(
+  ai: GoogleGenAI,
+  payload: ScheduleAnalysisPayload,
+  rawBuffer: Buffer,
+  ext: string,
+  onProgress?: (message: string) => void,
+): Promise<CalendarJobResult> {
+  const { fileName, mimeType, base64Data, extractedText, academicYearHint, semesterHint, titleHint } = payload;
+
+  type InputBlock =
+    | { type: 'text'; text: string }
+    | { type: 'image'; mime_type: string; data: string }
+    | { type: 'document'; mime_type: string; data: string };
+
+  const sourceBlocks: InputBlock[] = [];
+
+  if (extractedText) {
+    sourceBlocks.push({
+      type: 'text',
+      text: `=== ISI DOKUMEN JADWAL (${fileName}) ===\n${extractedText.slice(0, 60000)}`,
+    });
+  } else if (ext === 'pdf') {
+    sourceBlocks.push({ type: 'document', mime_type: 'application/pdf', data: base64Data });
+  } else if (ext === 'jpg' || ext === 'jpeg' || ext === 'png') {
+    const imgMime = ext === 'png' ? 'image/png' : 'image/jpeg';
+    sourceBlocks.push({
+      type: 'image',
+      mime_type: mimeType.startsWith('image/') ? mimeType : imgMime,
+      data: base64Data,
+    });
+  } else if (ext === 'docx') {
+    const extracted = await mammoth.extractRawText({ buffer: rawBuffer });
+    const text = (extracted.value || '').trim().slice(0, 60000);
+    if (!text) {
+      return {
+        ok: false,
+        statusCode: 422,
+        error:
+          'Dokumen DOCX tidak memiliki teks jadwal yang dapat dibaca (kemungkinan berupa gambar scan). Konversi ke PDF atau JPG lalu unggah ulang.',
+      };
+    }
+    sourceBlocks.push({ type: 'text', text: `=== ISI TEKS DOCX (${fileName}) ===\n${text}` });
+  } else if (ext === 'xlsx' || ext === 'xls') {
+    const sheetRes = await extractSpreadsheetText(rawBuffer);
+    if (!sheetRes.text.trim()) {
+      return {
+        ok: false,
+        statusCode: 422,
+        error: 'File spreadsheet jadwal tidak memiliki data yang dapat dibaca.',
+      };
+    }
+    sourceBlocks.push({ type: 'text', text: sheetRes.text });
+  } else if (ext === 'csv') {
+    const csvText = rawBuffer.toString('utf-8').trim().slice(0, 60000);
+    if (!csvText) {
+      return {
+        ok: false,
+        statusCode: 422,
+        error: 'File CSV jadwal kosong atau tidak terbaca.',
+      };
+    }
+    sourceBlocks.push({ type: 'text', text: `=== ISI CSV (${fileName}) ===\n${csvText}` });
+  } else if (ext === 'xml') {
+    const xmlText = rawBuffer
+      .toString('utf-8')
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/<\?xml[\s\S]*?\?>/gi, '')
+      .replace(/>\s+</g, '>\n<')
+      .trim()
+      .slice(0, 60000);
+    if (!xmlText) {
+      return {
+        ok: false,
+        statusCode: 422,
+        error: 'File XML jadwal kosong atau tidak terbaca.',
+      };
+    }
+    sourceBlocks.push({ type: 'text', text: `=== ISI XML JADWAL (${fileName}) ===\n${xmlText}` });
+  }
+
+  // Stage 1: Single ultra-compact pass reading legend + ALL days (Senin-Sabtu) as pipe-delimited rows
+  onProgress?.('Membaca legenda guru/mapel dan seluruh tabel jadwal (Senin–Sabtu)...');
+  const fullPrompt = [
+    `Dokumen Jadwal: ${fileName}`,
+    titleHint ? `Judul dari Admin: ${titleHint}` : '',
+    academicYearHint ? `Petunjuk Tahun Pelajaran: ${academicYearHint}` : '',
+    semesterHint ? `Petunjuk Semester: ${semesterHint}` : '',
+    'Ekstrak SELURUH jadwal sekolah dalam SATU respons JSON ultra-ringkas:',
+    '- layoutType: "matrix_coded" jika sel berupa kode (24-D, 8/6/22-A, 12-BK), "matrix_text" jika matriks berisi teks langsung, atau "list" jika bukan matriks.',
+    '- classes: SEMUA nama kolom kelas persis urut kiri-ke-kanan (misal: ["VII.1","VII.2",...,"IX.4"]).',
+    '- expectedDays: SEMUA hari yang ada di tabel (1=Senin, 2=Selasa, 3=Rabu, 4=Kamis, 5=Jumat, 6=Sabtu).',
+    '- teacherLegend: SEMUA kode guru format "KODE=NAMA LENGKAP", contoh: "2=Zasnul Arifin, S.Pd.".',
+    '- subjectLegend: SEMUA kode mapel format "KODE=NAMA MAPEL", contoh: "A=PABP", "BK=BIMBINGAN KONSELING".',
+    '- matrixRows: WAJIB ekstrak SEMUA hari dari Senin (1) sampai Sabtu (6) tanpa berhenti di Senin! Format tiap baris dipisah tanda | :',
+    '  DAY|JAM|MULAI|SELESAI|SEL1|SEL2|...|SEL_N',
+    '  Contoh KBM: "1|2|08:10|08:50|24-D|29-C|20-C|9-B|12-BK|17-D|15-C|27-I|8/6/22-A|2-I|2-I|7-E|13-D"',
+    '  Contoh Non-KBM/Istirahat: "1|-|10:10|10:30|BREAK" (untuk UPACARA, SENAM, IMTAK, LITERASI, ISTIRAHAT).',
+    '  Salin kode sel PERSIS apa adanya (perhatikan 8/6/22-A, 5/22/25-A, 12-BK, dll), biarkan "" jika sel kosong.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const isTextSource = sourceBlocks.every((b) => b.type === 'text');
+  const mainRes = await callAccurateGemini(
+    ai,
+    {
+      model: isTextSource ? 'gemini-3.5-flash-lite' : 'gemini-helium',
+      generation_config: { thinking_level: 'minimal' },
+      system_instruction:
+        'Anda adalah OCR matriks jadwal sekolah berkecepatan tinggi. Kembalikan format pipe-delimited yang sangat ringkas sehingga SELURUH hari (Senin, Selasa, Rabu, Kamis, Jumat, Sabtu) terbaca lengkap dalam satu respons tanpa terpotong. Jangan mengarang data.',
+      input: [...sourceBlocks, { type: 'text', text: fullPrompt }],
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: COMPACT_FULL_SCHEDULE_SCHEMA,
+      },
+    },
+    isTextSource ? 65000 : 95000,
+    isTextSource,
+  );
+
+  const meta = safeParseJsonObj(mainRes.output_text || '');
+  if (!meta) {
+    return {
+      ok: false,
+      statusCode: 502,
+      error: 'AI gagal membaca struktur file jadwal. Pastikan dokumen jelas dan terbaca.',
+    };
+  }
+
+  const layoutType = String(meta.layoutType || 'matrix_coded');
+  const classes = (Array.isArray(meta.classes) ? meta.classes : [])
+    .map((c) => String(c ?? '').trim())
+    .filter(Boolean);
+  const rawExpected = Array.isArray(meta.expectedDays) ? meta.expectedDays : [1, 2, 3, 4, 5, 6];
+  const expectedDays = Array.from(
+    new Set(
+      rawExpected
+        .map((d) => Math.round(Number(d)))
+        .filter((d) => Number.isFinite(d) && d >= 1 && d <= 6),
+    ),
+  ).sort((a, b) => a - b);
+  const targetDays = expectedDays.length > 0 ? expectedDays : [1, 2, 3, 4, 5, 6];
+
+  // Fallback for non-matrix list layout
+  if (layoutType === 'list' || classes.length === 0) {
+    onProgress?.('Mengekstrak daftar sesi jadwal...');
+    const listRes = await callAccurateGemini(
+      ai,
+      {
+        model: 'gemini-helium',
+        generation_config: { thinking_level: 'minimal' },
+        system_instruction:
+          'Ekstrak seluruh slot jadwal pelajaran (hari 1=Senin..6=Sabtu) dengan kunci ringkas (d, p, st, et, s, c, t, r, jp).',
+        input: [
+          ...sourceBlocks,
+          {
+            type: 'text',
+            text: `Ekstrak semua slot jadwal untuk seluruh hari (${targetDays.map((d) => SCHEDULE_DAY_NAMES[d]).join(', ')}).`,
+          },
+        ],
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: SCHEDULE_ANALYSIS_SCHEMA,
+        },
+      },
+      isTextSource ? 55000 : 80000,
+      isTextSource,
+    );
+    const parsedList = safeParseJsonObj(listRes.output_text || '');
+    if (!parsedList) {
+      return {
+        ok: false,
+        statusCode: 502,
+        error: 'Format hasil analisis jadwal belum lengkap. Coba unggah format Excel/CSV.',
+      };
+    }
+    return {
+      ok: true,
+      statusCode: 200,
+      data: normalizeScheduleResult(parsedList, { academicYearHint, semesterHint, titleHint }),
+    };
+  }
+
+  const teacherMap = parseLegendEntries(meta.teacherLegend, false);
+  const subjectMap = parseLegendEntries(meta.subjectLegend, true);
+
+  const dayRowsMap = new Map<number, ParsedPipeRow[]>();
+  const rawLines = Array.isArray(meta.matrixRows) ? meta.matrixRows : [];
+  for (const line of rawLines) {
+    if (typeof line !== 'string') continue;
+    const parsed = parsePipeMatrixRow(line);
+    if (!parsed) continue;
+    const list = dayRowsMap.get(parsed.dayNum) || [];
+    list.push(parsed);
+    dayRowsMap.set(parsed.dayNum, list);
+  }
+
+  // Stage 2: ONLY if any expected day has zero teaching rows, fill ONLY those missing days concurrently!
+  const missingDays = targetDays.filter((d) => {
+    const rows = dayRowsMap.get(d) || [];
+    return rows.filter((r) => !r.isBreak && r.cells.some((c) => c.trim().length > 0)).length === 0;
+  });
+
+  const dayWarnings: string[] = [];
+  if (missingDays.length > 0) {
+    const missingNames = missingDays.map((d) => SCHEDULE_DAY_NAMES[d]).join(', ');
+    onProgress?.(`Melengkapi hari yang belum terbaca: ${missingNames}...`);
+    await Promise.all(
+      missingDays.map(async (dayNum) => {
+        const dayName = SCHEDULE_DAY_NAMES[dayNum] || `HARI ${dayNum}`;
+        try {
+          const fillPrompt = [
+            `Ekstrak HANYA baris jadwal hari **${dayName}** (day=${dayNum}).`,
+            `Urutan kolom kelas (${classes.length} kolom): ${classes.join(' | ')}`,
+            `Format tiap baris dipisah tanda | : ${dayNum}|JAM|MULAI|SELESAI|SEL1|SEL2|...|SEL_${classes.length}`,
+            `Untuk baris non-KBM/istirahat tulis "${dayNum}|-|MULAI|SELESAI|BREAK". Kosongkan sel bila tidak ada kelas.`,
+          ].join('\n');
+          const res = await callAccurateGemini(
+            ai,
+            {
+              model: 'gemini-helium',
+              generation_config: { thinking_level: 'minimal' },
+              system_instruction:
+                'Salin persis semua baris kode sel pada hari yang diminta dalam format pipe-delimited ringkas.',
+              input: [...sourceBlocks, { type: 'text', text: fillPrompt }],
+              store: false,
+              response_format: {
+                type: 'text',
+                mime_type: 'application/json',
+                schema: COMPACT_DAY_ROWS_SCHEMA,
+              },
+            },
+            45000,
+            isTextSource,
+          );
+          const pd = safeParseJsonObj(res.output_text || '');
+          const lines = Array.isArray(pd?.rows) ? pd!.rows : [];
+          const parsedRows: ParsedPipeRow[] = [];
+          for (const ln of lines) {
+            if (typeof ln !== 'string') continue;
+            const pr = parsePipeMatrixRow(ln, dayNum);
+            if (pr) parsedRows.push({ ...pr, dayNum });
+          }
+          if (parsedRows.length > 0) {
+            dayRowsMap.set(dayNum, parsedRows);
+          } else {
+            dayWarnings.push(`${dayName}: tidak ada baris pelajaran yang terbaca.`);
+          }
+        } catch (err) {
+          dayWarnings.push(
+            `${dayName}: gagal dilengkapi (${err instanceof Error ? err.message.slice(0, 90) : 'timeout'}).`,
+          );
+        }
+      }),
+    );
+  }
+
+  onProgress?.('Memetakan kode guru/mapel dan menggabungkan blok JP...');
+  const rawSlots: RawMatrixSlot[] = [];
+  const unmappedCodes = new Set<string>();
+  const daySlotCounts: string[] = [];
+
+  for (const dayNum of targetDays) {
+    const rows = dayRowsMap.get(dayNum) || [];
+    let segmentId = 0;
+    let dayTeachingCells = 0;
+
+    for (let rIdx = 0; rIdx < rows.length; rIdx += 1) {
+      const row = rows[rIdx];
+      if (row.isBreak) {
+        segmentId += 1;
+        continue;
+      }
+      if (row.cells.length !== classes.length && row.cells.some((c) => c.trim().length > 0)) {
+        dayWarnings.push(
+          `${SCHEDULE_DAY_NAMES[dayNum]} (${row.periodLabel || row.startTime}): ${row.cells.length} kolom terbaca (seharusnya ${classes.length}).`,
+        );
+      }
+      for (let cIdx = 0; cIdx < classes.length; cIdx += 1) {
+        const rawCell = String(row.cells[cIdx] ?? '').trim();
+        if (!rawCell) continue;
+        const decoded = decodeMatrixCell(rawCell, layoutType, teacherMap, subjectMap, unmappedCodes);
+        if (!decoded) continue;
+        rawSlots.push({
+          dayOfWeek: dayNum,
+          segmentId,
+          periodLabel: row.periodLabel || `${rIdx + 1}`,
+          startTime: row.startTime || '07:30',
+          endTime: row.endTime || row.startTime || '08:10',
+          subject: decoded.subject,
+          className: classes[cIdx],
+          teacherName: decoded.teacherName,
+          jp: 1,
+        });
+        dayTeachingCells += 1;
+      }
+    }
+    daySlotCounts.push(`${SCHEDULE_DAY_NAMES[dayNum]}: ${dayTeachingCells} jam-kelas`);
+  }
+
+  const mergedSlots = mergeConsecutiveMatrixSlots(rawSlots);
+  const detectedClasses = Array.from(new Set(mergedSlots.map((s) => s.className).filter(Boolean))).sort((a, b) =>
+    a.localeCompare(b, 'id', { numeric: true }),
+  );
+  const detectedTeachers = collectIndividualTeachers(mergedSlots);
+
+  const metaWarnings = (Array.isArray(meta.warnings) ? meta.warnings : [])
+    .map((w) => String(w ?? '').trim().slice(0, 260))
+    .filter(Boolean);
+  if (unmappedCodes.size > 0) {
+    dayWarnings.push(`Kode belum ada di legenda: ${Array.from(unmappedCodes).slice(0, 15).join(', ')}.`);
+  }
+  const allWarnings = [...metaWarnings, ...dayWarnings].slice(0, 30);
+
+  const semRaw = String(meta.semester ?? semesterHint ?? 'Ganjil');
+  const semester = semRaw === 'Genap' ? 'Genap' : 'Ganjil';
+  const academicYear = String(meta.academicYear ?? academicYearHint ?? '').trim().slice(0, 20);
+  const summaryText = `Berhasil membaca ${targetDays.length} hari (${daySlotCounts.join(', ')}), ${detectedClasses.length} kelas, dan ${detectedTeachers.length} guru (${mergedSlots.length} blok JP tergabung dari ${rawSlots.length} sesi).`;
+
+  return {
+    ok: true,
+    statusCode: 200,
+    data: {
+      title:
+        String(meta.title ?? titleHint ?? '').trim().slice(0, 160) ||
+        `Jadwal Pelajaran ${academicYear} (${semester})`.trim(),
+      academicYear,
+      semester,
+      breakTimes: String(meta.breakTimes ?? '').trim().slice(0, 240),
+      summary: summaryText.slice(0, 900),
+      warnings: allWarnings,
+      slots: mergedSlots,
+      detectedClasses,
+      detectedTeachers,
+    },
+  };
+}
 
 function pruneCalendarJobs() {
   const now = Date.now();
@@ -692,6 +1735,330 @@ async function startServer() {
       error: job.error || 'Gagal menganalisis dokumen kalender.',
     });
   });
+
+  // Async background job start for AI School Schedule Analyzer
+  app.post(
+    '/api/schedule/analyze/start',
+    express.json({ limit: '16mb' }),
+    (req, res) => {
+      const ai = createAiClient();
+      if (!ai) {
+        res.status(503).json({
+          error:
+            'Layanan AI Analisis Jadwal belum dikonfigurasi pada server ini (GEMINI_API_KEY belum tersedia). Anda tetap dapat mengimpor Excel/CSV atau input manual.',
+        });
+        return;
+      }
+
+      const parsedReq = parseScheduleRequestBody((req.body || {}) as Record<string, unknown>);
+      if (!parsedReq.ok) {
+        res.status(parsedReq.statusCode).json({ error: parsedReq.error });
+        return;
+      }
+
+      pruneScheduleJobs();
+      const jobId = crypto.randomUUID();
+      SCHEDULE_JOBS.set(jobId, {
+        id: jobId,
+        status: 'processing',
+        stageMessage: 'Memulai analisis dokumen jadwal...',
+        createdAt: Date.now(),
+      });
+
+      res.status(202).json({ jobId, status: 'processing', stageMessage: 'Memulai analisis dokumen jadwal...' });
+
+      executeScheduleAnalysis(ai, parsedReq.payload, parsedReq.rawBuffer, parsedReq.ext, (msg) => {
+        const cur = SCHEDULE_JOBS.get(jobId);
+        if (cur && cur.status === 'processing') cur.stageMessage = msg;
+      })
+        .then((result) => {
+          const current = SCHEDULE_JOBS.get(jobId);
+          if (!current) return;
+          current.finishedAt = Date.now();
+          if (result.ok) {
+            current.status = 'done';
+            current.statusCode = 200;
+            current.data = result.data;
+          } else {
+            current.status = 'error';
+            current.statusCode = result.statusCode;
+            current.error = result.error;
+          }
+        })
+        .catch((err) => {
+          console.error('Schedule analyze background error:', err);
+          const formatted = formatGeminiErrorServer(err);
+          const current = SCHEDULE_JOBS.get(jobId);
+          if (!current) return;
+          current.finishedAt = Date.now();
+          current.status = 'error';
+          current.statusCode = formatted.status;
+          current.error = formatted.message;
+        });
+    },
+  );
+
+  app.get('/api/schedule/analyze/status/:jobId', (req, res) => {
+    pruneScheduleJobs();
+    const job = SCHEDULE_JOBS.get(req.params.jobId);
+    if (!job) {
+      res.status(404).json({
+        error: 'Sesi analisis jadwal tidak ditemukan atau telah kedaluwarsa. Silakan ulangi analisis.',
+      });
+      return;
+    }
+    const elapsedMs = (job.finishedAt || Date.now()) - job.createdAt;
+    if (job.status === 'processing') {
+      res.json({ status: 'processing', elapsedMs, stageMessage: job.stageMessage || '' });
+      return;
+    }
+    if (job.status === 'done') {
+      res.json({ status: 'done', elapsedMs, result: job.data });
+      return;
+    }
+    res.json({
+      status: 'error',
+      elapsedMs,
+      statusCode: job.statusCode || 500,
+      error: job.error || 'Gagal menganalisis dokumen jadwal sekolah.',
+    });
+  });
+
+  app.post(
+    '/api/schedule/analyze',
+    express.json({ limit: '16mb' }),
+    async (req, res) => {
+      try {
+        const ai = createAiClient();
+        if (!ai) {
+          res.status(503).json({
+            error:
+              'Layanan AI Analisis Jadwal belum dikonfigurasi pada server ini (GEMINI_API_KEY belum tersedia).',
+          });
+          return;
+        }
+        const parsedReq = parseScheduleRequestBody((req.body || {}) as Record<string, unknown>);
+        if (!parsedReq.ok) {
+          res.status(parsedReq.statusCode).json({ error: parsedReq.error });
+          return;
+        }
+        const result = await executeScheduleAnalysis(ai, parsedReq.payload, parsedReq.rawBuffer, parsedReq.ext);
+        if (!result.ok) {
+          res.status(result.statusCode).json({ error: result.error });
+          return;
+        }
+        res.json({ status: 'done', result: result.data });
+      } catch (err) {
+        console.error('Schedule analyze sync error:', err);
+        const formatted = formatGeminiErrorServer(err);
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    },
+  );
+
+  // AI Schedule Generator from Admin Prompt (returns slots ready for 3 views: Keseluruhan, Per Guru, Per Kelas)
+  app.post(
+    '/api/schedule/generate-from-prompt',
+    express.json({ limit: '2mb' }),
+    async (req, res) => {
+      try {
+        const ai = createAiClient();
+        if (!ai) {
+          res.status(503).json({
+            error:
+              'Layanan AI Generator Jadwal belum dikonfigurasi pada server ini (GEMINI_API_KEY belum tersedia).',
+          });
+          return;
+        }
+
+        const body = (req.body || {}) as Record<string, unknown>;
+        const prompt = String(body.prompt ?? '').trim().slice(0, 40000);
+        const academicYearHint = String(body.academicYearHint ?? '2026/2027').trim().slice(0, 20);
+        const semesterHint = body.semesterHint === 'Genap' ? 'Genap' : 'Ganjil';
+        const titleHint = String(body.titleHint ?? '').trim().slice(0, 160);
+        const schoolNameHint = String(body.schoolNameHint ?? '').trim().slice(0, 160);
+
+        if (prompt.length < 15) {
+          res.status(400).json({
+            error:
+              'Prompt jadwal terlalu singkat. Jelaskan daftar kelas, mata pelajaran, guru pengampu, jam belajar, atau tempelkan rincian jadwal yang diinginkan.',
+          });
+          return;
+        }
+
+        const promptSchema = {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            academicYear: { type: 'string' },
+            semester: { type: 'string', enum: ['Ganjil', 'Genap'] },
+            breakTimes: { type: 'string' },
+            summary: { type: 'string' },
+            warnings: { type: 'array', items: { type: 'string' } },
+            rows: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Setiap baris berformat pipe-delimited: DAY|JAM|MULAI|SELESAI|KELAS|MAPEL|GURU|RUANG|JP (DAY: 1=Senin..6=Sabtu)',
+            },
+          },
+          required: ['title', 'academicYear', 'semester', 'breakTimes', 'summary', 'warnings', 'rows'],
+        };
+
+        const userText = [
+          schoolNameHint ? `Sekolah: ${schoolNameHint}` : '',
+          titleHint ? `Judul: ${titleHint}` : '',
+          `Tahun Pelajaran: ${academicYearHint}`,
+          `Semester: ${semesterHint}`,
+          '',
+          '=== PROMPT JADWAL DARI ADMIN ===',
+          prompt,
+          '',
+          'ATURAN PENYUSUNAN:',
+          '1. Susun jadwal pelajaran LENGKAP berdasarkan prompt di atas (hindari bentrok guru atau bentrok kelas pada jam yang sama).',
+          '2. Gunakan format ultra-ringkas di array `rows`, setiap elemen 1 blok pelajaran:',
+          '   DAY|JAM|MULAI|SELESAI|KELAS|MAPEL|GURU|RUANG|JP',
+          '   Contoh: "1|Jam 1–2|07:30|08:50|VII.1|Matematika|Ardianto, S.Pd.|R.VII.1|2"',
+          '   Keterangan DAY: 1=Senin, 2=Selasa, 3=Rabu, 4=Kamis, 5=Jumat, 6=Sabtu.',
+          '   Jika satu sesi memiliki guru tim (lebih dari satu guru), pisahkan dengan tanda " / " (misal: "Guru A / Guru B").',
+          '3. Jangan masukkan baris istirahat/upacara/senam ke `rows` — catat jam istirahat di kolom `breakTimes`.',
+          '4. Pastikan setiap kelas dan guru yang disebut dalam prompt tercakup rapi di semua hari aktif.',
+        ]
+          .filter((x) => x !== undefined && x !== null)
+          .join('\n');
+
+        const aiRes = await callAccurateGemini(
+          ai,
+          {
+            model: 'gemini-3.5-flash-lite',
+            system_instruction:
+              'Anda adalah perancang jadwal pelajaran sekolah profesional di Indonesia. Hasilkan jadwal yang seimbang, rapi, bebas bentrok guru/kelas, dan mematuhi format pipe-delimited JSON secara ketat.',
+            input: userText,
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: promptSchema,
+            },
+          },
+          75000,
+          true,
+        );
+
+        const parsed = safeParseJsonObj(aiRes.output_text || '');
+        if (!parsed || !Array.isArray(parsed.rows)) {
+          res.status(502).json({
+            error: 'AI gagal menghasilkan format jadwal yang valid. Coba perjelas prompt lalu ulangi.',
+          });
+          return;
+        }
+
+        const slots: Array<{
+          id: string;
+          dayOfWeek: number;
+          periodLabel: string;
+          startTime: string;
+          endTime: string;
+          subject: string;
+          className: string;
+          teacherName?: string;
+          room?: string;
+          jp: number;
+        }> = [];
+        const classSet = new Set<string>();
+        const teacherSet = new Set<string>();
+        const nowKey = Date.now().toString(36);
+
+        (parsed.rows as unknown[]).forEach((rawLine, idx) => {
+          if (typeof rawLine !== 'string') return;
+          const parts = rawLine.split('|').map((p) => p.trim());
+          if (parts.length < 6) return;
+          const dayNum = parseDayToken(parts[0] || '');
+          if (dayNum < 1 || dayNum > 6) return;
+          const periodLabel = (parts[1] || 'Jam 1').slice(0, 40);
+          const startTime = normalizeHmTime(parts[2] || '', '07:30');
+          const endTime = normalizeHmTime(parts[3] || '', startTime);
+          const className = (parts[4] || '').slice(0, 60);
+          const subject = (parts[5] || '').slice(0, 120);
+          if (!className || !subject) return;
+          if (NON_TEACHING_RE.test(subject)) return;
+          const teacherName = (parts[6] || '').slice(0, 140);
+          const room = (parts[7] || '').slice(0, 60);
+          const jpNum = Number(parts[8]);
+          const jp = Number.isFinite(jpNum) && jpNum > 0 ? Math.min(12, Math.round(jpNum)) : 2;
+
+          classSet.add(className);
+          if (teacherName) {
+            teacherName
+              .split(/\s*\/\s*/)
+              .map((t) => t.trim())
+              .filter(Boolean)
+              .forEach((t) => teacherSet.add(t));
+          }
+          slots.push({
+            id: `sl_p_${nowKey}_${idx}`,
+            dayOfWeek: dayNum,
+            periodLabel,
+            startTime,
+            endTime,
+            subject,
+            className,
+            teacherName: teacherName || undefined,
+            room: room || undefined,
+            jp,
+          });
+        });
+
+        if (slots.length === 0) {
+          res.status(422).json({
+            error:
+              'AI belum menghasilkan slot pelajaran yang terbaca dari prompt tersebut. Tambahkan contoh daftar kelas, mapel, dan guru di prompt.',
+          });
+          return;
+        }
+
+        slots.sort(
+          (a, b) =>
+            a.dayOfWeek - b.dayOfWeek ||
+            a.startTime.localeCompare(b.startTime) ||
+            a.className.localeCompare(b.className, 'id', { numeric: true }),
+        );
+
+        const finalSlots = slots.slice(0, 600);
+        const warnings = Array.isArray(parsed.warnings)
+          ? (parsed.warnings as unknown[]).map((w) => String(w ?? '').trim()).filter(Boolean).slice(0, 15)
+          : [];
+        if (slots.length > 600) {
+          warnings.push('Hasil melebihi batas 600 blok jadwal; hanya 600 blok pertama yang dimuat.');
+        }
+
+        res.json({
+          status: 'done',
+          result: {
+            title:
+              String(parsed.title || '').trim().slice(0, 160) ||
+              titleHint ||
+              `Jadwal Pelajaran ${academicYearHint} (${semesterHint})`,
+            academicYear: String(parsed.academicYear || academicYearHint).trim().slice(0, 20),
+            semester: parsed.semester === 'Genap' ? 'Genap' : semesterHint,
+            breakTimes: String(parsed.breakTimes || '').trim().slice(0, 240),
+            summary:
+              String(parsed.summary || '').trim().slice(0, 900) ||
+              `Jadwal berhasil disusun AI: ${finalSlots.length} blok pelajaran, ${classSet.size} kelas, ${teacherSet.size} guru.`,
+            warnings,
+            slots: finalSlots,
+            detectedClasses: Array.from(classSet).sort((a, b) =>
+              a.localeCompare(b, 'id', { numeric: true }),
+            ),
+            detectedTeachers: Array.from(teacherSet).sort((a, b) => a.localeCompare(b, 'id')),
+          },
+        });
+      } catch (err) {
+        console.error('Schedule prompt generate error:', err);
+        const formatted = formatGeminiErrorServer(err);
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    },
+  );
 
   // Synchronous endpoint kept for compatibility (now also using fast gemini-3.5-flash-lite)
   app.post(

@@ -21,6 +21,8 @@ import {
   Image as ImageIcon,
   ArrowLeft,
   ArrowRight,
+  Building2,
+  ShieldAlert,
 } from 'lucide-react';
 import { DeveloperCard } from './DeveloperCard';
 import { DataSaveView } from './DataSaveView';
@@ -29,10 +31,12 @@ import { downloadCsvFile, sortStudentsAlphabetically } from '../utils/calculatio
 import {
   ADMIN_EMAIL,
   createSafeId,
+  DEFAULT_SCHOOL_ID,
   formatDateIndo,
   isImageDataUrl,
   isSafeImageSrc,
   isSafeUrl,
+  isSuperAdminUser,
   MAX_DEVELOPER_PHOTO_DATA_URL_LENGTH,
   MAX_HERO_SLIDES,
   MAX_HERO_SLIDE_DATA_URL_LENGTH,
@@ -47,22 +51,33 @@ import {
   type MasterClass,
   type MasterStudent,
   type RegistrationMode,
+  type School,
   type SchoolBackupConfig,
   type Semester,
   type UserProfile,
   type UserRole,
 } from '../types/edulog';
+import { resolveSchoolId } from '../utils/adminCalc';
 
 interface AdminViewProps {
   snapshot: AppDataSnapshot;
   currentUser: UserProfile;
   mode: 'cloud' | 'demo';
   online?: boolean;
-  initialSection?: 'teachers' | 'master' | 'settings' | 'logs' | 'storage';
+  initialSection?: 'teachers' | 'schools' | 'master' | 'settings' | 'logs' | 'storage';
   onUpdateTeacherStatus: (uid: string, status: AccountStatus) => Promise<void>;
   onUpdateTeacherRole: (uid: string, role: UserRole) => Promise<void>;
   onDeleteTeacher?: (target: UserProfile) => void;
   onUpdateBkAssignedClasses?: (uid: string, classNames: string[]) => Promise<void>;
+  onSaveSchool?: (school: School) => Promise<void>;
+  onDeleteSchool?: (schoolId: string) => Promise<void>;
+  onToggleSchoolAdmin?: (target: UserProfile, makeAdmin: boolean) => Promise<void>;
+  onMoveUserSchool?: (
+    target: UserProfile,
+    schoolId: string,
+    schoolName: string,
+    educationLevel: EducationLevel,
+  ) => Promise<void>;
   onSaveGlobalSettings: (settings: GlobalSettings) => Promise<void>;
   heroSlides: HeroSlide[];
   onSaveHeroSlides: (slides: HeroSlide[]) => Promise<void>;
@@ -92,6 +107,10 @@ export function AdminView({
   onUpdateTeacherRole,
   onDeleteTeacher,
   onUpdateBkAssignedClasses,
+  onSaveSchool,
+  onDeleteSchool,
+  onToggleSchoolAdmin,
+  onMoveUserSchool,
   onSaveGlobalSettings,
   heroSlides,
   onSaveHeroSlides,
@@ -106,12 +125,30 @@ export function AdminView({
   onSyncRppMetadata,
   notify,
 }: AdminViewProps) {
-  const [section, setSection] = useState<'teachers' | 'master' | 'settings' | 'logs' | 'storage'>(initialSection);
+  const isSuperAdmin = isSuperAdminUser(currentUser);
+  const currentSchoolId = resolveSchoolId(currentUser);
+  const [section, setSection] = useState<'teachers' | 'schools' | 'master' | 'settings' | 'logs' | 'storage'>(
+    !isSuperAdmin && initialSection === 'schools' ? 'teachers' : initialSection,
+  );
   const [roleFilter, setRoleFilter] = useState<'ALL' | UserRole>('ALL');
+  const [schoolFilter, setSchoolFilter] = useState<string>('ALL');
+
+  // Schools CRUD state (Admin Pusat only)
+  const schoolsList = useMemo(() => snapshot.schools || [], [snapshot.schools]);
+  const [schoolModalOpen, setSchoolModalOpen] = useState(false);
+  const [editingSchool, setEditingSchool] = useState<School | null>(null);
+  const [schName, setSchName] = useState('');
+  const [schNpsn, setSchNpsn] = useState('');
+  const [schLevel, setSchLevel] = useState<EducationLevel>('SMP');
+  const [schCity, setSchCity] = useState('');
+  const [schAddress, setSchAddress] = useState('');
+  const [schStatus, setSchStatus] = useState<'active' | 'inactive'>('active');
+  const [savingSchool, setSavingSchool] = useState(false);
+  const [confirmDeleteSchoolId, setConfirmDeleteSchoolId] = useState<string | null>(null);
 
   useEffect(() => {
-    setSection(initialSection);
-  }, [initialSection]);
+    setSection(!isSuperAdmin && initialSection === 'schools' ? 'teachers' : initialSection);
+  }, [initialSection, isSuperAdmin]);
 
   // Global Settings state
   const [regMode, setRegMode] = useState<RegistrationMode>(snapshot.settings.registrationMode);
@@ -260,17 +297,92 @@ export function AdminView({
     }
   };
 
-  const activeCount = snapshot.users.filter((u) => u.status === 'active').length;
-  const pendingCount = snapshot.users.filter((u) => u.status === 'pending').length;
-  const bkUsers = snapshot.users.filter((u) => u.role === 'bk');
+  const scopedUsers = useMemo(
+    () =>
+      isSuperAdmin
+        ? snapshot.users
+        : snapshot.users.filter((u) => resolveSchoolId(u) === currentSchoolId),
+    [snapshot.users, isSuperAdmin, currentSchoolId],
+  );
+
+  const activeCount = scopedUsers.filter((u) => u.status === 'active').length;
+  const pendingCount = scopedUsers.filter((u) => u.status === 'pending').length;
+  const bkUsers = scopedUsers.filter((u) => u.role === 'bk');
   const bkActiveCount = bkUsers.filter((u) => u.status === 'active').length;
   const bkPendingCount = bkUsers.filter((u) => u.status === 'pending').length;
 
   const filteredUsers = useMemo(
     () =>
-      snapshot.users.filter((u) => roleFilter === 'ALL' || u.role === roleFilter),
-    [snapshot.users, roleFilter],
+      scopedUsers.filter((u) => {
+        if (roleFilter !== 'ALL' && u.role !== roleFilter) return false;
+        if (isSuperAdmin && schoolFilter !== 'ALL' && resolveSchoolId(u) !== schoolFilter) {
+          return false;
+        }
+        return true;
+      }),
+    [scopedUsers, roleFilter, isSuperAdmin, schoolFilter],
   );
+
+  const openAddSchoolModal = () => {
+    setEditingSchool(null);
+    setSchName('');
+    setSchNpsn('');
+    setSchLevel('SMP');
+    setSchCity('');
+    setSchAddress('');
+    setSchStatus('active');
+    setSchoolModalOpen(true);
+  };
+
+  const openEditSchoolModal = (sch: School) => {
+    setEditingSchool(sch);
+    setSchName(sch.name);
+    setSchNpsn(sch.npsn || '');
+    setSchLevel(sch.educationLevel);
+    setSchCity(sch.city || '');
+    setSchAddress(sch.address || '');
+    setSchStatus(sch.status);
+    setSchoolModalOpen(true);
+  };
+
+  const handleSubmitSchool = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!onSaveSchool) return;
+    if (!schName.trim()) {
+      notify('warning', 'Nama sekolah wajib diisi.');
+      return;
+    }
+    setSavingSchool(true);
+    try {
+      const now = new Date().toISOString();
+      const payload: School = editingSchool
+        ? {
+            ...editingSchool,
+            name: schName.trim(),
+            npsn: schNpsn.trim(),
+            educationLevel: schLevel,
+            city: schCity.trim(),
+            address: schAddress.trim(),
+            status: schStatus,
+            updatedAt: now,
+          }
+        : {
+            id: createSafeId('sch'),
+            name: schName.trim(),
+            npsn: schNpsn.trim(),
+            educationLevel: schLevel,
+            city: schCity.trim(),
+            address: schAddress.trim(),
+            status: schStatus,
+            createdAt: now,
+            updatedAt: now,
+          };
+      await onSaveSchool(payload);
+      setSchoolModalOpen(false);
+    } finally {
+      setSavingSchool(false);
+    }
+  };
 
   const resolvedMasterClassId =
     masterClasses.some((mc) => mc.id === selectedMasterClassId)
@@ -766,11 +878,16 @@ export function AdminView({
       <div className="flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-800 rounded-xl w-fit max-w-full overflow-x-auto">
         {(
           [
+            ...(isSuperAdmin
+              ? ([{ id: 'schools', label: `Sekolah (${schoolsList.length})` }] as const)
+              : []),
             { id: 'teachers', label: 'Manajemen Guru & BK' },
             { id: 'master', label: `Data Master Siswa (${masterClasses.length})` },
             { id: 'storage', label: 'Simpan Data & Drive' },
-            { id: 'settings', label: 'Pengaturan Global' },
-            { id: 'logs', label: `Audit Log (${snapshot.auditLogs.length})` },
+            ...(isSuperAdmin ? ([{ id: 'settings', label: 'Pengaturan Global' }] as const) : []),
+            ...(isSuperAdmin
+              ? ([{ id: 'logs', label: `Audit Log (${snapshot.auditLogs.length})` }] as const)
+              : []),
           ] as const
         ).map((tab) => (
           <button
@@ -787,34 +904,340 @@ export function AdminView({
         ))}
       </div>
 
+      {section === 'schools' && isSuperAdmin && (
+        <div className="space-y-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <Building2 className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+                <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                  Manajemen Sekolah &amp; Admin Sekolah
+                </h3>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                Khusus <strong>Admin Pusat</strong>. Tambahkan sekolah agar pengguna dapat memilih sekolah saat pendaftaran pertama kali. Setiap sekolah terisolasi sehingga data antar sekolah tidak saling terlihat.
+              </p>
+            </div>
+            {onSaveSchool && (
+              <button
+                type="button"
+                onClick={openAddSchoolModal}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                Tambah Sekolah
+              </button>
+            )}
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs text-slate-500 font-semibold text-left">
+                  <tr>
+                    <th className="py-3 px-5">Nama Sekolah</th>
+                    <th className="py-3 px-4">Jenjang / NPSN</th>
+                    <th className="py-3 px-4">Admin Sekolah</th>
+                    <th className="py-3 px-4 text-center">Pengguna</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-5 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {schoolsList.map((sch) => {
+                    const schoolUsers = snapshot.users.filter((u) => resolveSchoolId(u) === sch.id);
+                    const admins = schoolUsers.filter((u) => u.role === 'admin');
+                    const isDefault = sch.id === DEFAULT_SCHOOL_ID;
+                    const confirmingDel = confirmDeleteSchoolId === sch.id;
+                    return (
+                      <tr key={sch.id}>
+                        <td className="py-3.5 px-5">
+                          <div className="font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                            {sch.name}
+                            {isDefault && (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                                Utama
+                              </span>
+                            )}
+                          </div>
+                          {(sch.city || sch.address) && (
+                            <div className="text-xs text-slate-500">
+                              {[sch.city, sch.address].filter(Boolean).join(' · ')}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-xs">
+                          <div className="font-semibold text-slate-800 dark:text-slate-200">
+                            {sch.educationLevel}
+                          </div>
+                          <div className="text-slate-500 font-mono">
+                            {sch.npsn || '-'}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4 text-xs">
+                          {admins.length > 0 ? (
+                            <div className="space-y-0.5">
+                              {admins.map((a) => (
+                                <div key={a.uid}>
+                                  <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                    {a.fullName}
+                                  </span>
+                                  <span className="text-slate-500 block">{a.email}</span>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="text-amber-600 dark:text-amber-400 italic">
+                              Belum ditunjuk (atur di tab Manajemen Guru &amp; BK)
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-center text-xs font-bold tabular-nums">
+                          {schoolUsers.length} akun
+                        </td>
+                        <td className="py-3.5 px-4 text-xs font-bold">
+                          <span
+                            className={
+                              sch.status === 'active'
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-slate-500'
+                            }
+                          >
+                            {sch.status === 'active' ? 'Aktif' : 'Nonaktif'}
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openEditSchoolModal(sch)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" /> Edit
+                            </button>
+                            {onSaveSchool && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onSaveSchool({
+                                    ...sch,
+                                    status: sch.status === 'active' ? 'inactive' : 'active',
+                                    updatedAt: new Date().toISOString(),
+                                  })
+                                }
+                                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                              >
+                                {sch.status === 'active' ? 'Nonaktifkan' : 'Aktifkan'}
+                              </button>
+                            )}
+                            {onDeleteSchool && !isDefault && (
+                              confirmingDel ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      await onDeleteSchool(sch.id);
+                                      setConfirmDeleteSchoolId(null);
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-semibold cursor-pointer"
+                                  >
+                                    Ya, Hapus
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteSchoolId(null)}
+                                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold cursor-pointer"
+                                  >
+                                    Batal
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteSchoolId(sch.id)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 text-xs font-semibold hover:bg-rose-50 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" /> Hapus
+                                </button>
+                              )
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {schoolsList.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="py-10 text-center text-sm text-slate-500">
+                        Belum ada data sekolah. Klik <strong>Tambah Sekolah</strong> untuk mendaftarkan sekolah pertama.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Modal Tambah / Edit Sekolah */}
+          {schoolModalOpen && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/55 backdrop-blur-[2px]">
+              <form
+                onSubmit={handleSubmitSchool}
+                className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-xl overflow-hidden"
+              >
+                <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                  <h3 className="font-display font-bold text-base">
+                    {editingSchool ? 'Edit Data Sekolah' : 'Tambah Sekolah Baru'}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setSchoolModalOpen(false)}
+                    className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="p-5 space-y-3.5">
+                  <div>
+                    <label className="block text-xs font-semibold mb-1">Nama Sekolah</label>
+                    <input
+                      value={schName}
+                      onChange={(e) => setSchName(e.target.value)}
+                      placeholder="Contoh: SMP Negeri 1 Mataram"
+                      required
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">Jenjang</label>
+                      <select
+                        value={schLevel}
+                        onChange={(e) => setSchLevel(e.target.value as EducationLevel)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                      >
+                        <option value="SD">SD</option>
+                        <option value="SMP">SMP</option>
+                        <option value="SMA">SMA</option>
+                        <option value="SMK">SMK</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">NPSN (Opsional)</label>
+                      <input
+                        value={schNpsn}
+                        onChange={(e) => setSchNpsn(e.target.value)}
+                        placeholder="5020xxxx"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">Kabupaten / Kota</label>
+                      <input
+                        value={schCity}
+                        onChange={(e) => setSchCity(e.target.value)}
+                        placeholder="Lombok Utara"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">Status</label>
+                      <select
+                        value={schStatus}
+                        onChange={(e) => setSchStatus(e.target.value as 'active' | 'inactive')}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                      >
+                        <option value="active">Aktif (Muncul di pendaftaran)</option>
+                        <option value="inactive">Nonaktif</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold mb-1">Alamat (Opsional)</label>
+                    <input
+                      value={schAddress}
+                      onChange={(e) => setSchAddress(e.target.value)}
+                      placeholder="Jalan / Desa / Kecamatan"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                    />
+                  </div>
+                </div>
+                <div className="px-5 py-3.5 border-t border-slate-100 dark:border-slate-800 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSchoolModalOpen(false)}
+                    className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingSchool}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                  >
+                    <Save className="w-4 h-4" />
+                    {savingSchool ? 'Menyimpan...' : 'Simpan Sekolah'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+        </div>
+      )}
+
       {section === 'teachers' && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
           <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="text-xs text-slate-600 dark:text-slate-400">
-              Admin mengontrol akses masuk seluruh akun <strong className="text-slate-900 dark:text-white">Guru Mapel</strong> dan{' '}
-              <strong className="text-slate-900 dark:text-white">Guru BK</strong>. Akun Guru BK baru selalu berstatus <em>Pending</em> hingga disetujui.
+              {isSuperAdmin ? (
+                <>
+                  <strong>Admin Pusat</strong>: kelola seluruh akun lintas sekolah, pindahkan sekolah pengguna, serta tunjuk atau cabut <strong>Admin Sekolah</strong>.
+                </>
+              ) : (
+                <>
+                  <strong>Admin Sekolah ({currentUser.schoolName})</strong>: hanya menampilkan dan mengelola akun Guru Mapel &amp; Guru BK di sekolah Anda.
+                </>
+              )}
             </div>
-            <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl w-fit shrink-0">
-              {(
-                [
-                  { id: 'ALL', label: 'Semua' },
-                  { id: 'guru', label: 'Guru' },
-                  { id: 'bk', label: 'Guru BK' },
-                  { id: 'admin', label: 'Admin' },
-                ] as const
-              ).map((r) => (
-                <button
-                  key={r.id}
-                  onClick={() => setRoleFilter(r.id)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
-                    roleFilter === r.id
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {isSuperAdmin && schoolsList.length > 0 && (
+                <select
+                  value={schoolFilter}
+                  onChange={(e) => setSchoolFilter(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold"
                 >
-                  {r.label}
-                </button>
-              ))}
+                  <option value="ALL">Semua Sekolah ({schoolsList.length})</option>
+                  {schoolsList.map((sch) => (
+                    <option key={sch.id} value={sch.id}>
+                      {sch.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl w-fit">
+                {(
+                  [
+                    { id: 'ALL', label: 'Semua' },
+                    { id: 'guru', label: 'Guru' },
+                    { id: 'bk', label: 'Guru BK' },
+                    { id: 'admin', label: 'Admin' },
+                  ] as const
+                ).map((r) => (
+                  <button
+                    key={r.id}
+                    onClick={() => setRoleFilter(r.id)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                      roleFilter === r.id
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    {r.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
@@ -849,9 +1272,28 @@ export function AdminView({
                         <div className="text-xs text-slate-500">{u.email}</div>
                       </td>
                       <td className="py-3.5 px-4 text-xs">
-                        <div className="font-medium text-slate-800 dark:text-slate-200">
-                          {u.schoolName}
-                        </div>
+                        {isSuperAdmin && onMoveUserSchool && schoolsList.length > 0 && u.email.toLowerCase() !== ADMIN_EMAIL.toLowerCase() ? (
+                          <select
+                            value={resolveSchoolId(u)}
+                            onChange={(e) => {
+                              const next = schoolsList.find((s) => s.id === e.target.value);
+                              if (next) {
+                                void onMoveUserSchool(u, next.id, next.name, next.educationLevel);
+                              }
+                            }}
+                            className="mb-1 max-w-[200px] px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold"
+                          >
+                            {schoolsList.map((sch) => (
+                              <option key={sch.id} value={sch.id}>
+                                {sch.name}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <div className="font-medium text-slate-800 dark:text-slate-200">
+                            {u.schoolName}
+                          </div>
+                        )}
                         <div className="text-slate-500">
                           {u.educationLevel} · {u.role === 'bk' ? 'Bimbingan & Konseling' : u.subject || '-'}
                         </div>
@@ -901,13 +1343,26 @@ export function AdminView({
                       <td className="py-3.5 px-4">
                         <select
                           value={u.role}
-                          disabled={u.uid === currentUser.uid}
-                          onChange={(e) => onUpdateTeacherRole(u.uid, e.target.value as UserRole)}
+                          disabled={
+                            u.uid === currentUser.uid ||
+                            u.email.toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
+                            (!isSuperAdmin && u.role === 'admin')
+                          }
+                          onChange={(e) => {
+                            const nextRole = e.target.value as UserRole;
+                            if (nextRole === 'admin' && isSuperAdmin && onToggleSchoolAdmin) {
+                              void onToggleSchoolAdmin(u, true);
+                            } else if (u.role === 'admin' && isSuperAdmin && onToggleSchoolAdmin) {
+                              void onToggleSchoolAdmin(u, false);
+                            } else {
+                              void onUpdateTeacherRole(u.uid, nextRole);
+                            }
+                          }}
                           className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold disabled:opacity-60"
                         >
                           <option value="guru">Guru Mapel</option>
                           <option value="bk">Guru BK</option>
-                          <option value="admin">Admin</option>
+                          {isSuperAdmin && <option value="admin">Admin Sekolah</option>}
                         </select>
                       </td>
                       <td className="py-3.5 px-4 text-xs font-bold capitalize">
@@ -928,7 +1383,36 @@ export function AdminView({
                         </span>
                       </td>
                       <td className="py-3.5 px-5 text-right">
-                        <div className="inline-flex items-center gap-1.5">
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                          {isSuperAdmin &&
+                            onToggleSchoolAdmin &&
+                            u.uid !== currentUser.uid &&
+                            u.email.toLowerCase() !== ADMIN_EMAIL.toLowerCase() && (
+                              <button
+                                type="button"
+                                onClick={() => onToggleSchoolAdmin(u, u.role !== 'admin')}
+                                title={
+                                  u.role === 'admin'
+                                    ? 'Cabut hak Admin Sekolah'
+                                    : 'Jadikan Admin Sekolah untuk sekolahnya'
+                                }
+                                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                                  u.role === 'admin'
+                                    ? 'border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                                    : 'border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300'
+                                }`}
+                              >
+                                {u.role === 'admin' ? (
+                                  <>
+                                    <ShieldAlert className="w-3.5 h-3.5" /> Cabut Admin
+                                  </>
+                                ) : (
+                                  <>
+                                    <ShieldCheck className="w-3.5 h-3.5" /> Jadikan Admin
+                                  </>
+                                )}
+                              </button>
+                            )}
                           {u.status !== 'active' && (
                             <button
                               onClick={() => onUpdateTeacherStatus(u.uid, 'active')}
@@ -937,7 +1421,7 @@ export function AdminView({
                               <Check className="w-3.5 h-3.5" /> Setujui
                             </button>
                           )}
-                          {u.status === 'active' && u.uid !== currentUser.uid && (
+                          {u.status === 'active' && u.uid !== currentUser.uid && (isSuperAdmin || u.role !== 'admin') && (
                             <button
                               onClick={() => onUpdateTeacherStatus(u.uid, 'suspended')}
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 dark:border-rose-800 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold cursor-pointer"
@@ -947,7 +1431,8 @@ export function AdminView({
                           )}
                           {onDeleteTeacher &&
                             u.uid !== currentUser.uid &&
-                            u.email.toLowerCase() !== ADMIN_EMAIL.toLowerCase() && (
+                            u.email.toLowerCase() !== ADMIN_EMAIL.toLowerCase() &&
+                            (isSuperAdmin || u.role !== 'admin') && (
                               <button
                                 onClick={() => onDeleteTeacher(u)}
                                 title={`Hapus akun ${u.fullName}`}

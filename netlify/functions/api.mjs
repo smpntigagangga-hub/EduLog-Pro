@@ -1726,6 +1726,698 @@ export default async (req) => {
       return jsonResponse(req, { text });
     }
 
+    // 5b. AI Schedule Generator from Admin Prompt
+    if (pathname === '/api/schedule/generate-from-prompt') {
+      const prompt = String(body.prompt ?? '').trim().slice(0, 40000);
+      const academicYearHint = String(body.academicYearHint ?? '2026/2027').trim().slice(0, 20);
+      const semesterHint = body.semesterHint === 'Genap' ? 'Genap' : 'Ganjil';
+      const titleHint = String(body.titleHint ?? '').trim().slice(0, 160);
+      const schoolNameHint = String(body.schoolNameHint ?? '').trim().slice(0, 160);
+
+      if (prompt.length < 15) {
+        return jsonResponse(
+          req,
+          { error: 'Prompt jadwal terlalu singkat. Jelaskan daftar kelas, mata pelajaran, guru pengampu, dan jam belajar.' },
+          400,
+        );
+      }
+
+      const promptSchema = {
+        type: 'object',
+        properties: {
+          title: { type: 'string' },
+          academicYear: { type: 'string' },
+          semester: { type: 'string', enum: ['Ganjil', 'Genap'] },
+          breakTimes: { type: 'string' },
+          summary: { type: 'string' },
+          warnings: { type: 'array', items: { type: 'string' } },
+          rows: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['title', 'academicYear', 'semester', 'breakTimes', 'summary', 'warnings', 'rows'],
+      };
+
+      const userText = [
+        schoolNameHint ? `Sekolah: ${schoolNameHint}` : '',
+        titleHint ? `Judul: ${titleHint}` : '',
+        `Tahun Pelajaran: ${academicYearHint}`,
+        `Semester: ${semesterHint}`,
+        '',
+        '=== PROMPT JADWAL DARI ADMIN ===',
+        prompt,
+        '',
+        'ATURAN PENYUSUNAN:',
+        '1. Susun jadwal pelajaran LENGKAP bebas bentrok guru/kelas.',
+        '2. Format tiap elemen `rows`: DAY|JAM|MULAI|SELESAI|KELAS|MAPEL|GURU|RUANG|JP (DAY: 1=Senin..6=Sabtu).',
+        '3. Jangan masukkan istirahat/upacara ke `rows`; tulis di `breakTimes`.',
+      ]
+        .filter((x) => x !== undefined && x !== null)
+        .join('\n');
+
+      let outText = '';
+      for (const cfg of [
+        { model: 'gemini-3.5-flash-lite' },
+        { model: 'gemini-helium', generation_config: { thinking_level: 'minimal' } },
+      ]) {
+        try {
+          const inter = await ai.interactions.create({
+            ...cfg,
+            system_instruction:
+              'Anda adalah perancang jadwal pelajaran sekolah profesional di Indonesia. Hasilkan jadwal seimbang bebas bentrok dalam format pipe-delimited JSON.',
+            input: userText,
+            store: false,
+            response_format: { type: 'text', mime_type: 'application/json', schema: promptSchema },
+          });
+          if (inter && String(inter.output_text || '').trim()) {
+            outText = String(inter.output_text);
+            break;
+          }
+        } catch (err) {
+          const st = Number(err?.status || 0);
+          if (st === 401 || st === 403) throw err;
+        }
+      }
+
+      const parsed = safeParseJsonObject(outText);
+      if (!parsed || !Array.isArray(parsed.rows)) {
+        return jsonResponse(req, { error: 'AI gagal menghasilkan format jadwal yang valid dari prompt.' }, 502);
+      }
+
+      const parseDay = (raw) => {
+        const s = String(raw || '').trim().toUpperCase();
+        if (/^[1-6]$/.test(s)) return Number(s);
+        if (s.startsWith('SEN')) return 1;
+        if (s.startsWith('SEL')) return 2;
+        if (s.startsWith('RAB')) return 3;
+        if (s.startsWith('KAM')) return 4;
+        if (s.startsWith('JUM')) return 5;
+        if (s.startsWith('SAB')) return 6;
+        return 0;
+      };
+      const normHm = (raw, fb) => {
+        const m = String(raw || '').trim().replace('.', ':').match(/(\d{1,2}):(\d{2})/);
+        if (!m) return fb;
+        return `${String(Math.min(23, Number(m[1]))).padStart(2, '0')}:${String(Math.min(59, Number(m[2]))).padStart(2, '0')}`;
+      };
+
+      const slots = [];
+      const classSet = new Set();
+      const teacherSet = new Set();
+      const nowKey = Date.now().toString(36);
+      parsed.rows.forEach((rawLine, idx) => {
+        if (typeof rawLine !== 'string') return;
+        const p = rawLine.split('|').map((x) => x.trim());
+        if (p.length < 6) return;
+        const d = parseDay(p[0]);
+        if (!d) return;
+        const className = (p[4] || '').slice(0, 60);
+        const subject = (p[5] || '').slice(0, 120);
+        if (!className || !subject) return;
+        if (/^(?:istirahat|upacara|senam|imtak|imtaq|literasi|break)/i.test(subject)) return;
+        const startTime = normHm(p[2], '07:30');
+        const endTime = normHm(p[3], startTime);
+        const teacherName = (p[6] || '').slice(0, 140);
+        const room = (p[7] || '').slice(0, 60);
+        const jpNum = Number(p[8]);
+        classSet.add(className);
+        if (teacherName) {
+          teacherName.split(/\s*\/\s*/).map((t) => t.trim()).filter(Boolean).forEach((t) => teacherSet.add(t));
+        }
+        slots.push({
+          id: `sl_p_${nowKey}_${idx}`,
+          dayOfWeek: d,
+          periodLabel: (p[1] || 'Jam 1').slice(0, 40),
+          startTime,
+          endTime,
+          subject,
+          className,
+          ...(teacherName ? { teacherName } : {}),
+          ...(room ? { room } : {}),
+          jp: Number.isFinite(jpNum) && jpNum > 0 ? Math.min(12, Math.round(jpNum)) : 2,
+        });
+      });
+
+      if (slots.length === 0) {
+        return jsonResponse(req, { error: 'AI tidak menemukan slot jadwal yang terbaca dari prompt tersebut.' }, 422);
+      }
+
+      slots.sort((a, b) => a.dayOfWeek - b.dayOfWeek || a.startTime.localeCompare(b.startTime) || a.className.localeCompare(b.className, 'id', { numeric: true }));
+      const finalSlots = slots.slice(0, 600);
+      return jsonResponse(req, {
+        status: 'done',
+        result: {
+          title: String(parsed.title || titleHint || `Jadwal Pelajaran ${academicYearHint} (${semesterHint})`).slice(0, 160),
+          academicYear: String(parsed.academicYear || academicYearHint).slice(0, 20),
+          semester: parsed.semester === 'Genap' ? 'Genap' : semesterHint,
+          breakTimes: String(parsed.breakTimes || '').slice(0, 240),
+          summary: String(parsed.summary || `Jadwal berhasil disusun AI: ${finalSlots.length} blok.`).slice(0, 900),
+          warnings: Array.isArray(parsed.warnings) ? parsed.warnings.map((w) => String(w || '').trim()).filter(Boolean).slice(0, 15) : [],
+          slots: finalSlots,
+          detectedClasses: Array.from(classSet).sort((a, b) => a.localeCompare(b, 'id', { numeric: true })),
+          detectedTeachers: Array.from(teacherSet).sort((a, b) => a.localeCompare(b, 'id')),
+        },
+      });
+    }
+
+    // 6. AI School Schedule Analyzer (2-stage legend+classes + per-day matrix extraction)
+    if (pathname === '/api/schedule/analyze/start' || pathname === '/api/schedule/analyze') {
+      const fileName = String(body.fileName ?? '').trim().slice(0, 200);
+      const mimeType = String(body.mimeType ?? '').trim().slice(0, 120);
+      const base64Data =
+        typeof body.base64Data === 'string' && body.base64Data.trim()
+          ? body.base64Data.trim()
+          : typeof body.fileBase64 === 'string'
+            ? body.fileBase64.trim()
+            : '';
+      const extractedText =
+        typeof body.extractedText === 'string' ? body.extractedText.trim().slice(0, 60000) : '';
+      const academicYearHint = String(body.academicYearHint ?? '').trim().slice(0, 20);
+      const semesterHint = String(body.semesterHint ?? '').trim().slice(0, 20);
+      const titleHint = String(body.titleHint ?? '').trim().slice(0, 160);
+
+      if (!fileName || (!base64Data && !extractedText)) {
+        return jsonResponse(req, { error: 'Dokumen jadwal tidak lengkap. Silakan pilih ulang file jadwal sekolah.' }, 400);
+      }
+
+      const parts = fileName.toLowerCase().split('.');
+      const ext = parts.length > 1 ? parts[parts.length - 1] : '';
+      const allowed = new Set(['pdf', 'docx', 'xlsx', 'xls', 'csv', 'xml', 'jpg', 'jpeg', 'png']);
+      if (!allowed.has(ext)) {
+        return jsonResponse(
+          req,
+          { error: `Format file ".${ext || '?'}" tidak didukung. Gunakan XML, PDF, DOCX, XLSX, XLS, CSV, JPG, atau PNG.` },
+          415,
+        );
+      }
+
+      const sourceBlocks = [];
+      if (extractedText) {
+        sourceBlocks.push({
+          type: 'text',
+          text: `=== ISI DOKUMEN JADWAL (${fileName}) ===\n${extractedText}`,
+        });
+      } else if (ext === 'pdf') {
+        sourceBlocks.push({ type: 'document', mime_type: 'application/pdf', data: base64Data });
+      } else if (ext === 'jpg' || ext === 'jpeg' || ext === 'png') {
+        const imgMime = ext === 'png' ? 'image/png' : 'image/jpeg';
+        sourceBlocks.push({
+          type: 'image',
+          mime_type: mimeType.startsWith('image/') ? mimeType : imgMime,
+          data: base64Data,
+        });
+      } else if (ext === 'csv') {
+        const csvText = Buffer.from(base64Data, 'base64').toString('utf-8').trim().slice(0, 60000);
+        if (!csvText) {
+          return jsonResponse(req, { error: 'File CSV jadwal kosong atau tidak terbaca.' }, 422);
+        }
+        sourceBlocks.push({ type: 'text', text: `=== ISI CSV (${fileName}) ===\n${csvText}` });
+      } else if (ext === 'xml') {
+        const xmlText = Buffer.from(base64Data, 'base64')
+          .toString('utf-8')
+          .replace(/<!--[\s\S]*?-->/g, '')
+          .replace(/<\?xml[\s\S]*?\?>/gi, '')
+          .replace(/>\s+</g, '>\n<')
+          .trim()
+          .slice(0, 60000);
+        if (!xmlText) {
+          return jsonResponse(req, { error: 'File XML jadwal kosong atau tidak terbaca.' }, 422);
+        }
+        sourceBlocks.push({ type: 'text', text: `=== ISI XML JADWAL (${fileName}) ===\n${xmlText}` });
+      } else {
+        return jsonResponse(
+          req,
+          { error: 'Untuk file Excel/Word di mode serverless, kirim ulang dari aplikasi agar teks diekstrak otomatis terlebih dahulu.' },
+          422,
+        );
+      }
+
+      const withTimeout = (promise, ms, label) => {
+        let t;
+        return Promise.race([
+          promise,
+          new Promise((_, reject) => {
+            t = setTimeout(() => reject(new Error(`Timeout setelah ${Math.round(ms / 1000)} detik (${label}).`)), ms);
+          }),
+        ]).finally(() => clearTimeout(t));
+      };
+
+      const callAccurate = async (params, timeoutMs = 55000, preferFast = false) => {
+        const { model: _m, generation_config: _g, ...rest } = params;
+        const attempts = preferFast
+          ? [
+              { config: { model: 'gemini-3.5-flash-lite' }, ms: Math.min(timeoutMs, 40000) },
+              { config: { model: 'gemini-helium', generation_config: { thinking_level: 'minimal' } }, ms: timeoutMs },
+            ]
+          : [
+              { config: { model: 'gemini-helium', generation_config: { thinking_level: 'minimal' } }, ms: timeoutMs },
+              { config: { model: 'gemini-3.5-flash-lite' }, ms: Math.min(timeoutMs, 35000) },
+            ];
+        let lastErr = null;
+        for (const { config, ms } of attempts) {
+          try {
+            const inter = await withTimeout(
+              ai.interactions.create({ ...rest, ...config, store: false }),
+              ms,
+              config.model,
+            );
+            if (inter && String(inter.output_text || '').trim()) return inter;
+            lastErr = new Error(`Model ${config.model} mengembalikan respons kosong.`);
+          } catch (err) {
+            lastErr = err;
+            const status = Number(err?.status || 0);
+            const raw = String(err?.message || '');
+            if (status === 401 || status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(raw)) throw err;
+          }
+        }
+        throw lastErr || new Error('Layanan Gemini AI tidak mengembalikan hasil.');
+      };
+
+      const DAY_NAMES = { 1: 'SENIN', 2: 'SELASA', 3: 'RABU', 4: 'KAMIS', 5: 'JUMAT', 6: 'SABTU' };
+      const NON_TEACHING_RE =
+        /^(?:upacara|senam|imtak|imtaq|literasi|numerasi|istirahat|sholat|shalat|kultum|apel|kokurikuler|-\s*$|kosong$|libur$)/i;
+
+      const normTime = (v, fb = '') => {
+        if (typeof v !== 'string') return fb;
+        const m = v.trim().replace('.', ':').match(/^(\d{1,2}):(\d{2})$/);
+        if (!m) return fb;
+        const hh = Number(m[1]);
+        const mm = Number(m[2]);
+        if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return fb;
+        return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+      };
+
+      const parseDayToken = (raw) => {
+        const s = String(raw || '').trim().toUpperCase();
+        if (/^[1-6]$/.test(s)) return Number(s);
+        if (s.startsWith('SEN')) return 1;
+        if (s.startsWith('SEL')) return 2;
+        if (s.startsWith('RAB')) return 3;
+        if (s.startsWith('KAM')) return 4;
+        if (s.startsWith('JUM')) return 5;
+        if (s.startsWith('SAB')) return 6;
+        return 0;
+      };
+
+      const parseLegend = (entries, upperKey) => {
+        const map = new Map();
+        if (!Array.isArray(entries)) return map;
+        for (const it of entries) {
+          if (typeof it === 'string') {
+            const idx = it.indexOf('=');
+            const cIdx = idx < 0 ? it.indexOf(':') : -1;
+            const sp = idx >= 0 ? idx : cIdx;
+            if (sp <= 0) continue;
+            let k = it.slice(0, sp).trim();
+            const v = it.slice(sp + 1).trim();
+            if (upperKey) k = k.toUpperCase();
+            if (k && v) map.set(k, v);
+          } else if (it && typeof it === 'object') {
+            let k = String(it.code ?? '').trim();
+            const v = String(it.name ?? '').trim();
+            if (upperKey) k = k.toUpperCase();
+            if (k && v) map.set(k, v);
+          }
+        }
+        return map;
+      };
+
+      const parsePipeRow = (line, defaultDay = 0) => {
+        const trimmed = String(line || '').trim();
+        if (!trimmed) return null;
+        const parts = trimmed.split('|').map((p) => p.trim());
+        if (parts.length < 4) return null;
+        let dayNum = parseDayToken(parts[0]);
+        let off = 1;
+        if (!dayNum && defaultDay > 0) {
+          dayNum = defaultDay;
+          off = 0;
+        }
+        if (dayNum < 1 || dayNum > 6) return null;
+        const periodLabel = (parts[off] || '').trim();
+        const startTime = normTime(parts[off + 1] || '', '');
+        const endTime = normTime(parts[off + 2] || '', startTime);
+        const cells = parts.slice(off + 3);
+        const first = (cells[0] || '').trim();
+        const isBreak =
+          /^BREAK$/i.test(first) ||
+          (cells.length <= 2 && NON_TEACHING_RE.test(first)) ||
+          /^(?:istirahat|upacara|senam|imtak|imtaq|literasi|numerasi)/i.test(periodLabel);
+        return { dayNum, periodLabel, startTime, endTime, isBreak, cells };
+      };
+
+      const fullSchema = {
+        type: 'object',
+        properties: {
+          layoutType: { type: 'string', enum: ['matrix_coded', 'matrix_text', 'list'] },
+          title: { type: 'string' },
+          academicYear: { type: 'string' },
+          semester: { type: 'string', enum: ['Ganjil', 'Genap'] },
+          breakTimes: { type: 'string' },
+          classes: { type: 'array', items: { type: 'string' } },
+          expectedDays: { type: 'array', items: { type: 'integer' } },
+          teacherLegend: { type: 'array', items: { type: 'string' } },
+          subjectLegend: { type: 'array', items: { type: 'string' } },
+          matrixRows: { type: 'array', items: { type: 'string' } },
+          warnings: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['layoutType', 'classes', 'expectedDays', 'teacherLegend', 'subjectLegend', 'matrixRows', 'warnings'],
+      };
+
+      const fullPrompt = [
+        `Dokumen Jadwal: ${fileName}`,
+        titleHint ? `Judul dari Admin: ${titleHint}` : '',
+        academicYearHint ? `Petunjuk Tahun Pelajaran: ${academicYearHint}` : '',
+        semesterHint ? `Petunjuk Semester: ${semesterHint}` : '',
+        'Ekstrak SELURUH jadwal sekolah dalam SATU respons JSON ultra-ringkas:',
+        '- classes: semua kolom kelas urut kiri-ke-kanan',
+        '- expectedDays: semua hari (1=Senin..6=Sabtu)',
+        '- teacherLegend: format "KODE=NAMA LENGKAP"',
+        '- subjectLegend: format "KODE=NAMA MAPEL"',
+        '- matrixRows: WAJIB ekstrak SEMUA hari (Senin-Sabtu) format pipe: DAY|JAM|MULAI|SELESAI|SEL1|SEL2|...|SEL_N. Baris non-KBM/istirahat: DAY|-|MULAI|SELESAI|BREAK.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const isTextSource = sourceBlocks.every((b) => b.type === 'text');
+      const metaRes = await callAccurate(
+        {
+          system_instruction:
+            'Anda adalah OCR matriks jadwal sekolah berkecepatan tinggi. Kembalikan format pipe-delimited ringkas sehingga SELURUH hari (Senin sampai Sabtu) terbaca lengkap dalam satu respons tanpa terpotong.',
+          input: [...sourceBlocks, { type: 'text', text: fullPrompt }],
+          response_format: { type: 'text', mime_type: 'application/json', schema: fullSchema },
+        },
+        isTextSource ? 50000 : 55000,
+        isTextSource,
+      );
+
+      const meta = safeParseJsonObject(metaRes.output_text);
+      if (!meta) {
+        return jsonResponse(req, { error: 'AI gagal membaca struktur file jadwal.' }, 502);
+      }
+
+      const layoutType = String(meta.layoutType || 'matrix_coded');
+      const classes = (Array.isArray(meta.classes) ? meta.classes : []).map((c) => String(c ?? '').trim()).filter(Boolean);
+      const rawDays = Array.isArray(meta.expectedDays) ? meta.expectedDays : [1, 2, 3, 4, 5, 6];
+      const targetDays = Array.from(
+        new Set(rawDays.map((d) => Math.round(Number(d))).filter((d) => Number.isFinite(d) && d >= 1 && d <= 6)),
+      ).sort((a, b) => a - b);
+      const effectiveDays = targetDays.length > 0 ? targetDays : [1, 2, 3, 4, 5, 6];
+
+      if (layoutType === 'list' || classes.length === 0) {
+        const listSchema = {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            academicYear: { type: 'string' },
+            semester: { type: 'string', enum: ['Ganjil', 'Genap'] },
+            breakTimes: { type: 'string' },
+            summary: { type: 'string' },
+            warnings: { type: 'array', items: { type: 'string' } },
+            slots: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  d: { type: 'integer' }, p: { type: 'string' }, st: { type: 'string' }, et: { type: 'string' },
+                  s: { type: 'string' }, c: { type: 'string' }, t: { type: 'string' }, r: { type: 'string' }, jp: { type: 'integer' },
+                },
+                required: ['d', 'p', 's', 'c'],
+              },
+            },
+          },
+          required: ['summary', 'slots', 'warnings'],
+        };
+        const listRes = await callAccurate(
+          {
+            system_instruction: 'Ekstrak seluruh slot jadwal pelajaran (hari 1=Senin..6=Sabtu) dengan kunci ringkas (d, p, st, et, s, c, t, r, jp).',
+            input: [...sourceBlocks, { type: 'text', text: 'Ekstrak semua slot jadwal untuk semua hari.' }],
+            response_format: { type: 'text', mime_type: 'application/json', schema: listSchema },
+          },
+          40000,
+        );
+        const parsedList = safeParseJsonObject(listRes.output_text);
+        if (!parsedList) {
+          return jsonResponse(req, { error: 'Format hasil analisis jadwal belum lengkap.' }, 502);
+        }
+        const stamp = Date.now().toString(36);
+        const slots = (Array.isArray(parsedList.slots) ? parsedList.slots : [])
+          .slice(0, 600)
+          .map((it, idx) => {
+            const obj = it || {};
+            const dayRaw = Number(obj.d ?? 1);
+            const dayOfWeek = Number.isFinite(dayRaw) ? Math.min(6, Math.max(1, Math.round(dayRaw))) : 1;
+            const subject = String(obj.s ?? '').trim().slice(0, 120);
+            const className = String(obj.c ?? '').trim().slice(0, 80);
+            if (!subject || !className) return null;
+            const teacherName = String(obj.t ?? '').trim().slice(0, 120);
+            const room = String(obj.r ?? '').trim().slice(0, 80);
+            const startTime = normTime(obj.st, '07:30');
+            return {
+              id: `sl_ai_${stamp}_${idx}`,
+              dayOfWeek,
+              periodLabel: String(obj.p ?? `Jam ${idx + 1}`).trim().slice(0, 60) || 'Jam 1',
+              startTime,
+              endTime: normTime(obj.et, startTime),
+              subject,
+              className,
+              ...(teacherName ? { teacherName } : {}),
+              ...(room ? { room } : {}),
+              jp: Number(obj.jp) >= 1 ? Math.min(12, Math.round(Number(obj.jp))) : 1,
+            };
+          })
+          .filter(Boolean);
+        const semester = String(parsedList.semester ?? semesterHint ?? 'Ganjil') === 'Genap' ? 'Genap' : 'Ganjil';
+        const academicYear = String(parsedList.academicYear ?? academicYearHint ?? '').trim().slice(0, 20);
+        return jsonResponse(req, {
+          status: 'done',
+          result: {
+            title: String(parsedList.title ?? titleHint ?? '').trim().slice(0, 160) || `Jadwal Pelajaran ${academicYear} (${semester})`.trim(),
+            academicYear,
+            semester,
+            breakTimes: String(parsedList.breakTimes ?? '').trim().slice(0, 240),
+            summary: String(parsedList.summary ?? '').trim().slice(0, 900),
+            warnings: (Array.isArray(parsedList.warnings) ? parsedList.warnings : []).map((w) => String(w ?? '').trim()).filter(Boolean).slice(0, 30),
+            slots,
+            detectedClasses: Array.from(new Set(slots.map((s) => s.className))).sort((a, b) => a.localeCompare(b, 'id', { numeric: true })),
+            detectedTeachers: Array.from(new Set(slots.flatMap((s) => (s.teacherName || '').split(/\s*\/\s*/)).map((t) => t.trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'id')),
+          },
+        });
+      }
+
+      const teacherMap = parseLegend(meta.teacherLegend, false);
+      const subjectMap = parseLegend(meta.subjectLegend, true);
+      const dayRowsMap = new Map();
+      const rawLines = Array.isArray(meta.matrixRows) ? meta.matrixRows : [];
+      for (const line of rawLines) {
+        const pr = parsePipeRow(line);
+        if (!pr) continue;
+        if (!dayRowsMap.has(pr.dayNum)) dayRowsMap.set(pr.dayNum, []);
+        dayRowsMap.get(pr.dayNum).push(pr);
+      }
+
+      const missingDays = effectiveDays.filter((d) => {
+        const rows = dayRowsMap.get(d) || [];
+        return rows.filter((r) => !r.isBreak && r.cells.some((c) => c.trim().length > 0)).length === 0;
+      });
+      const dayWarnings = [];
+      if (missingDays.length > 0) {
+        const daySchema = {
+          type: 'object',
+          properties: { rows: { type: 'array', items: { type: 'string' } }, warnings: { type: 'array', items: { type: 'string' } } },
+          required: ['rows', 'warnings'],
+        };
+        await Promise.all(
+          missingDays.map(async (dayNum) => {
+            const dayName = DAY_NAMES[dayNum] || `HARI ${dayNum}`;
+            try {
+              const res = await callAccurate(
+                {
+                  system_instruction: 'Salin persis semua baris kode sel pada hari yang diminta dalam format pipe-delimited ringkas.',
+                  input: [
+                    ...sourceBlocks,
+                    {
+                      type: 'text',
+                      text: `Ekstrak HANYA hari ${dayName} (${dayNum}). Kolom (${classes.length}): ${classes.join(' | ')}. Format: ${dayNum}|JAM|MULAI|SELESAI|SEL1|...|SEL_${classes.length}. Istirahat/non-KBM: ${dayNum}|-|MULAI|SELESAI|BREAK.`,
+                    },
+                  ],
+                  response_format: { type: 'text', mime_type: 'application/json', schema: daySchema },
+                },
+                28000,
+              );
+              const pd = safeParseJsonObject(res.output_text);
+              const parsedRows = (Array.isArray(pd?.rows) ? pd.rows : [])
+                .map((ln) => parsePipeRow(ln, dayNum))
+                .filter(Boolean)
+                .map((r) => ({ ...r, dayNum }));
+              if (parsedRows.length > 0) dayRowsMap.set(dayNum, parsedRows);
+              else dayWarnings.push(`${dayName}: tidak ada baris terbaca.`);
+            } catch (err) {
+              dayWarnings.push(`${dayName}: gagal dilengkapi (${String(err?.message || '').slice(0, 70)}).`);
+            }
+          }),
+        );
+      }
+
+      const unmapped = new Set();
+      const rawSlots = [];
+      const dayCounts = [];
+      for (const dayNum of effectiveDays) {
+        const rows = dayRowsMap.get(dayNum) || [];
+        let seg = 0;
+        let cnt = 0;
+        for (let rIdx = 0; rIdx < rows.length; rIdx += 1) {
+          const row = rows[rIdx];
+          if (row.isBreak) {
+            seg += 1;
+            continue;
+          }
+          if (row.cells.length !== classes.length && row.cells.some((c) => c.trim().length > 0)) {
+            dayWarnings.push(`${DAY_NAMES[dayNum]} (${row.periodLabel || row.startTime}): jumlah sel ${row.cells.length} != ${classes.length} kelas.`);
+          }
+          for (let cIdx = 0; cIdx < classes.length; cIdx += 1) {
+            const rawCell = String(row.cells[cIdx] ?? '').replace(/\s+/g, ' ').trim();
+            if (!rawCell || rawCell === '-' || rawCell === '—' || NON_TEACHING_RE.test(rawCell)) continue;
+            const compact = rawCell.replace(/\s+/g, '');
+            const cm = compact.match(/^(\d+(?:[/,]\d+)*)-([A-Za-z0-9]+)$/);
+            let subject = rawCell.slice(0, 120);
+            let teacherName = '';
+            if (cm && (layoutType === 'matrix_coded' || teacherMap.size > 0 || subjectMap.size > 0)) {
+              const tCodes = cm[1].split(/[/,]/).filter(Boolean);
+              const sCode = cm[2].toUpperCase();
+              subject = subjectMap.get(sCode) || sCode;
+              if (!subjectMap.has(sCode)) unmapped.add(`Mapel:${sCode}`);
+              teacherName = tCodes
+                .map((tc) => {
+                  const found = teacherMap.get(tc);
+                  if (!found) {
+                    unmapped.add(`Guru:${tc}`);
+                    return `Guru #${tc}`;
+                  }
+                  return found;
+                })
+                .join(' / ');
+            } else if (rawCell.includes('|')) {
+              const partsCell = rawCell.split('|').map((x) => x.trim());
+              subject = (partsCell[0] || rawCell).slice(0, 120);
+              teacherName = (partsCell[1] || '').slice(0, 160);
+            }
+            rawSlots.push({
+              dayOfWeek: dayNum,
+              segmentId: seg,
+              periodLabel: row.periodLabel || `${rIdx + 1}`,
+              startTime: row.startTime || '07:30',
+              endTime: row.endTime || row.startTime || '08:10',
+              subject,
+              className: classes[cIdx],
+              teacherName,
+              jp: 1,
+            });
+            cnt += 1;
+          }
+        }
+        dayCounts.push(`${DAY_NAMES[dayNum]}: ${cnt} jam-kelas`);
+      }
+
+      const byClassDay = new Map();
+      for (const s of rawSlots) {
+        const key = `${s.dayOfWeek}__${s.className}`;
+        if (!byClassDay.has(key)) byClassDay.set(key, []);
+        byClassDay.get(key).push(s);
+      }
+      const fmtRange = (labels) => {
+        const clean = labels.map((l) => l.replace(/^jam\s*/i, '').trim()).filter(Boolean);
+        if (!clean.length) return 'Jam 1';
+        if (clean.length === 1) return /^jam/i.test(labels[0]) ? labels[0] : `Jam ${clean[0]}`;
+        return `Jam ${clean[0]}–${clean[clean.length - 1]}`;
+      };
+      const stamp = Date.now().toString(36);
+      const mergedSlots = [];
+      let mIdx = 0;
+      for (const arr of byClassDay.values()) {
+        let cur = null;
+        for (const s of arr) {
+          if (
+            cur &&
+            cur.segmentId === s.segmentId &&
+            cur.subject === s.subject &&
+            cur.teacherName === s.teacherName &&
+            (cur.endTime === s.startTime || !cur.endTime || !s.startTime)
+          ) {
+            cur.endTime = s.endTime || cur.endTime;
+            cur.jp += s.jp;
+            cur.labels.push(s.periodLabel);
+          } else {
+            if (cur) {
+              mergedSlots.push({
+                id: `sl_ai_${stamp}_${mIdx++}`,
+                dayOfWeek: cur.dayOfWeek,
+                periodLabel: fmtRange(cur.labels),
+                startTime: cur.startTime,
+                endTime: cur.endTime || cur.startTime,
+                subject: cur.subject,
+                className: cur.className,
+                ...(cur.teacherName ? { teacherName: cur.teacherName } : {}),
+                jp: Math.min(12, cur.jp),
+              });
+            }
+            cur = { ...s, labels: [s.periodLabel] };
+          }
+        }
+        if (cur) {
+          mergedSlots.push({
+            id: `sl_ai_${stamp}_${mIdx++}`,
+            dayOfWeek: cur.dayOfWeek,
+            periodLabel: fmtRange(cur.labels),
+            startTime: cur.startTime,
+            endTime: cur.endTime || cur.startTime,
+            subject: cur.subject,
+            className: cur.className,
+            ...(cur.teacherName ? { teacherName: cur.teacherName } : {}),
+            jp: Math.min(12, cur.jp),
+          });
+        }
+      }
+      mergedSlots.sort((a, b) =>
+        a.dayOfWeek !== b.dayOfWeek
+          ? a.dayOfWeek - b.dayOfWeek
+          : a.startTime.localeCompare(b.startTime) || a.className.localeCompare(b.className, 'id', { numeric: true }),
+      );
+      const finalSlots = mergedSlots.slice(0, 600);
+      const detectedClasses = Array.from(new Set(finalSlots.map((s) => s.className))).sort((a, b) =>
+        a.localeCompare(b, 'id', { numeric: true }),
+      );
+      const detectedTeachers = Array.from(
+        new Set(
+          finalSlots
+            .flatMap((s) => (s.teacherName || '').split(/\s*\/\s*/))
+            .map((t) => t.trim())
+            .filter(Boolean),
+        ),
+      ).sort((a, b) => a.localeCompare(b, 'id'));
+
+      if (unmapped.size > 0) {
+        dayWarnings.push(`Kode belum ada di legenda: ${Array.from(unmapped).slice(0, 15).join(', ')}.`);
+      }
+      const semester = String(meta.semester ?? semesterHint ?? 'Ganjil') === 'Genap' ? 'Genap' : 'Ganjil';
+      const academicYear = String(meta.academicYear ?? academicYearHint ?? '').trim().slice(0, 20);
+      const result = {
+        title:
+          String(meta.title ?? titleHint ?? '').trim().slice(0, 160) ||
+          `Jadwal Pelajaran ${academicYear} (${semester})`.trim(),
+        academicYear,
+        semester,
+        breakTimes: String(meta.breakTimes ?? '').trim().slice(0, 240),
+        summary: `Berhasil membaca ${effectiveDays.length} hari (${dayCounts.join(', ')}), ${detectedClasses.length} kelas, dan ${detectedTeachers.length} guru (${finalSlots.length} blok JP tergabung dari ${rawSlots.length} sesi).`.slice(0, 900),
+        warnings: [
+          ...(Array.isArray(meta.warnings) ? meta.warnings : []).map((w) => String(w ?? '').trim()).filter(Boolean),
+          ...dayWarnings,
+        ].slice(0, 30),
+        slots: finalSlots,
+        detectedClasses,
+        detectedTeachers,
+      };
+      return jsonResponse(req, { status: 'done', result });
+    }
+
     return jsonResponse(req, { error: 'Endpoint AI tidak ditemukan di Netlify Functions.' }, 404);
   } catch (err) {
     console.error('Netlify/Vercel AI function error:', err);

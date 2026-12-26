@@ -27,9 +27,13 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isSuperAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'indrakusuma07@guru.smp.belajar.id';
+    }
+
     function isAdmin() {
-      return isVerifiedUser() && (
-        request.auth.token.email == 'indrakusuma07@guru.smp.belajar.id' ||
+      return isSuperAdmin() || (
+        isVerifiedUser() &&
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -64,7 +68,7 @@ service cloud.firestore {
     }
 
     function isSameSchool(schoolId) {
-      return isAdmin() || (
+      return isSuperAdmin() || (
         isActiveUser() && (
           (
             ('schoolId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
@@ -73,6 +77,28 @@ service cloud.firestore {
             !('schoolId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
             && schoolId == 'school_default'
           )
+        )
+      );
+    }
+
+    function isSchoolAdminOf(schoolId) {
+      return isSuperAdmin() || (
+        isAdmin() && isSameSchool(schoolId)
+      );
+    }
+
+    function docInUserSchool(data) {
+      return isSuperAdmin() || (
+        ('schoolId' in data && isSameSchool(data.schoolId)) ||
+        (!('schoolId' in data) && isSameSchool('school_default'))
+      );
+    }
+
+    function docManagedBySchoolAdmin(data) {
+      return isSuperAdmin() || (
+        isAdmin() && (
+          ('schoolId' in data && isSameSchool(data.schoolId)) ||
+          (!('schoolId' in data) && isSameSchool('school_default'))
         )
       );
     }
@@ -181,11 +207,61 @@ service cloud.firestore {
         && isValidIsoDate(data.updatedAt);
     }
 
+    function isValidSchool(data) {
+      return data.keys().hasAll(['id', 'name', 'educationLevel', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'npsn', 'educationLevel', 'address', 'city', 'status', 'adminUid', 'adminName', 'createdAt', 'updatedAt'])
+        && isValidSchoolId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && (!('npsn' in data) || (data.npsn is string && data.npsn.size() <= 30))
+        && data.educationLevel in ['SD', 'SMP', 'SMA', 'SMK']
+        && (!('address' in data) || (data.address is string && data.address.size() <= 300))
+        && (!('city' in data) || (data.city is string && data.city.size() <= 120))
+        && data.status in ['active', 'inactive']
+        && (!('adminUid' in data) || (data.adminUid is string && data.adminUid.size() <= 128))
+        && (!('adminName' in data) || (data.adminName is string && data.adminName.size() <= 120))
+        && isValidIsoDate(data.createdAt)
+        && isValidIsoDate(data.updatedAt);
+    }
+
+    function isValidOfficialScheduleFile(data) {
+      return data.keys().hasAll(['id', 'schoolId', 'title', 'academicYear', 'semester', 'fileName', 'mimeType', 'fileSize', 'storageMode', 'isPublished', 'uploadedByUid', 'uploadedByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'schoolId', 'title', 'academicYear', 'semester', 'fileName', 'mimeType', 'fileSize', 'storageMode', 'storagePath', 'downloadUrl', 'dataUrl', 'localFileId', 'chunkCount', 'isPublished', 'uploadedByUid', 'uploadedByName', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidSchoolId(data.schoolId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.academicYear is string && data.academicYear.size() >= 4 && data.academicYear.size() <= 20
+        && data.semester in ['Ganjil', 'Genap']
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 220
+        && data.mimeType is string && data.mimeType.size() <= 120
+        && isValidNumberRange(data.fileSize, 0, 10485760)
+        && data.storageMode in ['firebase_storage', 'firestore_inline', 'firestore_chunked', 'indexeddb']
+        && (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 320))
+        && (!('downloadUrl' in data) || (data.downloadUrl is string && data.downloadUrl.size() <= 1000))
+        && (!('dataUrl' in data) || (data.dataUrl is string && data.dataUrl.size() <= 920000))
+        && (!('localFileId' in data) || (data.localFileId is string && data.localFileId.size() <= 160))
+        && (!('chunkCount' in data) || (data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 30))
+        && data.isPublished is bool
+        && isValidId(data.uploadedByUid)
+        && data.uploadedByName is string && data.uploadedByName.size() >= 1 && data.uploadedByName.size() <= 120
+        && isValidIsoDate(data.createdAt)
+        && isValidIsoDate(data.updatedAt);
+    }
+
+    function isValidOfficialScheduleChunk(data, fileId) {
+      return data.keys().hasAll(['fileId', 'index', 'data'])
+        && data.keys().hasOnly(['fileId', 'index', 'data'])
+        && isValidId(data.fileId)
+        && data.fileId == fileId
+        && data.index is int && data.index >= 0 && data.index < 30
+        && data.data is string && data.data.size() >= 1 && data.data.size() <= 600000;
+    }
+
     function isValidSchoolClass(data) {
       return data.keys().hasAll(['id', 'ownerId', 'name', 'academicYear', 'semester', 'educationLevel', 'subject', 'kktp', 'weights', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'masterClassId', 'name', 'academicYear', 'semester', 'educationLevel', 'subject', 'teacherName', 'kktp', 'weights', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'schoolId', 'masterClassId', 'name', 'academicYear', 'semester', 'educationLevel', 'subject', 'teacherName', 'kktp', 'weights', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.ownerId)
+        && (!('schoolId' in data) || isValidSchoolId(data.schoolId))
         && (!('masterClassId' in data) || (data.masterClassId is string && data.masterClassId.size() <= 160))
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && data.academicYear is string && data.academicYear.size() >= 4 && data.academicYear.size() <= 20
@@ -216,8 +292,9 @@ service cloud.firestore {
 
     function isValidMasterClass(data) {
       return data.keys().hasAll(['id', 'name', 'academicYear', 'semester', 'educationLevel', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'name', 'academicYear', 'semester', 'educationLevel', 'homeroomTeacher', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'schoolId', 'name', 'academicYear', 'semester', 'educationLevel', 'homeroomTeacher', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
+        && (!('schoolId' in data) || isValidSchoolId(data.schoolId))
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && data.academicYear is string && data.academicYear.size() >= 4 && data.academicYear.size() <= 20
         && data.semester in ['Ganjil', 'Genap']
@@ -229,8 +306,9 @@ service cloud.firestore {
 
     function isValidMasterStudent(data) {
       return data.keys().hasAll(['id', 'masterClassId', 'nis', 'name', 'gender', 'active', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'masterClassId', 'nis', 'name', 'gender', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'schoolId', 'masterClassId', 'nis', 'name', 'gender', 'active', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
+        && (!('schoolId' in data) || isValidSchoolId(data.schoolId))
         && isValidId(data.masterClassId)
         && data.nis is string && data.nis.size() >= 1 && data.nis.size() <= 40
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
@@ -242,8 +320,9 @@ service cloud.firestore {
 
     function isValidBkCase(data) {
       return data.keys().hasAll(['id', 'studentId', 'studentName', 'studentNis', 'classId', 'className', 'counselorUid', 'counselorName', 'date', 'category', 'notes', 'followUpAction', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'studentId', 'studentName', 'studentNis', 'classId', 'className', 'counselorUid', 'counselorName', 'date', 'category', 'notes', 'followUpAction', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'schoolId', 'studentId', 'studentName', 'studentNis', 'classId', 'className', 'counselorUid', 'counselorName', 'date', 'category', 'notes', 'followUpAction', 'status', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
+        && (!('schoolId' in data) || isValidSchoolId(data.schoolId))
         && data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 160
         && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
         && data.studentNis is string && data.studentNis.size() >= 1 && data.studentNis.size() <= 40
@@ -591,8 +670,9 @@ service cloud.firestore {
     }
 
     function isValidTeachingSchedule(data) {
-      return data.keys().hasAll(['id', 'ownerId', 'schoolId', 'isOfficial', 'academicYear', 'semester', 'title', 'slots', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'schoolId', 'isOfficial', 'academicYear', 'semester', 'title', 'breakTimes', 'slots', 'status', 'createdAt', 'updatedAt'])
+      let ks = data.keys();
+      return ks.hasAll(['id', 'ownerId', 'schoolId', 'isOfficial', 'academicYear', 'semester', 'title', 'slots', 'status', 'createdAt', 'updatedAt'])
+        && ks.hasOnly(['id', 'ownerId', 'schoolId', 'isOfficial', 'academicYear', 'semester', 'title', 'breakTimes', 'slots', 'status', 'sourceFileName', 'aiSummary', 'publishedAt', 'publishedByName', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.ownerId)
         && isValidSchoolId(data.schoolId)
@@ -600,10 +680,14 @@ service cloud.firestore {
         && data.academicYear is string && data.academicYear.size() >= 4 && data.academicYear.size() <= 20
         && data.semester in ['Ganjil', 'Genap']
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
-        && (!('breakTimes' in data) || (data.breakTimes is string && data.breakTimes.size() <= 200))
-        && data.slots is list && data.slots.size() <= 80
+        && (!('breakTimes' in data) || (data.breakTimes is string && data.breakTimes.size() <= 240))
+        && data.slots is list && data.slots.size() <= 600
         && (data.slots.size() == 0 || data.slots[0] is map)
         && isValidAdminStatus(data.status)
+        && (!('sourceFileName' in data) || (data.sourceFileName is string && data.sourceFileName.size() <= 200))
+        && (!('aiSummary' in data) || (data.aiSummary is string && data.aiSummary.size() <= 1000))
+        && (!('publishedAt' in data) || isValidIsoDate(data.publishedAt))
+        && (!('publishedByName' in data) || (data.publishedByName is string && data.publishedByName.size() <= 120))
         && isValidIsoDate(data.createdAt)
         && isValidIsoDate(data.updatedAt);
     }
@@ -732,23 +816,32 @@ service cloud.firestore {
       allow list, write: if false;
     }
 
-    // Admin registry
-    match /admins/{adminUid} {
-      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
-      allow list: if isAdmin();
-      allow create, update, delete: if isValidId(adminUid) && isAdmin();
+    // Schools directory (non-PII metadata readable at registration; managed ONLY by Admin Pusat)
+    match /schools/{schoolId} {
+      allow get: if isValidSchoolId(schoolId);
+      allow list: if true;
+      allow create: if isValidSchoolId(schoolId) && isSuperAdmin() && isValidSchool(incoming()) && incoming().id == schoolId;
+      allow update: if isValidSchoolId(schoolId) && isSuperAdmin() && isValidSchool(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidSchoolId(schoolId) && isSuperAdmin() && schoolId != 'school_default';
     }
 
-    // Users (PII-isolated: owner or admin only)
+    // Admin registry (managed strictly by Admin Pusat)
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create, update, delete: if isValidId(adminUid) && isSuperAdmin();
+    }
+
+    // Users (PII-isolated: owner, Admin Pusat, or Admin Sekolah of the same school only)
     match /users/{uid} {
-      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isValidId(uid) && (isOwner(uid) || isSuperAdmin() || docManagedBySchoolAdmin(existing()));
+      allow list: if isSuperAdmin() || docManagedBySchoolAdmin(existing());
       allow create: if isVerifiedUser()
         && isValidId(uid)
         && isValidUserProfile(incoming())
         && incoming().uid == uid
         && (
-          isAdmin() ||
+          isSuperAdmin() ||
           (
             uid == request.auth.uid &&
             (
@@ -773,15 +866,22 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && (
-          isAdmin() ||
+          isSuperAdmin() ||
+          (
+            docManagedBySchoolAdmin(existing()) &&
+            incoming().role in ['guru', 'bk'] &&
+            existing().role != 'admin' &&
+            incoming().schoolId == existing().schoolId
+          ) ||
           (
             isOwner(uid) &&
             incoming().role == existing().role &&
             incoming().status == existing().status &&
+            incoming().schoolId == existing().schoolId &&
             incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'nip', 'schoolName', 'educationLevel', 'subject', 'assignedClassNames', 'avatarUrl', 'letterhead', 'updatedAt'])
           )
         );
-      allow delete: if isValidId(uid) && isAdmin();
+      allow delete: if isValidId(uid) && (isSuperAdmin() || (docManagedBySchoolAdmin(existing()) && existing().role != 'admin'));
     }
 
     // Global settings
@@ -803,31 +903,31 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Master Classes (Admin-managed school-wide templates)
+    // Master Classes (School-isolated templates managed by school admin or Admin Pusat)
     match /masterClasses/{classId} {
-      allow get: if isValidId(classId) && isVerifiedUser();
-      allow list: if isVerifiedUser();
-      allow create: if isValidId(classId) && isAdmin() && isValidMasterClass(incoming()) && incoming().id == classId;
-      allow update: if isValidId(classId) && isAdmin() && isValidMasterClass(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'academicYear', 'semester', 'educationLevel', 'homeroomTeacher', 'updatedAt']);
-      allow delete: if isValidId(classId) && isAdmin();
+      allow get: if isValidId(classId) && isVerifiedUser() && docInUserSchool(existing());
+      allow list: if isVerifiedUser() && docInUserSchool(existing());
+      allow create: if isValidId(classId) && docManagedBySchoolAdmin(incoming()) && isValidMasterClass(incoming()) && incoming().id == classId;
+      allow update: if isValidId(classId) && docManagedBySchoolAdmin(existing()) && isValidMasterClass(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['schoolId', 'name', 'academicYear', 'semester', 'educationLevel', 'homeroomTeacher', 'updatedAt']);
+      allow delete: if isValidId(classId) && docManagedBySchoolAdmin(existing());
     }
 
-    // Master Students (Admin-managed school-wide student list per class)
+    // Master Students (School-isolated student list managed by school admin or Admin Pusat)
     match /masterStudents/{studentId} {
-      allow get: if isValidId(studentId) && isVerifiedUser();
-      allow list: if isVerifiedUser();
-      allow create: if isValidId(studentId) && isAdmin() && isValidMasterStudent(incoming()) && incoming().id == studentId && exists(/databases/$(database)/documents/masterClasses/$(incoming().masterClassId));
-      allow update: if isValidId(studentId) && isAdmin() && isValidMasterStudent(incoming()) && incoming().id == existing().id && incoming().masterClassId == existing().masterClassId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['nis', 'name', 'gender', 'active', 'updatedAt']);
-      allow delete: if isValidId(studentId) && isAdmin();
+      allow get: if isValidId(studentId) && isVerifiedUser() && docInUserSchool(existing());
+      allow list: if isVerifiedUser() && docInUserSchool(existing());
+      allow create: if isValidId(studentId) && docManagedBySchoolAdmin(incoming()) && isValidMasterStudent(incoming()) && incoming().id == studentId && exists(/databases/$(database)/documents/masterClasses/$(incoming().masterClassId));
+      allow update: if isValidId(studentId) && docManagedBySchoolAdmin(existing()) && isValidMasterStudent(incoming()) && incoming().id == existing().id && incoming().masterClassId == existing().masterClassId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['schoolId', 'nis', 'name', 'gender', 'active', 'updatedAt']);
+      allow delete: if isValidId(studentId) && docManagedBySchoolAdmin(existing());
     }
 
-    // BK Counseling & Follow-up Cases
+    // BK Counseling & Follow-up Cases (School-isolated)
     match /bkCases/{caseId} {
-      allow get: if isValidId(caseId) && (isBk() || isAdmin());
-      allow list: if isBk() || isAdmin();
-      allow create: if isValidId(caseId) && (isBk() || isAdmin()) && isValidBkCase(incoming()) && incoming().id == caseId && incoming().counselorUid == request.auth.uid;
-      allow update: if isValidId(caseId) && (isBk() || isAdmin()) && isValidBkCase(incoming()) && incoming().id == existing().id && incoming().counselorUid == existing().counselorUid && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['studentId', 'studentName', 'studentNis', 'classId', 'className', 'date', 'category', 'notes', 'followUpAction', 'status', 'updatedAt']);
-      allow delete: if isValidId(caseId) && (isAdmin() || (isBk() && existing().counselorUid == request.auth.uid));
+      allow get: if isValidId(caseId) && ((isBk() && docInUserSchool(existing())) || docManagedBySchoolAdmin(existing()));
+      allow list: if (isBk() && docInUserSchool(existing())) || docManagedBySchoolAdmin(existing());
+      allow create: if isValidId(caseId) && ((isBk() && docInUserSchool(incoming())) || docManagedBySchoolAdmin(incoming())) && isValidBkCase(incoming()) && incoming().id == caseId && incoming().counselorUid == request.auth.uid;
+      allow update: if isValidId(caseId) && ((isBk() && docInUserSchool(existing())) || docManagedBySchoolAdmin(existing())) && isValidBkCase(incoming()) && incoming().id == existing().id && incoming().counselorUid == existing().counselorUid && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['schoolId', 'studentId', 'studentName', 'studentNis', 'classId', 'className', 'date', 'category', 'notes', 'followUpAction', 'status', 'updatedAt']);
+      allow delete: if isValidId(caseId) && (docManagedBySchoolAdmin(existing()) || (isBk() && existing().counselorUid == request.auth.uid));
     }
 
     // Classes
@@ -901,31 +1001,31 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Shared Official School Calendar (Admin writes all, active same-school teachers read ONLY published/approved)
+    // Shared Official School Calendar (Admin Sekolah writes own school; same-school teachers read ONLY published)
     match /schoolCalendars/{calendarId} {
-      allow get: if isValidId(calendarId) && (isAdmin() || (isActiveUser() && isSameSchool(existing().schoolId) && existing().status == 'published'));
-      allow list: if isAdmin() || (isActiveUser() && isSameSchool(existing().schoolId) && existing().status == 'published');
-      allow create: if isValidId(calendarId) && isAdmin() && isValidSchoolCalendar(incoming()) && incoming().id == calendarId;
-      allow update: if isValidId(calendarId) && isAdmin() && isValidSchoolCalendar(incoming()) && incoming().id == existing().id && incoming().schoolId == existing().schoolId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['schoolName', 'academicYear', 'semester', 'startDate', 'endDate', 'schoolDays', 'status', 'version', 'changeSummary', 'events', 'updatedByUid', 'updatedByName', 'approvalStatus', 'approvedByUid', 'approvedByName', 'approvedAt', 'analysisId', 'sourceFileName', 'calcConfig', 'updatedAt']);
-      allow delete: if isValidId(calendarId) && isAdmin();
+      allow get: if isValidId(calendarId) && (isSchoolAdminOf(existing().schoolId) || (isActiveUser() && isSameSchool(existing().schoolId) && existing().status == 'published'));
+      allow list: if isSchoolAdminOf(existing().schoolId) || (isActiveUser() && isSameSchool(existing().schoolId) && existing().status == 'published');
+      allow create: if isValidId(calendarId) && isSchoolAdminOf(incoming().schoolId) && isValidSchoolCalendar(incoming()) && incoming().id == calendarId;
+      allow update: if isValidId(calendarId) && isSchoolAdminOf(existing().schoolId) && isValidSchoolCalendar(incoming()) && incoming().id == existing().id && incoming().schoolId == existing().schoolId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['schoolName', 'academicYear', 'semester', 'startDate', 'endDate', 'schoolDays', 'status', 'version', 'changeSummary', 'events', 'updatedByUid', 'updatedByName', 'approvalStatus', 'approvedByUid', 'approvedByName', 'approvedAt', 'analysisId', 'sourceFileName', 'calcConfig', 'updatedAt']);
+      allow delete: if isValidId(calendarId) && isSchoolAdminOf(existing().schoolId);
     }
 
-    // AI Calendar Analyzer records (Admin only — contains drafts, raw extraction, and verification workflow)
+    // AI Calendar Analyzer records (School Admin of that school or Admin Pusat only)
     match /calendarAnalyses/{analysisId} {
-      allow get: if isValidId(analysisId) && isAdmin();
-      allow list: if isAdmin();
-      allow create: if isValidId(analysisId) && isAdmin() && isValidCalendarAnalysisRecord(incoming()) && incoming().id == analysisId;
-      allow update: if isValidId(analysisId) && isAdmin() && isValidCalendarAnalysisRecord(incoming()) && incoming().id == existing().id && incoming().schoolId == existing().schoolId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['storageMode', 'storagePath', 'downloadUrl', 'localFileId', 'pageCount', 'issuerName', 'region', 'academicYear', 'semesterScope', 'schoolYearStart', 'schoolYearEnd', 'semesterSpans', 'extractedEvents', 'conflicts', 'warnings', 'rawAiSummary', 'calcConfig', 'analysisStatus', 'reviewedByUid', 'reviewedByName', 'reviewedAt', 'approvedByUid', 'approvedByName', 'approvedAt', 'rejectionNote', 'revisionNote', 'version', 'previousCalendarId', 'linkedCalendarId', 'updatedAt']);
-      allow delete: if isValidId(analysisId) && isAdmin();
+      allow get: if isValidId(analysisId) && isSchoolAdminOf(existing().schoolId);
+      allow list: if isSchoolAdminOf(existing().schoolId);
+      allow create: if isValidId(analysisId) && isSchoolAdminOf(incoming().schoolId) && isValidCalendarAnalysisRecord(incoming()) && incoming().id == analysisId;
+      allow update: if isValidId(analysisId) && isSchoolAdminOf(existing().schoolId) && isValidCalendarAnalysisRecord(incoming()) && incoming().id == existing().id && incoming().schoolId == existing().schoolId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['storageMode', 'storagePath', 'downloadUrl', 'localFileId', 'pageCount', 'issuerName', 'region', 'academicYear', 'semesterScope', 'schoolYearStart', 'schoolYearEnd', 'semesterSpans', 'extractedEvents', 'conflicts', 'warnings', 'rawAiSummary', 'calcConfig', 'analysisStatus', 'reviewedByUid', 'reviewedByName', 'reviewedAt', 'approvedByUid', 'approvedByName', 'approvedAt', 'rejectionNote', 'revisionNote', 'version', 'previousCalendarId', 'linkedCalendarId', 'updatedAt']);
+      allow delete: if isValidId(analysisId) && isSchoolAdminOf(existing().schoolId);
     }
 
-    // Personal Teacher Calendar Events (owner or admin only)
+    // Calendar Events (School Admin of that school or Admin Pusat only)
     match /teacherCalendarEvents/{eventId} {
-      allow get: if isValidId(eventId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(eventId) && isValidTeacherCalendarEvent(incoming()) && incoming().ownerId == request.auth.uid && incoming().id == eventId;
-      allow update: if isVerifiedUser() && isValidId(eventId) && isValidTeacherCalendarEvent(incoming()) && incoming().ownerId == existing().ownerId && incoming().schoolId == existing().schoolId && incoming().id == existing().id && incoming().createdAt == existing().createdAt && (isOwner(existing().ownerId) || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['academicYear', 'semester', 'title', 'category', 'startDate', 'endDate', 'description', 'updatedAt']);
-      allow delete: if isVerifiedUser() && isValidId(eventId) && (isOwner(existing().ownerId) || isAdmin());
+      allow get: if isValidId(eventId) && isSignedIn() && (isSchoolAdminOf(existing().schoolId) || existing().ownerId == request.auth.uid);
+      allow list: if isSignedIn() && (isSchoolAdminOf(existing().schoolId) || existing().ownerId == request.auth.uid);
+      allow create: if isValidId(eventId) && isSchoolAdminOf(incoming().schoolId) && isValidTeacherCalendarEvent(incoming()) && incoming().ownerId == request.auth.uid && incoming().id == eventId;
+      allow update: if isValidId(eventId) && isSchoolAdminOf(existing().schoolId) && isValidTeacherCalendarEvent(incoming()) && incoming().ownerId == existing().ownerId && incoming().schoolId == existing().schoolId && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['academicYear', 'semester', 'title', 'category', 'startDate', 'endDate', 'description', 'updatedAt']);
+      allow delete: if isValidId(eventId) && isSchoolAdminOf(existing().schoolId);
     }
 
     // Effective Week Plans (owner or admin only)
@@ -964,13 +1064,59 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() && isValidId(planId) && (isOwner(existing().ownerId) || isAdmin());
     }
 
-    // Teaching Schedules (official = Admin writes & same-school reads; personal = owner writes & reads)
+    // Teaching Schedules (School Admin manages own school; Guru & BK read ONLY published official schedules in same school)
     match /teachingSchedules/{scheduleId} {
-      allow get: if isValidId(scheduleId) && (isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid) || (existing().isOfficial == true && isSameSchool(existing().schoolId)));
-      allow list: if isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid) || (existing().isOfficial == true && isSameSchool(existing().schoolId));
-      allow create: if isVerifiedUser() && isValidId(scheduleId) && isValidTeachingSchedule(incoming()) && incoming().id == scheduleId && ((incoming().isOfficial == true && isAdmin()) || (incoming().isOfficial == false && incoming().ownerId == request.auth.uid));
-      allow update: if isVerifiedUser() && isValidId(scheduleId) && isValidTeachingSchedule(incoming()) && incoming().id == existing().id && incoming().schoolId == existing().schoolId && incoming().ownerId == existing().ownerId && incoming().isOfficial == existing().isOfficial && incoming().createdAt == existing().createdAt && ((existing().isOfficial == true && isAdmin()) || (existing().isOfficial == false && (isOwner(existing().ownerId) || isAdmin()))) && incoming().diff(existing()).affectedKeys().hasOnly(['academicYear', 'semester', 'title', 'breakTimes', 'slots', 'status', 'updatedAt']);
-      allow delete: if isVerifiedUser() && isValidId(scheduleId) && ((existing().isOfficial == true && isAdmin()) || (existing().isOfficial == false && (isOwner(existing().ownerId) || isAdmin())));
+      allow get: if isValidId(scheduleId) && (isSchoolAdminOf(existing().schoolId) || (isActiveUser() && existing().isOfficial == true && existing().status == 'final' && isSameSchool(existing().schoolId)));
+      allow list: if isSchoolAdminOf(existing().schoolId) || (isActiveUser() && existing().isOfficial == true && existing().status == 'final' && isSameSchool(existing().schoolId));
+      allow create: if isValidId(scheduleId) && isSchoolAdminOf(incoming().schoolId) && incoming().id == scheduleId && isValidTeachingSchedule(incoming());
+      allow update: if isValidId(scheduleId) && isSchoolAdminOf(existing().schoolId) && incoming().id == existing().id && incoming().schoolId == existing().schoolId && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['isOfficial', 'academicYear', 'semester', 'title', 'breakTimes', 'slots', 'status', 'sourceFileName', 'aiSummary', 'publishedAt', 'publishedByName', 'updatedAt']) && isValidTeachingSchedule(incoming());
+      allow delete: if isValidId(scheduleId) && isSchoolAdminOf(existing().schoolId);
+    }
+
+    // Official Uploaded Schedule Files (School Admin uploads/manages; same-school Guru & BK view/download published files)
+    match /officialScheduleFiles/{fileId} {
+      allow get: if isValidId(fileId) && (isSchoolAdminOf(existing().schoolId) || (isActiveUser() && existing().isPublished == true && isSameSchool(existing().schoolId)));
+      allow list: if isSchoolAdminOf(existing().schoolId) || (isActiveUser() && existing().isPublished == true && isSameSchool(existing().schoolId));
+      allow create: if isValidId(fileId) && isSchoolAdminOf(incoming().schoolId) && incoming().id == fileId && incoming().uploadedByUid == request.auth.uid && isValidOfficialScheduleFile(incoming());
+      allow update: if isValidId(fileId) && isValidOfficialScheduleFile(incoming()) && isSchoolAdminOf(existing().schoolId) && incoming().id == existing().id && incoming().schoolId == existing().schoolId && incoming().uploadedByUid == existing().uploadedByUid && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'academicYear', 'semester', 'fileName', 'mimeType', 'fileSize', 'storageMode', 'storagePath', 'downloadUrl', 'dataUrl', 'localFileId', 'chunkCount', 'isPublished', 'updatedAt']);
+      allow delete: if isValidId(fileId) && isSchoolAdminOf(existing().schoolId);
+
+      // Chunked binary payloads (base64 slices <= 600KB) for cross-device files > 650KB when Firebase Storage is inactive
+      match /chunks/{chunkId} {
+        allow get: if isValidId(fileId) && isValidId(chunkId)
+          && exists(/databases/$(database)/documents/officialScheduleFiles/$(fileId))
+          && (
+            isSchoolAdminOf(get(/databases/$(database)/documents/officialScheduleFiles/$(fileId)).data.schoolId)
+            || (
+              isActiveUser()
+              && get(/databases/$(database)/documents/officialScheduleFiles/$(fileId)).data.isPublished == true
+              && isSameSchool(get(/databases/$(database)/documents/officialScheduleFiles/$(fileId)).data.schoolId)
+            )
+          );
+        allow list: if isValidId(fileId)
+          && exists(/databases/$(database)/documents/officialScheduleFiles/$(fileId))
+          && (
+            isSchoolAdminOf(get(/databases/$(database)/documents/officialScheduleFiles/$(fileId)).data.schoolId)
+            || (
+              isActiveUser()
+              && get(/databases/$(database)/documents/officialScheduleFiles/$(fileId)).data.isPublished == true
+              && isSameSchool(get(/databases/$(database)/documents/officialScheduleFiles/$(fileId)).data.schoolId)
+            )
+          );
+        allow create: if isValidId(fileId) && isValidId(chunkId)
+          && isValidOfficialScheduleChunk(incoming(), fileId)
+          && exists(/databases/$(database)/documents/officialScheduleFiles/$(fileId))
+          && isSchoolAdminOf(get(/databases/$(database)/documents/officialScheduleFiles/$(fileId)).data.schoolId);
+        allow update: if isValidId(fileId) && isValidId(chunkId)
+          && isValidOfficialScheduleChunk(incoming(), fileId)
+          && exists(/databases/$(database)/documents/officialScheduleFiles/$(fileId))
+          && isSchoolAdminOf(get(/databases/$(database)/documents/officialScheduleFiles/$(fileId)).data.schoolId)
+          && incoming().fileId == existing().fileId
+          && incoming().index == existing().index;
+        allow delete: if isValidId(fileId) && isValidId(chunkId)
+          && exists(/databases/$(database)/documents/officialScheduleFiles/$(fileId))
+          && isSchoolAdminOf(get(/databases/$(database)/documents/officialScheduleFiles/$(fileId)).data.schoolId);
+      }
     }
 
     // Document Templates (owner or admin only)
@@ -999,22 +1145,22 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // School Backup Configuration (Admin writes only; active same-school teachers read non-secret status)
+    // School Backup Configuration (School Admin of that school or Admin Pusat writes; active same-school teachers read)
     match /systemBackupConfig/{schoolId} {
-      allow get: if isValidSchoolId(schoolId) && (isAdmin() || (isActiveUser() && isSameSchool(schoolId)));
-      allow list: if isAdmin();
-      allow create: if isValidSchoolId(schoolId) && isAdmin() && isValidSchoolBackupConfig(incoming()) && incoming().id == schoolId && incoming().schoolId == schoolId;
-      allow update: if isValidSchoolId(schoolId) && isAdmin() && isValidSchoolBackupConfig(incoming()) && incoming().id == existing().id && incoming().schoolId == existing().schoolId;
+      allow get: if isValidSchoolId(schoolId) && (isSchoolAdminOf(schoolId) || (isActiveUser() && isSameSchool(schoolId)));
+      allow list: if isSuperAdmin() || isSchoolAdminOf(existing().schoolId);
+      allow create: if isValidSchoolId(schoolId) && isSchoolAdminOf(schoolId) && isValidSchoolBackupConfig(incoming()) && incoming().id == schoolId && incoming().schoolId == schoolId;
+      allow update: if isValidSchoolId(schoolId) && isSchoolAdminOf(schoolId) && isValidSchoolBackupConfig(incoming()) && incoming().id == existing().id && incoming().schoolId == existing().schoolId;
       allow delete: if false;
     }
 
-    // Verified Backup Manifest Records (Admin manages; active same-school teachers read summary)
+    // Verified Backup Manifest Records (School Admin manages own school; active same-school teachers read summary)
     match /backupRecords/{backupId} {
-      allow get: if isValidId(backupId) && (isAdmin() || (isActiveUser() && isSameSchool(existing().schoolId)));
-      allow list: if isAdmin() || (isActiveUser() && isSameSchool(existing().schoolId));
-      allow create: if isValidId(backupId) && isAdmin() && isValidBackupManifest(incoming()) && incoming().backupId == backupId;
-      allow update: if isValidId(backupId) && isAdmin() && isValidBackupManifest(incoming()) && incoming().backupId == existing().backupId && incoming().schoolId == existing().schoolId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus', 'verificationMessage', 'driveFileId', 'driveFileName', 'manifestFileId', 'fileSizeBytes', 'pinned', 'verifiedAt']);
-      allow delete: if isValidId(backupId) && isAdmin();
+      allow get: if isValidId(backupId) && (isSchoolAdminOf(existing().schoolId) || (isActiveUser() && isSameSchool(existing().schoolId)));
+      allow list: if isSchoolAdminOf(existing().schoolId) || (isActiveUser() && isSameSchool(existing().schoolId));
+      allow create: if isValidId(backupId) && isSchoolAdminOf(incoming().schoolId) && isValidBackupManifest(incoming()) && incoming().backupId == backupId;
+      allow update: if isValidId(backupId) && isSchoolAdminOf(existing().schoolId) && isValidBackupManifest(incoming()) && incoming().backupId == existing().backupId && incoming().schoolId == existing().schoolId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus', 'verificationMessage', 'driveFileId', 'driveFileName', 'manifestFileId', 'fileSizeBytes', 'pinned', 'verifiedAt']);
+      allow delete: if isValidId(backupId) && isSchoolAdminOf(existing().schoolId);
     }
 
     // Hybrid Sync Activity Logs (append-only; owner or admin read)

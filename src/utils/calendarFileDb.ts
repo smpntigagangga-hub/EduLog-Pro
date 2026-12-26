@@ -16,6 +16,11 @@ export const ALLOWED_CALENDAR_EXTENSIONS = [
   'png',
 ] as const;
 
+export const ALLOWED_SCHEDULE_EXTENSIONS = [
+  ...ALLOWED_CALENDAR_EXTENSIONS,
+  'xml',
+] as const;
+
 export const MAX_CALENDAR_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
 
 export interface StoredLocalCalendarFile {
@@ -107,6 +112,37 @@ export function validateCalendarFile(file: File): {
       ok: false,
       ext,
       error: 'File kosong (0 byte). Pilih dokumen Kalender Pendidikan yang valid.',
+    };
+  }
+  if (file.size > MAX_CALENDAR_FILE_BYTES) {
+    return {
+      ok: false,
+      ext,
+      error: `Ukuran file (${formatFileSize(file.size)}) melebihi batas maksimal 10 MB.`,
+    };
+  }
+  return { ok: true, ext };
+}
+
+export function validateScheduleFile(file: File): {
+  ok: boolean;
+  ext: string;
+  error?: string;
+} {
+  const parts = file.name.toLowerCase().split('.');
+  const ext = parts.length > 1 ? parts[parts.length - 1] : '';
+  if (!ALLOWED_SCHEDULE_EXTENSIONS.includes(ext as (typeof ALLOWED_SCHEDULE_EXTENSIONS)[number])) {
+    return {
+      ok: false,
+      ext,
+      error: `Format file ".${ext || '?'}" tidak didukung. Gunakan XML, PDF, DOCX, XLSX, XLS, CSV, JPG, atau PNG.`,
+    };
+  }
+  if (file.size === 0) {
+    return {
+      ok: false,
+      ext,
+      error: 'File kosong (0 byte). Pilih file jadwal sekolah yang valid.',
     };
   }
   if (file.size > MAX_CALENDAR_FILE_BYTES) {

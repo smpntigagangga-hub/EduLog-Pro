@@ -18,6 +18,8 @@ import {
   clearDraft,
   cloudDeleteDoc,
   cloudPutDoc,
+  deleteCloudSchool,
+  deleteOfficialScheduleFile,
   fetchCloudBackupConfig,
   fetchCloudDocRaw,
   fetchCloudGlobalSettings,
@@ -25,21 +27,29 @@ import {
   fetchCloudUserProfile,
   fetchPublicDeveloperProfile,
   fetchPublicHeroSlides,
+  fetchPublicSchools,
   loadCachedDeveloperProfile,
   loadCachedHeroSlides,
+  loadCachedSchools,
   loadLocalSnapshot,
   mergeSettingsWithPublicDeveloper,
   resetLocalSnapshot,
   saveCachedDeveloperProfile,
   saveCachedHeroSlides,
+  saveCachedSchools,
   saveCloudGlobalSettings,
+  saveCloudSchool,
   saveDraft,
   saveLocalSnapshot,
   savePublicDeveloperProfile,
   savePublicHeroSlides,
   seedCloudMasterData,
   seedCloudWorkspaceForTeacher,
+  setSchoolAdminRole,
+  togglePublishOfficialScheduleFile,
   updateCloudUserProfile,
+  updateUserSchoolAssignment,
+  uploadAndSaveOfficialScheduleFile,
   upsertCloudUserProfile,
 } from './services/dataAdapter';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -97,7 +107,9 @@ import {
   ADMIN_EMAIL,
   createSafeId,
   DEFAULT_GLOBAL_SETTINGS,
+  DEFAULT_SCHOOL_ID,
   extractPublicDeveloperProfile,
+  isSuperAdminUser,
   type AccountStatus,
   type AdminArchiveItem,
   type AppDataSnapshot,
@@ -117,7 +129,9 @@ import {
   type MasterClass,
   type MasterStudent,
   type NavTab,
+  type OfficialScheduleFile,
   type PrintDocType,
+  type School,
   type SchoolCalendar,
   type SchoolClass,
   type Semester,
@@ -167,10 +181,11 @@ function EduLogApp() {
       : local;
   });
   const [heroSlides, setHeroSlides] = useState<HeroSlide[]>(() => loadCachedHeroSlides());
+  const [publicSchools, setPublicSchools] = useState<School[]>(() => loadCachedSchools());
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [adminInitialSection, setAdminInitialSection] = useState<
-    'teachers' | 'master' | 'settings' | 'logs' | 'storage'
+    'teachers' | 'schools' | 'master' | 'settings' | 'logs' | 'storage'
   >('teachers');
   const [schoolBackupConfig, setSchoolBackupConfig] = useState<SchoolBackupConfig | null>(null);
   const [selectedClassId, setSelectedClassId] = useState<string>('');
@@ -297,6 +312,9 @@ function EduLogApp() {
     fetchPublicHeroSlides().then((slides) => {
       setHeroSlides(slides);
     });
+    fetchPublicSchools().then((schools) => {
+      if (schools.length > 0) setPublicSchools(schools);
+    });
     fetchPublicDeveloperProfile().then(({ profile: pubDev }) => {
       if (pubDev) {
         setSnapshot((prev) => ({
@@ -322,6 +340,34 @@ function EduLogApp() {
             if (profile.role === 'bk') setActiveTab('bk');
             if (profile.status === 'active') {
               const cloudSnap = await fetchCloudSnapshotForUser(profile);
+              // Auto-seed default school record when Admin Pusat logs in and directory is empty
+              if (
+                isSuperAdminUser(profile) &&
+                (!cloudSnap.schools || cloudSnap.schools.length === 0)
+              ) {
+                const now = new Date().toISOString();
+                const defaultSchool: School = {
+                  id: DEFAULT_SCHOOL_ID,
+                  name: cloudSnap.settings.defaultSchoolName || 'SMP Negeri 3 Gangga',
+                  educationLevel: profile.educationLevel || 'SMP',
+                  status: 'active',
+                  adminUid: profile.uid,
+                  adminName: profile.fullName,
+                  createdAt: now,
+                  updatedAt: now,
+                };
+                try {
+                  await saveCloudSchool(defaultSchool);
+                  cloudSnap.schools = [defaultSchool];
+                  setPublicSchools([defaultSchool]);
+                  saveCachedSchools([defaultSchool]);
+                } catch {
+                  // non-fatal; Admin Pusat can add schools manually
+                }
+              } else if (cloudSnap.schools && cloudSnap.schools.length > 0) {
+                setPublicSchools(cloudSnap.schools);
+                saveCachedSchools(cloudSnap.schools);
+              }
               setSnapshot(cloudSnap);
               if (profile.role === 'admin' || profile.email === ADMIN_EMAIL) {
                 const { profile: pubDev, existsInCloud } = await fetchPublicDeveloperProfile();
@@ -473,7 +519,7 @@ function EduLogApp() {
   );
   const userPersonalEvents = useMemo(
     () =>
-      currentUser
+      currentUser?.role === 'admin'
         ? (snapshot.teacherCalendarEvents || []).filter((e) => e.ownerId === currentUser.uid)
         : [],
     [snapshot.teacherCalendarEvents, currentUser],
@@ -518,14 +564,26 @@ function EduLogApp() {
   const visibleSchedules = useMemo(
     () =>
       currentUser
-        ? (snapshot.teachingSchedules || []).filter(
-            (s) =>
-              s.ownerId === currentUser.uid ||
-              (s.isOfficial && s.schoolId === userSchoolId) ||
-              currentUser.role === 'admin',
-          )
+        ? (snapshot.teachingSchedules || []).filter((s) => {
+            if (isSuperAdminUser(currentUser)) return true;
+            const sameSchool = (s.schoolId || DEFAULT_SCHOOL_ID) === userSchoolId;
+            if (!sameSchool) return false;
+            return currentUser.role === 'admin' ? true : s.isOfficial && s.status === 'final';
+          })
         : [],
     [snapshot.teachingSchedules, currentUser, userSchoolId],
+  );
+  const visibleOfficialScheduleFiles = useMemo(
+    () =>
+      currentUser
+        ? (snapshot.officialScheduleFiles || []).filter((f) => {
+            if (isSuperAdminUser(currentUser)) return true;
+            const sameSchool = (f.schoolId || DEFAULT_SCHOOL_ID) === userSchoolId;
+            if (!sameSchool) return false;
+            return currentUser.role === 'admin' ? true : f.isPublished;
+          })
+        : [],
+    [snapshot.officialScheduleFiles, currentUser, userSchoolId],
   );
   const visibleTemplates = useMemo(
     () =>
@@ -646,6 +704,7 @@ function EduLogApp() {
   const handleCompleteOnboarding = async (payload: {
     fullName: string;
     nip: string;
+    schoolId: string;
     schoolName: string;
     educationLevel: EducationLevel;
     subject: string;
@@ -706,6 +765,7 @@ function EduLogApp() {
     fullName: string;
     nip: string;
     email: string;
+    schoolId: string;
     schoolName: string;
     educationLevel: EducationLevel;
     subject: string;
@@ -1791,23 +1851,24 @@ function EduLogApp() {
 
   // Master Class & Student handlers (Admin only)
   const handleSaveMasterClass = async (mc: MasterClass) => {
+    const scoped: MasterClass = { ...mc, schoolId: mc.schoolId || userSchoolId };
     if (mode === 'cloud') {
-      await cloudPutDoc('masterClasses', mc);
+      await cloudPutDoc('masterClasses', scoped);
       setSnapshot((prev) => ({
         ...prev,
-        masterClasses: (prev.masterClasses || []).some((m) => m.id === mc.id)
-          ? (prev.masterClasses || []).map((m) => (m.id === mc.id ? mc : m))
-          : [...(prev.masterClasses || []), mc],
+        masterClasses: (prev.masterClasses || []).some((m) => m.id === scoped.id)
+          ? (prev.masterClasses || []).map((m) => (m.id === scoped.id ? scoped : m))
+          : [...(prev.masterClasses || []), scoped],
       }));
     } else {
       updateLocal((prev) => ({
         ...prev,
-        masterClasses: (prev.masterClasses || []).some((m) => m.id === mc.id)
-          ? (prev.masterClasses || []).map((m) => (m.id === mc.id ? mc : m))
-          : [...(prev.masterClasses || []), mc],
+        masterClasses: (prev.masterClasses || []).some((m) => m.id === scoped.id)
+          ? (prev.masterClasses || []).map((m) => (m.id === scoped.id ? scoped : m))
+          : [...(prev.masterClasses || []), scoped],
       }));
     }
-    notify('success', `Kelas master ${mc.name} berhasil disimpan.`);
+    notify('success', `Kelas master ${scoped.name} berhasil disimpan.`);
   };
 
   const handleDeleteMasterClass = async (id: string) => {
@@ -1837,21 +1898,22 @@ function EduLogApp() {
   };
 
   const handleSaveMasterStudent = async (ms: MasterStudent) => {
+    const scoped: MasterStudent = { ...ms, schoolId: ms.schoolId || userSchoolId };
     const mergeSorted = (list: MasterStudent[]) =>
       sortStudentsAlphabetically(
-        list.some((s) => s.id === ms.id)
-          ? list.map((s) => (s.id === ms.id ? ms : s))
-          : [...list, ms],
+        list.some((s) => s.id === scoped.id)
+          ? list.map((s) => (s.id === scoped.id ? scoped : s))
+          : [...list, scoped],
       );
     const nextMasterList = sortStudentsAlphabetically(
       (snapshot.masterStudents || [])
-        .filter((s) => s.masterClassId === ms.masterClassId && s.id !== ms.id)
-        .concat(ms),
+        .filter((s) => s.masterClassId === scoped.masterClassId && s.id !== scoped.id)
+        .concat(scoped),
     );
-    const position = nextMasterList.findIndex((s) => s.id === ms.id) + 1;
+    const position = nextMasterList.findIndex((s) => s.id === scoped.id) + 1;
 
     if (mode === 'cloud') {
-      await cloudPutDoc('masterStudents', ms);
+      await cloudPutDoc('masterStudents', scoped);
       setSnapshot((prev) => ({
         ...prev,
         masterStudents: mergeSorted(prev.masterStudents || []),
@@ -1864,24 +1926,25 @@ function EduLogApp() {
     }
     notify(
       'success',
-      `Siswa master ${ms.name} disimpan di urutan ke-${position} sesuai alfabet (A–Z).`,
+      `Siswa master ${scoped.name} disimpan di urutan ke-${position} sesuai alfabet (A–Z).`,
     );
   };
 
   const handleBulkImportMasterStudents = async (list: MasterStudent[]) => {
+    const scopedList = list.map((ms) => ({ ...ms, schoolId: ms.schoolId || userSchoolId }));
     if (mode === 'cloud') {
-      await Promise.all(list.map((ms) => cloudPutDoc('masterStudents', ms)));
+      await Promise.all(scopedList.map((ms) => cloudPutDoc('masterStudents', ms)));
       setSnapshot((prev) => ({
         ...prev,
-        masterStudents: sortStudentsAlphabetically([...(prev.masterStudents || []), ...list]),
+        masterStudents: sortStudentsAlphabetically([...(prev.masterStudents || []), ...scopedList]),
       }));
     } else {
       updateLocal((prev) => ({
         ...prev,
-        masterStudents: sortStudentsAlphabetically([...(prev.masterStudents || []), ...list]),
+        masterStudents: sortStudentsAlphabetically([...(prev.masterStudents || []), ...scopedList]),
       }));
     }
-    notify('success', `${list.length} siswa master berhasil diimpor dan diurutkan A–Z.`);
+    notify('success', `${scopedList.length} siswa master berhasil diimpor dan diurutkan A–Z.`);
   };
 
   const handleDeleteMasterStudent = async (id: string) => {
@@ -1906,7 +1969,7 @@ function EduLogApp() {
 
   const handleSeedMasterCloud = async () => {
     try {
-      const seeded = await seedCloudMasterData();
+      const seeded = await seedCloudMasterData(userSchoolId);
       setSnapshot((prev) => ({
         ...prev,
         masterClasses: seeded.masterClasses,
@@ -1921,23 +1984,24 @@ function EduLogApp() {
 
   // BK Counseling Case CRUD handlers
   const handleSaveBkCase = async (item: BkCase) => {
+    const scoped: BkCase = { ...item, schoolId: item.schoolId || userSchoolId };
     if (mode === 'cloud') {
-      await cloudPutDoc('bkCases', item);
+      await cloudPutDoc('bkCases', scoped);
       setSnapshot((prev) => ({
         ...prev,
-        bkCases: (prev.bkCases || []).some((c) => c.id === item.id)
-          ? (prev.bkCases || []).map((c) => (c.id === item.id ? item : c))
-          : [...(prev.bkCases || []), item],
+        bkCases: (prev.bkCases || []).some((c) => c.id === scoped.id)
+          ? (prev.bkCases || []).map((c) => (c.id === scoped.id ? scoped : c))
+          : [...(prev.bkCases || []), scoped],
       }));
     } else {
       updateLocal((prev) => ({
         ...prev,
-        bkCases: (prev.bkCases || []).some((c) => c.id === item.id)
-          ? (prev.bkCases || []).map((c) => (c.id === item.id ? item : c))
-          : [...(prev.bkCases || []), item],
+        bkCases: (prev.bkCases || []).some((c) => c.id === scoped.id)
+          ? (prev.bkCases || []).map((c) => (c.id === scoped.id ? scoped : c))
+          : [...(prev.bkCases || []), scoped],
       }));
     }
-    notify('success', `Catatan konseling untuk ${item.studentName} berhasil disimpan.`);
+    notify('success', `Catatan konseling untuk ${scoped.studentName} berhasil disimpan.`);
   };
 
   const handleDeleteBkCase = async (id: string) => {
@@ -2257,6 +2321,10 @@ function EduLogApp() {
   };
 
   const handleSavePersonalEvent = async (ev: TeacherCalendarEvent) => {
+    if (!currentUser || currentUser.role !== 'admin') {
+      notify('error', 'Hanya Admin sekolah yang dapat mengelola agenda kalender.');
+      return;
+    }
     const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
       ...prev,
       teacherCalendarEvents: upsertArrayItem(prev.teacherCalendarEvents, ev),
@@ -2271,6 +2339,10 @@ function EduLogApp() {
   };
 
   const handleDeletePersonalEvent = async (id: string) => {
+    if (!currentUser || currentUser.role !== 'admin') {
+      notify('error', 'Hanya Admin sekolah yang dapat menghapus agenda kalender.');
+      return;
+    }
     if (mode === 'cloud') await cloudDeleteDoc('teacherCalendarEvents', id);
     const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
       ...prev,
@@ -3175,6 +3247,10 @@ function EduLogApp() {
   };
 
   const handleSaveSchedule = async (schedule: TeachingSchedule, summary: string) => {
+    if (!currentUser || currentUser.role !== 'admin') {
+      notify('error', 'Hanya Admin sekolah yang dapat mengelola jadwal pelajaran.');
+      return;
+    }
     try {
       const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
         ...prev,
@@ -3195,6 +3271,10 @@ function EduLogApp() {
   };
 
   const handleDeleteSchedule = async (id: string) => {
+    if (!currentUser || currentUser.role !== 'admin') {
+      notify('error', 'Hanya Admin sekolah yang dapat menghapus jadwal pelajaran.');
+      return;
+    }
     setConfirmState({
       open: true,
       title: 'Hapus Jadwal Pelajaran?',
@@ -3212,6 +3292,229 @@ function EduLogApp() {
         notify('info', 'Jadwal pelajaran dihapus.');
       },
     });
+  };
+
+  // Multi-Sekolah & Admin Sekolah handlers (Admin Pusat only)
+  const handleSaveSchool = async (school: School) => {
+    if (!currentUser || !isSuperAdminUser(currentUser)) {
+      notify('error', 'Hanya Admin Pusat yang dapat mengelola data sekolah.');
+      return;
+    }
+    try {
+      if (mode === 'cloud') {
+        await saveCloudSchool(school);
+      }
+      const apply = (prev: AppDataSnapshot): AppDataSnapshot => {
+        const current = prev.schools || [];
+        const exists = current.some((s) => s.id === school.id);
+        const nextSchools = (exists ? current.map((s) => (s.id === school.id ? school : s)) : [...current, school])
+          .sort((a, b) => a.name.localeCompare(b.name, 'id'));
+        setPublicSchools(nextSchools);
+        saveCachedSchools(nextSchools);
+        return { ...prev, schools: nextSchools };
+      };
+      if (mode === 'cloud') setSnapshot(apply);
+      else updateLocal(apply);
+      notify('success', `Data sekolah "${school.name}" berhasil disimpan.`);
+    } catch (err) {
+      notify('error', formatSaveErrorMessage(err, 'Gagal menyimpan data sekolah.'));
+    }
+  };
+
+  const handleDeleteSchool = async (schoolId: string) => {
+    if (!currentUser || !isSuperAdminUser(currentUser)) {
+      notify('error', 'Hanya Admin Pusat yang dapat menghapus sekolah.');
+      return;
+    }
+    if (schoolId === DEFAULT_SCHOOL_ID) {
+      notify('warning', 'Sekolah utama tidak dapat dihapus.');
+      return;
+    }
+    try {
+      if (mode === 'cloud') {
+        await deleteCloudSchool(schoolId);
+      }
+      const apply = (prev: AppDataSnapshot): AppDataSnapshot => {
+        const nextSchools = (prev.schools || []).filter((s) => s.id !== schoolId);
+        setPublicSchools(nextSchools);
+        saveCachedSchools(nextSchools);
+        return { ...prev, schools: nextSchools };
+      };
+      if (mode === 'cloud') setSnapshot(apply);
+      else updateLocal(apply);
+      notify('info', 'Sekolah berhasil dihapus.');
+    } catch (err) {
+      notify('error', formatSaveErrorMessage(err, 'Gagal menghapus sekolah.'));
+    }
+  };
+
+  const handleToggleSchoolAdmin = async (target: UserProfile, makeAdmin: boolean) => {
+    if (!currentUser || !isSuperAdminUser(currentUser)) {
+      notify('error', 'Hanya Admin Pusat yang dapat menunjuk atau mencabut Admin Sekolah.');
+      return;
+    }
+    const targetSchoolId = resolveSchoolId(target);
+    try {
+      if (mode === 'cloud') {
+        await setSchoolAdminRole({
+          targetUid: target.uid,
+          schoolId: targetSchoolId,
+          makeAdmin,
+          schoolName: target.schoolName,
+          targetName: target.fullName,
+        });
+      }
+      const now = new Date().toISOString();
+      const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+        ...prev,
+        users: prev.users.map((u) =>
+          u.uid === target.uid
+            ? { ...u, role: makeAdmin ? 'admin' : 'guru', status: 'active', updatedAt: now }
+            : u,
+        ),
+        schools: (prev.schools || []).map((s) => {
+          if (s.id !== targetSchoolId) return s;
+          if (makeAdmin) return { ...s, adminUid: target.uid, adminName: target.fullName, updatedAt: now };
+          if (s.adminUid === target.uid) return { ...s, adminUid: '', adminName: '', updatedAt: now };
+          return s;
+        }),
+      });
+      if (mode === 'cloud') setSnapshot(apply);
+      else updateLocal(apply);
+      notify(
+        'success',
+        makeAdmin
+          ? `${target.fullName} resmi ditunjuk sebagai Admin Sekolah (${target.schoolName}).`
+          : `Hak Admin Sekolah untuk ${target.fullName} telah dicabut.`,
+      );
+    } catch (err) {
+      notify('error', formatSaveErrorMessage(err, 'Gagal memperbarui status Admin Sekolah.'));
+    }
+  };
+
+  const handleMoveUserSchool = async (
+    target: UserProfile,
+    nextSchoolId: string,
+    nextSchoolName: string,
+    nextLevel: EducationLevel,
+  ) => {
+    if (!currentUser || !isSuperAdminUser(currentUser)) {
+      notify('error', 'Hanya Admin Pusat yang dapat memindahkan sekolah pengguna.');
+      return;
+    }
+    try {
+      if (mode === 'cloud') {
+        await updateUserSchoolAssignment(target.uid, nextSchoolId, nextSchoolName, nextLevel);
+      }
+      const now = new Date().toISOString();
+      const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+        ...prev,
+        users: prev.users.map((u) =>
+          u.uid === target.uid
+            ? {
+                ...u,
+                schoolId: nextSchoolId,
+                schoolName: nextSchoolName,
+                educationLevel: nextLevel,
+                updatedAt: now,
+              }
+            : u,
+        ),
+      });
+      if (mode === 'cloud') setSnapshot(apply);
+      else updateLocal(apply);
+      notify('success', `${target.fullName} dipindahkan ke ${nextSchoolName}.`);
+    } catch (err) {
+      notify('error', formatSaveErrorMessage(err, 'Gagal memindahkan sekolah pengguna.'));
+    }
+  };
+
+  // Official Schedule File handlers (Admin only)
+  const handleUploadOfficialScheduleFile = async (params: {
+    file: File;
+    title: string;
+    academicYear: string;
+    semester: Semester;
+    isPublished: boolean;
+  }) => {
+    if (!currentUser || currentUser.role !== 'admin') {
+      notify('error', 'Hanya Admin sekolah yang dapat mengunggah file jadwal resmi.');
+      return;
+    }
+    try {
+      const saved = await uploadAndSaveOfficialScheduleFile({
+        ...params,
+        user: currentUser,
+      });
+      const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+        ...prev,
+        officialScheduleFiles: [saved, ...(prev.officialScheduleFiles || []).filter((f) => f.id !== saved.id)],
+      });
+      if (mode === 'cloud') setSnapshot(apply);
+      else updateLocal(apply);
+      if (saved.storageMode === 'indexeddb') {
+        notify(
+          'warning',
+          `File "${saved.title}" hanya tersimpan lokal karena unggahan cloud gagal (cek koneksi atau ukuran file maksimal 10 MB). Coba unggah ulang agar Guru di perangkat lain dapat mengunduhnya.`,
+        );
+      } else {
+        notify(
+          'success',
+          saved.isPublished
+            ? `File jadwal resmi "${saved.title}" berhasil disimpan di cloud & diterbitkan ke Guru & BK di semua perangkat.`
+            : `File jadwal resmi "${saved.title}" disimpan di cloud sebagai Draf.`,
+        );
+      }
+    } catch (err) {
+      notify('error', formatSaveErrorMessage(err, 'Gagal mengunggah file jadwal resmi sekolah.'));
+    }
+  };
+
+  const handleToggleOfficialScheduleFilePublish = async (
+    fileDoc: OfficialScheduleFile,
+    isPublished: boolean,
+  ) => {
+    if (!currentUser || currentUser.role !== 'admin') return;
+    try {
+      const updated =
+        mode === 'cloud'
+          ? await togglePublishOfficialScheduleFile(fileDoc, isPublished)
+          : { ...fileDoc, isPublished, updatedAt: new Date().toISOString() };
+      const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+        ...prev,
+        officialScheduleFiles: (prev.officialScheduleFiles || []).map((f) =>
+          f.id === updated.id ? updated : f,
+        ),
+      });
+      if (mode === 'cloud') setSnapshot(apply);
+      else updateLocal(apply);
+      notify(
+        'success',
+        isPublished
+          ? `File "${updated.title}" diterbitkan untuk Guru & BK.`
+          : `File "${updated.title}" ditarik kembali ke draf.`,
+      );
+    } catch (err) {
+      notify('error', formatSaveErrorMessage(err, 'Gagal mengubah status publikasi file jadwal.'));
+    }
+  };
+
+  const handleDeleteOfficialScheduleFile = async (fileDoc: OfficialScheduleFile) => {
+    if (!currentUser || currentUser.role !== 'admin') return;
+    try {
+      if (mode === 'cloud') {
+        await deleteOfficialScheduleFile(fileDoc);
+      }
+      const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
+        ...prev,
+        officialScheduleFiles: (prev.officialScheduleFiles || []).filter((f) => f.id !== fileDoc.id),
+      });
+      if (mode === 'cloud') setSnapshot(apply);
+      else updateLocal(apply);
+      notify('info', `File jadwal resmi "${fileDoc.title}" dihapus.`);
+    } catch (err) {
+      notify('error', formatSaveErrorMessage(err, 'Gagal menghapus file jadwal resmi.'));
+    }
   };
 
   const handleRestoreArchive = async (item: AdminArchiveItem) => {
@@ -3354,6 +3657,7 @@ function EduLogApp() {
           onToggleDark={() => setDarkMode((d) => !d)}
           registrationMode={snapshot.settings.registrationMode}
           settings={snapshot.settings}
+          schools={publicSchools.length > 0 ? publicSchools : snapshot.schools || []}
           heroSlides={heroSlides}
           authLoading={authLoading}
           needsOnboardingEmail={needsOnboarding ? firebaseUser?.email || null : null}
@@ -3511,7 +3815,7 @@ function EduLogApp() {
           />
         )}
 
-        {activeTab === 'administrasi' && currentUser.role !== 'bk' && (
+        {activeTab === 'administrasi' && (
           <AdministrasiGuruHub
             user={currentUser}
             mode={mode === 'cloud' ? 'cloud' : 'demo'}
@@ -3531,6 +3835,7 @@ function EduLogApp() {
             tpAtpMappings={userTpAtpMappings}
             lessonPlans={userLessonPlans}
             teachingSchedules={visibleSchedules}
+            officialScheduleFiles={visibleOfficialScheduleFiles}
             documentTemplates={visibleTemplates}
             adminArchives={userArchives}
             documentRevisions={visibleRevisions}
@@ -3556,6 +3861,9 @@ function EduLogApp() {
             onSaveTemplateFromRpp={handleSaveTemplateFromRpp}
             onSaveSchedule={handleSaveSchedule}
             onDeleteSchedule={handleDeleteSchedule}
+            onUploadOfficialFile={handleUploadOfficialScheduleFile}
+            onToggleOfficialFilePublish={handleToggleOfficialScheduleFilePublish}
+            onDeleteOfficialFile={handleDeleteOfficialScheduleFile}
             onRestoreArchive={handleRestoreArchive}
             onDeleteArchive={handleDeleteArchive}
             onUseTemplate={handleUseTemplate}
@@ -3629,6 +3937,10 @@ function EduLogApp() {
             onUpdateTeacherRole={handleUpdateTeacherRole}
             onDeleteTeacher={handleDeleteTeacher}
             onUpdateBkAssignedClasses={handleUpdateBkAssignedClasses}
+            onSaveSchool={handleSaveSchool}
+            onDeleteSchool={handleDeleteSchool}
+            onToggleSchoolAdmin={handleToggleSchoolAdmin}
+            onMoveUserSchool={handleMoveUserSchool}
             onSaveGlobalSettings={handleSaveGlobalSettings}
             heroSlides={heroSlides}
             onSaveHeroSlides={handleSaveHeroSlides}
