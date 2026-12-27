@@ -15,7 +15,6 @@ import {
   AlertTriangle,
   HeartHandshake,
   Search,
-  Printer,
   Download,
   Plus,
   Pencil,
@@ -35,7 +34,6 @@ import {
   type BkCase,
   type BkCaseCategory,
   type BkCaseStatus,
-  type PrintDocType,
   type UserProfile,
 } from '../types/edulog';
 
@@ -63,13 +61,6 @@ interface BkViewProps {
   onSaveAssignedClasses: (classNames: string[]) => Promise<void>;
   onSaveBkCase: (item: BkCase) => Promise<void>;
   onDeleteBkCase: (id: string) => Promise<void>;
-  onOpenBkPrint: (payload: {
-    docType: Extract<PrintDocType, 'bk_attendance' | 'bk_cases'>;
-    rows: BkAttendanceRow[];
-    cases: BkCase[];
-    classFilterLabel: string;
-    rangeLabel: string;
-  }) => void;
   notify: (type: 'success' | 'error' | 'info' | 'warning', msg: string) => void;
 }
 
@@ -86,7 +77,6 @@ export function BkView({
   onSaveAssignedClasses,
   onSaveBkCase,
   onDeleteBkCase,
-  onOpenBkPrint,
   notify,
 }: BkViewProps) {
   const savedAssigned = useMemo(
@@ -609,21 +599,6 @@ export function BkView({
           >
             <Download className="w-3.5 h-3.5" />
             Ekspor CSV
-          </button>
-          <button
-            onClick={() =>
-              onOpenBkPrint({
-                docType: tab === 'cases' ? 'bk_cases' : 'bk_attendance',
-                rows: tab === 'attention' ? attentionRows : filteredRows,
-                cases: filteredCases,
-                classFilterLabel,
-                rangeLabel,
-              })
-            }
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white text-indigo-700 hover:bg-indigo-50 text-xs font-bold shadow-sm cursor-pointer"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            Cetak F4 {tab === 'cases' ? 'Laporan BK' : 'Kehadiran'}
           </button>
           <button
             onClick={() => openNewCase()}

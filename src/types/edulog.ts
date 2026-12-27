@@ -1147,6 +1147,7 @@ export type NavTab =
   | 'settings'
   | 'administrasi'
   | 'rapot'
+  | 'cetak'
   | 'save_data'
   | 'storage_summary'
   | 'reset_data'

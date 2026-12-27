@@ -5,7 +5,6 @@ import {
   Trash2,
   Search,
   ExternalLink,
-  Printer,
   X,
   Save,
   BookOpenText,
@@ -32,7 +31,6 @@ interface JournalsViewProps {
   onAutoOpenHandled?: () => void;
   onSaveJournal: (journal: TeachingJournal) => Promise<void>;
   onDeleteJournal: (id: string) => void;
-  onOpenPrint: () => void;
   notify: (type: 'success' | 'error' | 'info' | 'warning', msg: string) => void;
 }
 
@@ -47,7 +45,6 @@ export function JournalsView({
   onAutoOpenHandled,
   onSaveJournal,
   onDeleteJournal,
-  onOpenPrint,
   notify,
 }: JournalsViewProps) {
   const [search, setSearch] = useState('');
@@ -303,13 +300,6 @@ export function JournalsView({
         </div>
 
         <div className="flex items-center gap-2">
-          <button
-            onClick={onOpenPrint}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold cursor-pointer"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            Cetak F4
-          </button>
           <button
             onClick={openNew}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-semibold cursor-pointer"

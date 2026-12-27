@@ -1,6 +1,6 @@
-import { Printer, FileDown, CheckCircle2, AlertTriangle, Info } from 'lucide-react';
+import { FileDown, CheckCircle2, AlertTriangle, Info } from 'lucide-react';
 import type { LearningObjective, LessonPlan, UserProfile } from '../../../types/edulog';
-import { escapeHtml, printDocumentWithLetterhead, renderHtmlLines } from '../../../utils/adminExport';
+import { escapeHtml, renderHtmlLines } from '../../../utils/adminExport';
 import {
   computeTimeBalance,
   getLearningModelSpec,
@@ -276,17 +276,6 @@ export function RppPrintPreview({
   const align = plan.rpmData?.alignmentReport;
   const bodyHtml = buildRppPrintableHtml(plan, selectedTps, printPackage);
 
-  const handlePrintPdf = () => {
-    printDocumentWithLetterhead({
-      user,
-      title: `RPP/RPM — ${plan.title}`,
-      subtitle: `${plan.subject} · Fase ${plan.phase} · ${plan.className || 'Semua Kelas'} · Semester ${plan.semester} ${plan.academicYear}`,
-      bodyHtml,
-      showSignatures: true,
-      orientation: 'portrait',
-    });
-  };
-
   const handleDownloadWord = () => {
     const school = user.letterhead?.schoolName || user.schoolName || '';
     const agency = user.letterhead?.agencyName || '';
@@ -318,14 +307,6 @@ export function RppPrintPreview({
             >
               <FileDown className="w-4 h-4" />
               <span>Ekspor Word (.doc)</span>
-            </button>
-            <button
-              type="button"
-              onClick={handlePrintPdf}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs sm:text-sm font-medium hover:bg-emerald-700 cursor-pointer"
-            >
-              <Printer className="w-4 h-4" />
-              <span>Cetak / Simpan PDF</span>
             </button>
           </div>
         </div>

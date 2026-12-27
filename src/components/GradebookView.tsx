@@ -4,7 +4,6 @@ import {
   Pencil,
   Trash2,
   SlidersHorizontal,
-  Printer,
   Download,
   X,
   Save,
@@ -58,7 +57,6 @@ interface GradebookViewProps {
   onSaveMaterial?: (material: LearningMaterial) => Promise<void>;
   onDeleteMaterial?: (materialId: string) => void;
   onSaveGrade: (grade: StudentGrade) => Promise<void>;
-  onOpenPrint: () => void;
   notify: (type: 'success' | 'error' | 'info' | 'warning', msg: string) => void;
 }
 
@@ -75,7 +73,6 @@ export function GradebookView({
   onSaveMaterial,
   onDeleteMaterial,
   onSaveGrade,
-  onOpenPrint,
   notify,
 }: GradebookViewProps) {
   const [viewMode, setViewMode] = useState<'formative' | 'summative' | 'summary' | 'tp'>(
@@ -526,13 +523,6 @@ export function GradebookView({
           >
             <Download className="w-3.5 h-3.5" />
             CSV
-          </button>
-          <button
-            onClick={onOpenPrint}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-700 hover:to-sky-700 text-white text-xs font-semibold shadow-sm cursor-pointer"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            Cetak F4
           </button>
         </div>
       </div>

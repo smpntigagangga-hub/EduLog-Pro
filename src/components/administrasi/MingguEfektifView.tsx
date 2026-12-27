@@ -3,7 +3,6 @@ import {
   Calculator,
   Save,
   Download,
-  Printer,
   AlertTriangle,
   RotateCcw,
   Info,
@@ -23,11 +22,7 @@ import {
   INDO_DAYS,
   resolveSchoolId,
 } from '../../utils/adminCalc';
-import {
-  escapeHtml,
-  exportEffectiveWeeksExcel,
-  printDocumentWithLetterhead,
-} from '../../utils/adminExport';
+import { exportEffectiveWeeksExcel } from '../../utils/adminExport';
 import {
   DEFAULT_CALC_CONFIG,
   mapLegacyEventToExtracted,
@@ -392,55 +387,6 @@ export function MingguEfektifView({
     [],
   );
 
-  const handlePrint = () => {
-    const bodyRows = calc.rows
-      .map(
-        (r, i) => `<tr>
-          <td class="text-center">${i + 1}</td>
-          <td>${escapeHtml(r.monthLabel)}</td>
-          <td class="text-center">${r.calendarWeeks}</td>
-          <td class="text-center">${r.ineffectiveWeeks}</td>
-          <td class="text-center"><strong>${r.effectiveWeeks}</strong></td>
-          <td class="text-center">${r.effectiveDays}</td>
-          <td class="text-center">${r.jp}</td>
-          <td>${escapeHtml(r.note)}</td>
-        </tr>`,
-      )
-      .join('');
-    printDocumentWithLetterhead({
-      user,
-      title: `RINCIAN MINGGU EFEKTIF SEMESTER ${activeSemesterLabel.toUpperCase()}`,
-      subtitle: `Mapel: ${subject} · Kelas/Tingkat: ${gradeLevel} · TA ${activeAcademicYear} · Semester ${activeSemesterLabel} · ${jpPerWeek} JP/Minggu`,
-      bodyHtml: `<table>
-        <thead>
-          <tr>
-            <th style="width:5%">No</th>
-            <th style="width:17%">Bulan</th>
-            <th style="width:10%">Minggu Kalender</th>
-            <th style="width:12%">Minggu Tidak Efektif</th>
-            <th style="width:10%">Minggu Efektif</th>
-            <th style="width:10%">Hari Efektif</th>
-            <th style="width:10%">Jam Pelajaran</th>
-            <th>Keterangan</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${bodyRows}
-          <tr style="background:#e2e8f0;font-weight:bold">
-            <td colspan="2" class="text-center">JUMLAH SEMESTER</td>
-            <td class="text-center">${calc.totalCalendarWeeks}</td>
-            <td class="text-center">${calc.totalIneffectiveWeeks}</td>
-            <td class="text-center">${calc.totalEffectiveWeeks}</td>
-            <td class="text-center">${calc.totalEffectiveDays}</td>
-            <td class="text-center">${calc.totalJp}</td>
-            <td>${calc.totalMeetings} estimasi pertemuan (Kalender v${activeCalendar?.version ?? '-'})</td>
-          </tr>
-        </tbody>
-      </table>
-      ${notes ? `<p style="font-size:10pt"><strong>Catatan:</strong> ${escapeHtml(notes)}</p>` : ''}`,
-    });
-  };
-
   return (
     <div className="space-y-5">
       {isCalendarOutdated && (
@@ -524,13 +470,6 @@ export function MingguEfektifView({
               className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5" /> Excel
-            </button>
-            <button
-              onClick={handlePrint}
-              disabled={calc.rows.length === 0}
-              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
-            >
-              <Printer className="w-3.5 h-3.5" /> Cetak / PDF
             </button>
             <button
               onClick={handleSave}

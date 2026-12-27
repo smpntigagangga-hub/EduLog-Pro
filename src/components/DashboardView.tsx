@@ -19,7 +19,6 @@ import {
   AlertTriangle,
   Megaphone,
   ArrowRight,
-  Printer,
 } from 'lucide-react';
 import { DeveloperCard } from './DeveloperCard';
 import {
@@ -51,7 +50,6 @@ interface DashboardViewProps {
   journals: TeachingJournal[];
   onNavigate: (tab: NavTab) => void;
   onEditDeveloper?: () => void;
-  onOpenPrint: () => void;
   onSeedDemo?: () => void;
   seeding?: boolean;
 }
@@ -67,7 +65,6 @@ export function DashboardView({
   journals,
   onNavigate,
   onEditDeveloper,
-  onOpenPrint,
   onSeedDemo,
   seeding,
 }: DashboardViewProps) {
@@ -216,13 +213,6 @@ export function DashboardView({
             className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs sm:text-sm font-bold shadow-sm transition-colors cursor-pointer"
           >
             Tulis Jurnal
-          </button>
-          <button
-            onClick={onOpenPrint}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
-          >
-            <Printer className="w-4 h-4" />
-            Pratinjau F4
           </button>
         </div>
       </div>

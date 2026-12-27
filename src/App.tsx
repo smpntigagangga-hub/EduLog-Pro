@@ -64,10 +64,10 @@ import { LetterheadSettingsView } from './components/LetterheadSettingsView';
 import { RapotView } from './components/RapotView';
 import { AdministrasiGuruHub } from './components/administrasi/AdministrasiGuruHub';
 import { AdminView } from './components/AdminView';
-import { BkView, type BkAttendanceRow } from './components/BkView';
+import { BkView } from './components/BkView';
+import { CetakPusatView } from './components/CetakPusatView';
 import { HybridSummaryView } from './components/HybridSummaryView';
 import { ResetDataView } from './components/ResetDataView';
-import { F4PrintModal } from './components/F4PrintModal';
 import { ConfirmModal, ToastContainer, type ToastItem, type ToastType } from './components/Toast';
 import { mapExtractedToLegacyEvent } from './utils/calendarAnalyzerEngine';
 import {
@@ -130,7 +130,6 @@ import {
   type MasterStudent,
   type NavTab,
   type OfficialScheduleFile,
-  type PrintDocType,
   type School,
   type SchoolCalendar,
   type SchoolClass,
@@ -190,14 +189,6 @@ function EduLogApp() {
   const [schoolBackupConfig, setSchoolBackupConfig] = useState<SchoolBackupConfig | null>(null);
   const [selectedClassId, setSelectedClassId] = useState<string>('');
   const [autoOpenJournal, setAutoOpenJournal] = useState(false);
-  const [printOpen, setPrintOpen] = useState(false);
-  const [printDocType, setPrintDocType] = useState<PrintDocType>('grades');
-  const [bkPrintPayload, setBkPrintPayload] = useState<{
-    rows: BkAttendanceRow[];
-    cases: BkCase[];
-    classFilterLabel: string;
-    rangeLabel: string;
-  }>({ rows: [], cases: [], classFilterLabel: 'Seluruh Kelas', rangeLabel: '-' });
   const [seedingCloud, setSeedingCloud] = useState(false);
   const gradeWriteQueuesRef = useRef<Map<string, Promise<void>>>(new Map());
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -468,14 +459,13 @@ function EduLogApp() {
     () => resolveUnifiedTeacherTps(userTps, selectedClassId),
     [userTps, selectedClassId],
   );
+  const userAttendance = useMemo(
+    () => (currentUser ? snapshot.attendance.filter((a) => a.ownerId === currentUser.uid) : []),
+    [snapshot.attendance, currentUser],
+  );
   const classAttendance = useMemo(
-    () =>
-      currentUser
-        ? snapshot.attendance.filter(
-            (a) => a.ownerId === currentUser.uid && a.classId === selectedClassId,
-          )
-        : [],
-    [snapshot.attendance, currentUser, selectedClassId],
+    () => userAttendance.filter((a) => a.classId === selectedClassId),
+    [userAttendance, selectedClassId],
   );
   const classGrades = useMemo(
     () =>
@@ -3628,15 +3618,6 @@ function EduLogApp() {
     });
   };
 
-  const openPrintWithType = (docType: PrintDocType) => {
-    if (!activeClass) {
-      notify('warning', 'Pilih atau buat kelas terlebih dahulu sebelum mencetak F4.');
-      return;
-    }
-    setPrintDocType(docType);
-    setPrintOpen(true);
-  };
-
   if (!authReady && mode === 'none') {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
@@ -3692,15 +3673,6 @@ function EduLogApp() {
         onSelectClassId={setSelectedClassId}
         darkMode={darkMode}
         onToggleDark={() => setDarkMode((d) => !d)}
-        onOpenPrint={() =>
-          openPrintWithType(
-            activeTab === 'attendance'
-              ? 'attendance'
-              : activeTab === 'journals'
-                ? 'journals'
-                : 'grades',
-          )
-        }
         onQuickAction={(action) => {
           if (action === 'attendance') {
             setActiveTab('attendance');
@@ -3729,7 +3701,6 @@ function EduLogApp() {
               setAdminInitialSection('settings');
               setActiveTab('admin');
             }}
-            onOpenPrint={() => openPrintWithType('combined')}
             onSeedDemo={mode === 'cloud' ? handleSeedCloud : undefined}
             seeding={seedingCloud}
           />
@@ -3765,7 +3736,6 @@ function EduLogApp() {
             students={classStudents}
             attendanceSheets={classAttendance}
             onSaveAttendance={handleSaveAttendance}
-            onOpenPrint={() => openPrintWithType('attendance')}
             notify={notify}
           />
         )}
@@ -3784,7 +3754,6 @@ function EduLogApp() {
             onSaveMaterial={handleSaveMaterial}
             onDeleteMaterial={handleDeleteMaterial}
             onSaveGrade={handleSaveGrade}
-            onOpenPrint={() => openPrintWithType('grades')}
             notify={notify}
           />
         )}
@@ -3799,7 +3768,6 @@ function EduLogApp() {
             onAutoOpenHandled={() => setAutoOpenJournal(false)}
             onSaveJournal={handleSaveJournal}
             onDeleteJournal={handleDeleteJournal}
-            onOpenPrint={() => openPrintWithType('journals')}
             notify={notify}
           />
         )}
@@ -3884,6 +3852,31 @@ function EduLogApp() {
           />
         )}
 
+        {activeTab === 'cetak' && (
+          <CetakPusatView
+            user={currentUser}
+            userClasses={userClasses}
+            selectedClassId={selectedClassId}
+            students={userStudents}
+            tps={userTps}
+            attendanceSheets={userAttendance}
+            grades={userGrades}
+            journals={userJournals}
+            masterClasses={snapshot.masterClasses || []}
+            masterStudents={snapshot.masterStudents || []}
+            bkCases={snapshot.bkCases || []}
+            schoolCalendars={visibleCalendars}
+            effectiveWeeks={userEffectiveWeeks}
+            curriculumPlans={userCurriculumPlans}
+            tpAtpMappings={userTpAtpMappings}
+            lessonPlans={userLessonPlans}
+            teachingSchedules={visibleSchedules}
+            officialScheduleFiles={visibleOfficialScheduleFiles}
+            adminArchives={userArchives}
+            notify={notify}
+          />
+        )}
+
         {activeTab === 'storage_summary' && currentUser.role !== 'bk' && (
           <HybridSummaryView
             user={currentUser}
@@ -3911,16 +3904,6 @@ function EduLogApp() {
             }
             onSaveBkCase={handleSaveBkCase}
             onDeleteBkCase={handleDeleteBkCase}
-            onOpenBkPrint={(payload) => {
-              setBkPrintPayload({
-                rows: payload.rows,
-                cases: payload.cases,
-                classFilterLabel: payload.classFilterLabel,
-                rangeLabel: payload.rangeLabel,
-              });
-              setPrintDocType(payload.docType);
-              setPrintOpen(true);
-            }}
             notify={notify}
           />
         )}
@@ -4114,44 +4097,6 @@ function EduLogApp() {
           />
         )}
       </LayoutShell>
-
-      <F4PrintModal
-        open={printOpen}
-        onClose={() => setPrintOpen(false)}
-        user={currentUser}
-        activeClass={activeClass}
-        students={classStudents}
-        tps={classTps}
-        attendanceSheets={classAttendance}
-        grades={classGrades}
-        journals={classJournals}
-        initialDocType={printDocType}
-        bkRows={bkPrintPayload.rows}
-        bkCases={bkPrintPayload.cases}
-        bkClassFilterLabel={bkPrintPayload.classFilterLabel}
-        bkRangeLabel={bkPrintPayload.rangeLabel}
-        onPrinted={(docType) => {
-          const targetLabel =
-            docType === 'bk_attendance' || docType === 'bk_cases'
-              ? bkPrintPayload.classFilterLabel
-              : activeClass?.name || '-';
-          if (mode === 'cloud') {
-            appendCloudAuditLog(
-              currentUser,
-              'PRINT_F4',
-              targetLabel,
-              `Mencetak dokumen ${docType} ukuran F4.`,
-            );
-          } else {
-            addLocalAudit(
-              currentUser,
-              'PRINT_F4',
-              targetLabel,
-              `Mencetak dokumen ${docType} ukuran F4.`,
-            );
-          }
-        }}
-      />
 
       <ConfirmModal
         open={confirmState.open}

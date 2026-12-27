@@ -9,7 +9,6 @@ import {
   Eye,
   History,
   LayoutTemplate,
-  Printer,
   RotateCcw,
   Search,
   Trash2,
@@ -29,7 +28,6 @@ import {
   type UserProfile,
 } from '../../types/edulog';
 import { ADMIN_STATUS_META } from '../../utils/adminCalc';
-import { escapeHtml, printDocumentWithLetterhead } from '../../utils/adminExport';
 
 type HubTargetTab = 'kalender' | 'minggu_efektif' | 'cp_tp_atp' | 'rpp' | 'jadwal';
 type ViewTab = 'archives' | 'templates' | 'revisions' | 'rekap';
@@ -485,100 +483,6 @@ export function ArsipDokumenView({
     notify?.('success', `Riwayat revisi (${filteredRevisions.length} baris) berhasil diunduh.`);
   };
 
-  const handlePrintSupervisionIndex = () => {
-    const checklistRows = readinessChecklist
-      .map(
-        (item, idx) => `
-          <tr>
-            <td style="text-align:center;">${idx + 1}</td>
-            <td>${escapeHtml(item.label)}</td>
-            <td>${escapeHtml(item.detail)}</td>
-            <td style="text-align:center;font-weight:600;">${item.done ? 'Tersedia' : 'Belum Ada'}</td>
-          </tr>`,
-      )
-      .join('');
-
-    const docRows = activeDocs
-      .slice(0, 60)
-      .map(
-        (d, idx) => `
-          <tr>
-            <td style="text-align:center;">${idx + 1}</td>
-            <td>${escapeHtml(DOC_TYPE_LABELS[d.docType] || d.docType)}</td>
-            <td>${escapeHtml(d.title)}</td>
-            <td style="text-align:center;">${escapeHtml(`${d.academicYear} / ${d.semester}`)}</td>
-            <td style="text-align:center;">${escapeHtml(getStatusLabel(d.status))}</td>
-            <td style="text-align:center;">${escapeHtml(d.updatedAt ? d.updatedAt.slice(0, 10) : '-')}</td>
-          </tr>`,
-      )
-      .join('');
-
-    const archiveRows = archives
-      .slice(0, 40)
-      .map(
-        (a, idx) => `
-          <tr>
-            <td style="text-align:center;">${idx + 1}</td>
-            <td>${escapeHtml(DOC_TYPE_LABELS[a.docType] || a.docType)}</td>
-            <td>${escapeHtml(a.title)}</td>
-            <td style="text-align:center;">${escapeHtml(`${a.academicYear} / ${a.semester}`)}</td>
-            <td style="text-align:center;">${escapeHtml(a.archivedAt.slice(0, 10))}</td>
-          </tr>`,
-      )
-      .join('');
-
-    printDocumentWithLetterhead({
-      user,
-      title: 'DAFTAR INDEKS & ARSIP ADMINISTRASI GURU',
-      subtitle: `${user.fullName}${user.subject ? ` · ${user.subject}` : ''}`,
-      orientation: 'portrait',
-      showSignatures: true,
-      bodyHtml: `
-        <h3 style="font-size:12px;margin:12px 0 6px;">1. Rekap Kelengkapan Modul (${completedModulesCount}/${readinessChecklist.length} Modul Terisi)</h3>
-        <table style="width:100%;border-collapse:collapse;font-size:11px;">
-          <thead>
-            <tr style="background:#f1f5f9;">
-              <th style="width:36px;">No</th>
-              <th>Komponen Administrasi</th>
-              <th>Keterangan</th>
-              <th style="width:90px;">Status</th>
-            </tr>
-          </thead>
-          <tbody>${checklistRows}</tbody>
-        </table>
-
-        <h3 style="font-size:12px;margin:16px 0 6px;">2. Daftar Dokumen Aktif (${activeDocs.length} Dokumen)</h3>
-        <table style="width:100%;border-collapse:collapse;font-size:11px;">
-          <thead>
-            <tr style="background:#f1f5f9;">
-              <th style="width:36px;">No</th>
-              <th style="width:96px;">Jenis</th>
-              <th>Judul Dokumen</th>
-              <th style="width:110px;">TA / Semester</th>
-              <th style="width:80px;">Status</th>
-              <th style="width:86px;">Diperbarui</th>
-            </tr>
-          </thead>
-          <tbody>${docRows || '<tr><td colspan="6" style="text-align:center;color:#64748b;">Belum ada dokumen aktif.</td></tr>'}</tbody>
-        </table>
-
-        <h3 style="font-size:12px;margin:16px 0 6px;">3. Dokumen Tersimpan di Arsip (${archives.length} Arsip)</h3>
-        <table style="width:100%;border-collapse:collapse;font-size:11px;">
-          <thead>
-            <tr style="background:#f1f5f9;">
-              <th style="width:36px;">No</th>
-              <th style="width:96px;">Jenis</th>
-              <th>Judul Arsip</th>
-              <th style="width:110px;">TA / Semester</th>
-              <th style="width:86px;">Diarsipkan</th>
-            </tr>
-          </thead>
-          <tbody>${archiveRows || '<tr><td colspan="5" style="text-align:center;color:#64748b;">Belum ada dokumen yang diarsipkan.</td></tr>'}</tbody>
-        </table>
-      `,
-    });
-  };
-
   const handleOpenArchivePreview = (item: AdminArchiveItem) => {
     setPreviewModal({
       kind: 'archive',
@@ -634,14 +538,6 @@ export function ArsipDokumenView({
           >
             <Download className="w-3.5 h-3.5" />
             Unduh Indeks CSV
-          </button>
-          <button
-            type="button"
-            onClick={handlePrintSupervisionIndex}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-500 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            Cetak Daftar Indeks
           </button>
         </div>
       </div>
@@ -1171,13 +1067,6 @@ export function ArsipDokumenView({
                 Dihitung langsung dari dokumen aktif Anda — berguna untuk persiapan supervisi kepala sekolah atau akreditasi.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={handlePrintSupervisionIndex}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-indigo-600 text-white text-xs font-semibold hover:bg-slate-800 dark:hover:bg-indigo-500 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Printer className="w-3.5 h-3.5" /> Cetak dengan Kop Surat
-            </button>
           </div>
 
           <ul className="divide-y divide-slate-100 dark:divide-slate-800">

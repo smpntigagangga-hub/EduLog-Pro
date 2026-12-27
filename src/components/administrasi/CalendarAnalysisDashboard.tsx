@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   Download,
   FileText,
-  Printer,
   SlidersHorizontal,
   Info,
   Calendar as CalendarIcon,
@@ -25,10 +24,7 @@ import {
   type WeekEffectiveStatus,
 } from '../../utils/calendarAnalyzerEngine';
 import { formatMonthKeyIndo, INDO_DAYS } from '../../utils/adminCalc';
-import {
-  exportCalendarAnalysisExcel,
-  printCalendarAnalysisWithLetterhead,
-} from '../../utils/adminExport';
+import { exportCalendarAnalysisExcel } from '../../utils/adminExport';
 
 interface CalendarAnalysisDashboardProps {
   user: UserProfile;
@@ -225,21 +221,6 @@ export function CalendarAnalysisDashboard({
     });
   };
 
-  const handlePrint = () => {
-    const targetCalc = exportScope === 'annual' ? annualRecap.annualCalc : calc;
-    const scopeLabel = exportScope === 'annual' ? 'Tahunan (Ganjil + Genap)' : semesterLabel;
-    printCalendarAnalysisWithLetterhead({
-      user,
-      title: `ANALISIS & RINCIAN MINGGU EFEKTIF (${scopeLabel.toUpperCase()})`,
-      academicYear,
-      semesterLabel: scopeLabel,
-      version,
-      approvedByName: isApprovedOfficial ? approvedByName : undefined,
-      approvedAt: isApprovedOfficial ? approvedAt : undefined,
-      calc: targetCalc,
-    });
-  };
-
   if (!calendar && !analysis) {
     return (
       <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-10 text-center space-y-2">
@@ -357,15 +338,6 @@ export function CalendarAnalysisDashboard({
           >
             <Download className="w-3.5 h-3.5" />
             Unduh Excel
-          </button>
-          <button
-            type="button"
-            onClick={handlePrint}
-            disabled={calc.weeks.length === 0}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 text-xs font-semibold cursor-pointer"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            Cetak / PDF
           </button>
         </div>
       </div>

@@ -1,0 +1,2229 @@
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  ArrowLeft,
+  BookMarked,
+  CalendarDays,
+  Calculator,
+  ClipboardCheck,
+  Clock,
+  Eye,
+  FileSpreadsheet,
+  FileText,
+  FolderArchive,
+  GraduationCap,
+  HeartHandshake,
+  Layers,
+  Printer,
+  RotateCcw,
+  Search,
+  SlidersHorizontal,
+} from 'lucide-react';
+import {
+  DEFAULT_LETTERHEAD,
+  formatDateIndo,
+  getTodayYmd,
+  type AdminArchiveItem,
+  type AttendanceSheet,
+  type BkCase,
+  type CurriculumPlan,
+  type EffectiveWeekPlan,
+  type LearningObjective,
+  type LessonPlan,
+  type LetterheadConfig,
+  type MasterClass,
+  type MasterStudent,
+  type OfficialScheduleFile,
+  type SchoolCalendar,
+  type SchoolClass,
+  type Student,
+  type StudentGrade,
+  type TeachingJournal,
+  type TeachingSchedule,
+  type TpAtpMappingDoc,
+  type UserProfile,
+} from '../types/edulog';
+import {
+  calculateAttendanceSummary,
+  calculateRapotRowSummary,
+  calculateStudentGradeSummary,
+  sortStudentsAlphabetically,
+} from '../utils/calculations';
+import {
+  CALENDAR_CATEGORY_META,
+  calculateEffectiveWeeksFromCalendar,
+  INDO_DAYS,
+  splitScheduleTeachers,
+} from '../utils/adminCalc';
+
+export type CetakDocKey =
+  | 'grades'
+  | 'attendance'
+  | 'journals'
+  | 'rapot'
+  | 'combined'
+  | 'kalender'
+  | 'minggu_efektif'
+  | 'cp_tp_atp'
+  | 'rpp'
+  | 'jadwal'
+  | 'arsip_indeks'
+  | 'bk_cases'
+  | 'bk_attendance';
+
+type PaperSizeKey = 'F4' | 'A4';
+type OrientationKey = 'portrait' | 'landscape';
+type DensityKey = 'compact' | 'normal' | 'relaxed';
+type SchedulePrintMode = 'keseluruhan' | 'per_guru' | 'per_kelas';
+type RppPackageKey = 'ringkas' | 'lengkap';
+
+interface PrintSettings {
+  paperSize: PaperSizeKey;
+  orientation: OrientationKey;
+  marginTop: number;
+  marginBottom: number;
+  marginLeft: number;
+  marginRight: number;
+  scale: number;
+  density: DensityKey;
+  showLetterhead: boolean;
+  showSignatures: boolean;
+  showPageBorder: boolean;
+  printCity: string;
+  printDate: string;
+  customTitle: string;
+}
+
+interface CetakPusatViewProps {
+  user: UserProfile;
+  userClasses: SchoolClass[];
+  selectedClassId: string;
+  students: Student[];
+  tps: LearningObjective[];
+  attendanceSheets: AttendanceSheet[];
+  grades: StudentGrade[];
+  journals: TeachingJournal[];
+  masterClasses: MasterClass[];
+  masterStudents: MasterStudent[];
+  bkCases: BkCase[];
+  schoolCalendars: SchoolCalendar[];
+  effectiveWeeks: EffectiveWeekPlan[];
+  curriculumPlans: CurriculumPlan[];
+  tpAtpMappings: TpAtpMappingDoc[];
+  lessonPlans: LessonPlan[];
+  teachingSchedules: TeachingSchedule[];
+  officialScheduleFiles: OfficialScheduleFile[];
+  adminArchives: AdminArchiveItem[];
+  notify: (type: 'success' | 'error' | 'info' | 'warning', msg: string) => void;
+}
+
+interface CatalogItem {
+  key: CetakDocKey;
+  category: 'Penilaian & Kelas' | 'Administrasi Guru' | 'Bimbingan Konseling';
+  title: string;
+  description: string;
+  defaultOrientation: OrientationKey;
+  defaultPaper: PaperSizeKey;
+  icon: typeof FileText;
+  countLabel: string;
+  available: boolean;
+  roles: Array<'admin' | 'guru' | 'bk'>;
+}
+
+const PAPER_DIMS: Record<PaperSizeKey, { w: number; h: number; label: string }> = {
+  F4: { w: 215, h: 330, label: 'F4 (215 × 330 mm)' },
+  A4: { w: 210, h: 297, label: 'A4 (210 × 297 mm)' },
+};
+
+const DENSITY_META: Record<DensityKey, { label: string; fontSize: string; cellPad: string }> = {
+  compact: { label: 'Rapat', fontSize: '9.5px', cellPad: '3px 5px' },
+  normal: { label: 'Normal', fontSize: '11px', cellPad: '5px 7px' },
+  relaxed: { label: 'Lega', fontSize: '12.5px', cellPad: '7px 9px' },
+};
+
+const MM_TO_PX = 3.15;
+
+const DAY_LABEL_MAP = new Map(INDO_DAYS.map((d) => [d.id, d.label]));
+
+const STATUS_LABEL_ID: Record<string, string> = {
+  draft: 'Draf',
+  review: 'Ditinjau',
+  final: 'Final',
+  published: 'Diterbitkan',
+  needs_update: 'Perlu Pembaruan',
+  not_created: 'Belum Dibuat',
+};
+
+export function CetakPusatView({
+  user,
+  userClasses,
+  selectedClassId,
+  students,
+  tps,
+  attendanceSheets,
+  grades,
+  journals,
+  masterClasses,
+  masterStudents,
+  bkCases,
+  schoolCalendars,
+  effectiveWeeks,
+  curriculumPlans,
+  tpAtpMappings,
+  lessonPlans,
+  teachingSchedules,
+  officialScheduleFiles,
+  adminArchives,
+  notify,
+}: CetakPusatViewProps) {
+  const isBk = user.role === 'bk';
+  const [searchQuery, setSearchQuery] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
+  const [activeDocKey, setActiveDocKey] = useState<CetakDocKey | null>(null);
+
+  // Contextual document selections
+  const [printClassId, setPrintClassId] = useState<string>(selectedClassId || userClasses[0]?.id || '');
+  const [selectedCalId, setSelectedCalId] = useState<string>(schoolCalendars[0]?.id || '');
+  const [selectedEwId, setSelectedEwId] = useState<string>(effectiveWeeks[0]?.id || '');
+  const [selectedMapId, setSelectedMapId] = useState<string>(tpAtpMappings[0]?.id || '');
+  const [selectedRppId, setSelectedRppId] = useState<string>(
+    lessonPlans.find((r) => !r.isArchived)?.id || '',
+  );
+  const [rppPackage, setRppPackage] = useState<RppPackageKey>('lengkap');
+  const [selectedSchId, setSelectedSchId] = useState<string>(teachingSchedules[0]?.id || '');
+  const [scheduleMode, setScheduleMode] = useState<SchedulePrintMode>('keseluruhan');
+  const [scheduleFilterValue, setScheduleFilterValue] = useState<string>('ALL');
+  const [bkClassFilter, setBkClassFilter] = useState<string>('ALL');
+
+  const letterhead: LetterheadConfig = useMemo(
+    () => ({
+      ...DEFAULT_LETTERHEAD,
+      schoolName: user.schoolName.toUpperCase(),
+      teacherName: user.fullName,
+      teacherNip: user.nip || '-',
+      ...user.letterhead,
+    }),
+    [user],
+  );
+
+  const [settings, setSettings] = useState<PrintSettings>({
+    paperSize: 'F4',
+    orientation: 'portrait',
+    marginTop: 14,
+    marginBottom: 14,
+    marginLeft: 16,
+    marginRight: 14,
+    scale: 100,
+    density: 'normal',
+    showLetterhead: true,
+    showSignatures: true,
+    showPageBorder: false,
+    printCity: letterhead.city || 'Lombok Utara',
+    printDate: getTodayYmd(),
+    customTitle: '',
+  });
+
+  // Keep class selection synced when active class changes
+  useEffect(() => {
+    if (selectedClassId && !printClassId) {
+      setPrintClassId(selectedClassId);
+    }
+  }, [selectedClassId, printClassId]);
+
+  const activeRpps = useMemo(() => lessonPlans.filter((r) => !r.isArchived), [lessonPlans]);
+  const activeCurriculum = useMemo(() => curriculumPlans.filter((c) => !c.isArchived), [curriculumPlans]);
+  const visibleCalendars = useMemo(
+    () =>
+      user.role === 'admin'
+        ? schoolCalendars
+        : schoolCalendars.filter((c) => c.status === 'published'),
+    [schoolCalendars, user.role],
+  );
+  const visibleSchedules = useMemo(
+    () =>
+      user.role === 'admin'
+        ? teachingSchedules
+        : teachingSchedules.filter((s) => s.isOfficial && s.status === 'final'),
+    [teachingSchedules, user.role],
+  );
+
+  const targetClass = useMemo(
+    () => userClasses.find((c) => c.id === printClassId) || userClasses[0] || null,
+    [userClasses, printClassId],
+  );
+
+  const classStudents = useMemo(
+    () =>
+      targetClass
+        ? sortStudentsAlphabetically(students.filter((s) => s.classId === targetClass.id))
+        : [],
+    [students, targetClass],
+  );
+  const classTps = useMemo(
+    () => (targetClass ? tps.filter((t) => t.classId === targetClass.id) : []),
+    [tps, targetClass],
+  );
+  const classSheets = useMemo(
+    () =>
+      targetClass
+        ? attendanceSheets
+            .filter((a) => a.classId === targetClass.id)
+            .sort((a, b) => a.date.localeCompare(b.date))
+        : [],
+    [attendanceSheets, targetClass],
+  );
+  const classGrades = useMemo(
+    () => (targetClass ? grades.filter((g) => g.classId === targetClass.id) : []),
+    [grades, targetClass],
+  );
+  const classGradeMap = useMemo(
+    () => new Map(classGrades.map((g) => [g.studentId, g])),
+    [classGrades],
+  );
+  const classJournals = useMemo(
+    () =>
+      targetClass
+        ? journals
+            .filter((j) => j.classId === targetClass.id)
+            .sort((a, b) => a.date.localeCompare(b.date))
+        : [],
+    [journals, targetClass],
+  );
+  const tpMap = useMemo(() => new Map(classTps.map((t) => [t.id, t])), [classTps]);
+
+  const targetCalendar = useMemo(
+    () => visibleCalendars.find((c) => c.id === selectedCalId) || visibleCalendars[0] || null,
+    [visibleCalendars, selectedCalId],
+  );
+  const targetEw = useMemo(
+    () => effectiveWeeks.find((e) => e.id === selectedEwId) || effectiveWeeks[0] || null,
+    [effectiveWeeks, selectedEwId],
+  );
+  const targetMapping = useMemo(
+    () => tpAtpMappings.find((m) => m.id === selectedMapId) || tpAtpMappings[0] || null,
+    [tpAtpMappings, selectedMapId],
+  );
+  const targetRpp = useMemo(
+    () => activeRpps.find((r) => r.id === selectedRppId) || activeRpps[0] || null,
+    [activeRpps, selectedRppId],
+  );
+  const targetSchedule = useMemo(
+    () => visibleSchedules.find((s) => s.id === selectedSchId) || visibleSchedules[0] || null,
+    [visibleSchedules, selectedSchId],
+  );
+
+  const catalog = useMemo<CatalogItem[]>(
+    () => [
+      {
+        key: 'grades',
+        category: 'Penilaian & Kelas',
+        title: 'Daftar Nilai & TP',
+        description: 'Rekap formatif per TP, UH, STS, SAS, nilai akhir, dan predikat kelas.',
+        defaultOrientation: 'landscape',
+        defaultPaper: 'F4',
+        icon: GraduationCap,
+        countLabel: targetClass ? `${classStudents.length} siswa · ${classTps.length} TP` : 'Belum ada kelas',
+        available: userClasses.length > 0,
+        roles: ['admin', 'guru'],
+      },
+      {
+        key: 'attendance',
+        category: 'Penilaian & Kelas',
+        title: 'Rekap Kehadiran Siswa',
+        description: 'Tabel kehadiran H/S/I/A lengkap beserta persentase kehadiran per siswa.',
+        defaultOrientation: 'portrait',
+        defaultPaper: 'F4',
+        icon: ClipboardCheck,
+        countLabel: targetClass ? `${classSheets.length} pertemuan` : 'Belum ada kelas',
+        available: userClasses.length > 0,
+        roles: ['admin', 'guru'],
+      },
+      {
+        key: 'journals',
+        category: 'Penilaian & Kelas',
+        title: 'Jurnal & Refleksi Mengajar',
+        description: 'Riwayat pelaksanaan KBM, materi, hambatan, refleksi, dan tindak lanjut.',
+        defaultOrientation: 'portrait',
+        defaultPaper: 'F4',
+        icon: FileText,
+        countLabel: targetClass ? `${classJournals.length} entri jurnal` : 'Belum ada kelas',
+        available: userClasses.length > 0,
+        roles: ['admin', 'guru'],
+      },
+      {
+        key: 'rapot',
+        category: 'Penilaian & Kelas',
+        title: 'Rekap Nilai Rapot',
+        description: 'Nilai akhir rapor beserta deskripsi capaian kompetensi tertinggi dan terendah.',
+        defaultOrientation: 'landscape',
+        defaultPaper: 'F4',
+        icon: FileSpreadsheet,
+        countLabel: targetClass ? `${classStudents.length} siswa` : 'Belum ada kelas',
+        available: userClasses.length > 0,
+        roles: ['admin', 'guru'],
+      },
+      {
+        key: 'combined',
+        category: 'Penilaian & Kelas',
+        title: 'Bundel Gabungan Kelas',
+        description: 'Satu dokumen cetak berisi Kehadiran, Daftar Nilai, dan Jurnal Mengajar.',
+        defaultOrientation: 'landscape',
+        defaultPaper: 'F4',
+        icon: Layers,
+        countLabel: targetClass ? `${targetClass.name}` : 'Belum ada kelas',
+        available: userClasses.length > 0,
+        roles: ['admin', 'guru'],
+      },
+      {
+        key: 'kalender',
+        category: 'Administrasi Guru',
+        title: 'Kalender Pendidikan',
+        description: 'Daftar agenda resmi sekolah, hari libur, asesmen, dan status efektif.',
+        defaultOrientation: 'portrait',
+        defaultPaper: 'A4',
+        icon: CalendarDays,
+        countLabel: `${visibleCalendars.length} kalender`,
+        available: visibleCalendars.length > 0,
+        roles: ['admin', 'guru', 'bk'],
+      },
+      {
+        key: 'minggu_efektif',
+        category: 'Administrasi Guru',
+        title: 'Rincian Minggu Efektif',
+        description: 'Perhitungan minggu kalender, minggu tidak efektif, hari efektif, dan total JP.',
+        defaultOrientation: 'portrait',
+        defaultPaper: 'A4',
+        icon: Calculator,
+        countLabel: `${effectiveWeeks.length} dokumen`,
+        available: effectiveWeeks.length > 0,
+        roles: ['admin', 'guru'],
+      },
+      {
+        key: 'cp_tp_atp',
+        category: 'Administrasi Guru',
+        title: 'Matriks CP–TP–ATP',
+        description: 'Pemetaan elemen, Capaian Pembelajaran, Tujuan Pembelajaran, dan alur ATP.',
+        defaultOrientation: 'landscape',
+        defaultPaper: 'A4',
+        icon: BookMarked,
+        countLabel: `${tpAtpMappings.length + activeCurriculum.length} dokumen`,
+        available: tpAtpMappings.length > 0 || activeCurriculum.length > 0,
+        roles: ['admin', 'guru'],
+      },
+      {
+        key: 'rpp',
+        category: 'Administrasi Guru',
+        title: 'RPP / RPM Modular',
+        description: 'Rencana pembelajaran lengkap identitas, langkah KBM, diferensiasi, dan asesmen.',
+        defaultOrientation: 'portrait',
+        defaultPaper: 'A4',
+        icon: FileText,
+        countLabel: `${activeRpps.length} modul aktif`,
+        available: activeRpps.length > 0,
+        roles: ['admin', 'guru'],
+      },
+      {
+        key: 'jadwal',
+        category: 'Administrasi Guru',
+        title: 'Jadwal Pelajaran',
+        description: 'Jadwal keseluruhan, per guru, atau per kelas dalam format rapi siap tempel.',
+        defaultOrientation: 'landscape',
+        defaultPaper: 'F4',
+        icon: Clock,
+        countLabel: `${visibleSchedules.length} jadwal interaktif`,
+        available: visibleSchedules.length > 0,
+        roles: ['admin', 'guru', 'bk'],
+      },
+      {
+        key: 'arsip_indeks',
+        category: 'Administrasi Guru',
+        title: 'Indeks Arsip & Rekap Supervisi',
+        description: 'Daftar periksa kelengkapan administrasi, dokumen aktif, dan arsip semester.',
+        defaultOrientation: 'portrait',
+        defaultPaper: 'A4',
+        icon: FolderArchive,
+        countLabel: `${adminArchives.length} arsip tersimpan`,
+        available: true,
+        roles: ['admin', 'guru'],
+      },
+      {
+        key: 'bk_cases',
+        category: 'Bimbingan Konseling',
+        title: 'Laporan Kasus & Pembinaan BK',
+        description: 'Rekap catatan konseling siswa, kategori masalah, tindak lanjut, dan status.',
+        defaultOrientation: 'landscape',
+        defaultPaper: 'F4',
+        icon: HeartHandshake,
+        countLabel: `${bkCases.length} catatan BK`,
+        available: true,
+        roles: ['admin', 'bk'],
+      },
+      {
+        key: 'bk_attendance',
+        category: 'Bimbingan Konseling',
+        title: 'Rekap Kehadiran Siswa (BK)',
+        description: 'Pemantauan akumulasi ketidakhadiran siswa lintas kelas untuk tindak lanjut BK.',
+        defaultOrientation: 'portrait',
+        defaultPaper: 'F4',
+        icon: ClipboardCheck,
+        countLabel: `${masterStudents.length} siswa master`,
+        available: true,
+        roles: ['admin', 'bk'],
+      },
+    ],
+    [
+      targetClass,
+      classStudents.length,
+      classTps.length,
+      classSheets.length,
+      classJournals.length,
+      userClasses.length,
+      visibleCalendars.length,
+      effectiveWeeks.length,
+      tpAtpMappings.length,
+      activeCurriculum.length,
+      activeRpps.length,
+      visibleSchedules.length,
+      adminArchives.length,
+      bkCases.length,
+      masterStudents.length,
+    ],
+  );
+
+  const visibleCatalog = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return catalog
+      .filter((item) => item.roles.includes(user.role))
+      .filter((item) => (categoryFilter === 'ALL' ? true : item.category === categoryFilter))
+      .filter((item) =>
+        !q
+          ? true
+          : item.title.toLowerCase().includes(q) ||
+            item.description.toLowerCase().includes(q) ||
+            item.category.toLowerCase().includes(q),
+      );
+  }, [catalog, user.role, categoryFilter, searchQuery]);
+
+  const categories = useMemo(
+    () =>
+      isBk
+        ? ['ALL', 'Bimbingan Konseling', 'Administrasi Guru']
+        : ['ALL', 'Penilaian & Kelas', 'Administrasi Guru', 'Bimbingan Konseling'].filter(
+            (cat) => cat === 'ALL' || catalog.some((c) => c.roles.includes(user.role) && c.category === cat),
+          ),
+    [catalog, isBk, user.role],
+  );
+
+  const activeItemMeta = useMemo(
+    () => catalog.find((c) => c.key === activeDocKey) || null,
+    [catalog, activeDocKey],
+  );
+
+  const openPreview = (item: CatalogItem) => {
+    setActiveDocKey(item.key);
+    setScheduleFilterValue('ALL');
+    setSettings((prev) => ({
+      ...prev,
+      paperSize: item.defaultPaper,
+      orientation: item.defaultOrientation,
+      customTitle: '',
+    }));
+  };
+
+  // Dynamic @page stylesheet synchronized with manual F4/A4, orientation, and margins
+  useEffect(() => {
+    if (!activeDocKey) return;
+    const styleId = 'edulog-cetak-pusat-page';
+    let el = document.getElementById(styleId) as HTMLStyleElement | null;
+    if (!el) {
+      el = document.createElement('style');
+      el.id = styleId;
+      document.head.appendChild(el);
+    }
+    const dim = PAPER_DIMS[settings.paperSize];
+    const w = settings.orientation === 'landscape' ? dim.h : dim.w;
+    const h = settings.orientation === 'landscape' ? dim.w : dim.h;
+    el.textContent = `@media print {
+      @page {
+        size: ${w}mm ${h}mm;
+        margin: ${settings.marginTop}mm ${settings.marginRight}mm ${settings.marginBottom}mm ${settings.marginLeft}mm;
+      }
+      .cetak-paper-table th, .cetak-paper-table td {
+        border: 1px solid #334155 !important;
+      }
+      .cetak-paper-section {
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
+    }`;
+    return () => {
+      el?.remove();
+    };
+  }, [
+    activeDocKey,
+    settings.paperSize,
+    settings.orientation,
+    settings.marginTop,
+    settings.marginRight,
+    settings.marginBottom,
+    settings.marginLeft,
+  ]);
+
+  const handlePrintNow = () => {
+    if (!activeDocKey) return;
+    notify('info', 'Membuka dialog cetak browser. Pilih "Simpan sebagai PDF" jika ingin mengunduh file PDF.');
+    window.setTimeout(() => window.print(), 80);
+  };
+
+  const resetSettings = () => {
+    if (!activeItemMeta) return;
+    setSettings({
+      paperSize: activeItemMeta.defaultPaper,
+      orientation: activeItemMeta.defaultOrientation,
+      marginTop: 14,
+      marginBottom: 14,
+      marginLeft: 16,
+      marginRight: 14,
+      scale: 100,
+      density: 'normal',
+      showLetterhead: true,
+      showSignatures: true,
+      showPageBorder: false,
+      printCity: letterhead.city || 'Lombok Utara',
+      printDate: getTodayYmd(),
+      customTitle: '',
+    });
+  };
+
+  const scheduleOptions = useMemo(() => {
+    if (!targetSchedule) return { teachers: [] as string[], classes: [] as string[] };
+    const tSet = new Set<string>();
+    const cSet = new Set<string>();
+    for (const sl of targetSchedule.slots) {
+      if (sl.className) cSet.add(sl.className);
+      for (const t of splitScheduleTeachers(sl.teacherName)) {
+        if (t) tSet.add(t);
+      }
+    }
+    return {
+      teachers: Array.from(tSet).sort((a, b) => a.localeCompare(b)),
+      classes: Array.from(cSet).sort((a, b) => a.localeCompare(b)),
+    };
+  }, [targetSchedule]);
+
+  const densityStyle = DENSITY_META[settings.density];
+  const paperDim = PAPER_DIMS[settings.paperSize];
+  const paperW = settings.orientation === 'landscape' ? paperDim.h : paperDim.w;
+  const paperH = settings.orientation === 'landscape' ? paperDim.w : paperDim.h;
+  const previewScale = Math.max(0.45, Math.min(1.15, (settings.scale / 100) * 0.86));
+
+  const thStyle = {
+    border: '1px solid #334155',
+    backgroundColor: '#f1f5f9',
+    padding: densityStyle.cellPad,
+    fontSize: densityStyle.fontSize,
+    fontWeight: 700,
+    color: '#0f172a',
+  } as const;
+
+  const tdStyle = {
+    border: '1px solid #475569',
+    padding: densityStyle.cellPad,
+    fontSize: densityStyle.fontSize,
+    color: '#0f172a',
+    verticalAlign: 'top' as const,
+  };
+
+  const getDocumentHeader = (): { title: string; subtitle: string } => {
+    const classSub = targetClass
+      ? `${targetClass.name} · ${targetClass.subject} · TA ${targetClass.academicYear} · Semester ${targetClass.semester}`
+      : '';
+    let title = activeItemMeta?.title.toUpperCase() || 'DOKUMEN CETAK';
+    let subtitle = `${user.fullName}`;
+
+    switch (activeDocKey) {
+      case 'grades':
+        title = 'DAFTAR NILAI DAN CAPAIAN TUJUAN PEMBELAJARAN';
+        subtitle = classSub;
+        break;
+      case 'attendance':
+        title = 'REKAPITULASI KEHADIRAN SISWA';
+        subtitle = classSub;
+        break;
+      case 'journals':
+        title = 'JURNAL DAN REFLEKSI MENGAJAR';
+        subtitle = classSub;
+        break;
+      case 'rapot':
+        title = 'REKAP NILAI RAPOT & DESKRIPSI KOMPETENSI';
+        subtitle = classSub;
+        break;
+      case 'combined':
+        title = 'BUNDEL ADMINISTRASI KELAS (ABSENSI, NILAI & JURNAL)';
+        subtitle = classSub;
+        break;
+      case 'kalender':
+        title = targetCalendar
+          ? `KALENDER PENDIDIKAN SEMESTER ${targetCalendar.semester.toUpperCase()}`
+          : 'KALENDER PENDIDIKAN';
+        subtitle = targetCalendar
+          ? `TA ${targetCalendar.academicYear} · ${formatDateIndo(targetCalendar.startDate)} – ${formatDateIndo(targetCalendar.endDate)}`
+          : '';
+        break;
+      case 'minggu_efektif':
+        title = targetEw
+          ? `RINCIAN MINGGU EFEKTIF SEMESTER ${targetEw.semester.toUpperCase()}`
+          : 'RINCIAN MINGGU EFEKTIF';
+        subtitle = targetEw
+          ? `Mapel: ${targetEw.subject} · TA ${targetEw.academicYear} · ${targetEw.jpPerWeek} JP/Minggu`
+          : '';
+        break;
+      case 'cp_tp_atp':
+        title = 'MATRIKS CAPAIAN, TUJUAN & ALUR PEMBELAJARAN (CP–TP–ATP)';
+        subtitle = targetMapping
+          ? `${targetMapping.subject} · Fase ${targetMapping.phase} · TA ${targetMapping.academicYear}`
+          : `${user.subject || 'Mata Pelajaran'}`;
+        break;
+      case 'rpp':
+        title = targetRpp ? `RPP / RPM: ${targetRpp.title}` : 'RPP / RPM MODULAR';
+        subtitle = targetRpp
+          ? `${targetRpp.subject} · Fase ${targetRpp.phase} · ${targetRpp.className || 'Semua Kelas'} · TA ${targetRpp.academicYear} (${targetRpp.semester})`
+          : '';
+        break;
+      case 'jadwal':
+        title = targetSchedule ? targetSchedule.title : 'JADWAL PELAJARAN';
+        subtitle = targetSchedule
+          ? `TA ${targetSchedule.academicYear} · Semester ${targetSchedule.semester} · Tampilan: ${scheduleMode === 'per_guru' ? 'Per Guru' : scheduleMode === 'per_kelas' ? 'Per Kelas' : 'Keseluruhan'}${scheduleFilterValue !== 'ALL' ? ` (${scheduleFilterValue})` : ''}`
+          : '';
+        break;
+      case 'arsip_indeks':
+        title = 'DAFTAR INDEKS & ARSIP ADMINISTRASI GURU';
+        subtitle = `${user.fullName}${user.subject ? ` · ${user.subject}` : ''}`;
+        break;
+      case 'bk_cases':
+        title = 'LAPORAN KASUS & PEMBINAAN BIMBINGAN KONSELING';
+        subtitle = `${user.schoolName} · Filter Kelas: ${bkClassFilter === 'ALL' ? 'Seluruh Kelas' : bkClassFilter}`;
+        break;
+      case 'bk_attendance':
+        title = 'REKAPITULASI KEHADIRAN SISWA (BIMBINGAN KONSELING)';
+        subtitle = `${user.schoolName} · Filter Kelas: ${bkClassFilter === 'ALL' ? 'Seluruh Kelas' : bkClassFilter}`;
+        break;
+    }
+
+    return {
+      title: settings.customTitle.trim() || title,
+      subtitle,
+    };
+  };
+
+  const renderLetterheadBlock = () =>
+    settings.showLetterhead && (
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '14px',
+          paddingBottom: '10px',
+          marginBottom: '12px',
+          borderBottom: '3px double #0f172a',
+        }}
+      >
+        {letterhead.logoDataUrl ? (
+          <img
+            src={letterhead.logoDataUrl}
+            alt="Logo"
+            style={{ width: '56px', height: '56px', objectFit: 'contain', flexShrink: 0 }}
+          />
+        ) : (
+          <div
+            style={{
+              width: '48px',
+              height: '48px',
+              border: '1px solid #94a3b8',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: '8px',
+              fontWeight: 700,
+              color: '#64748b',
+              flexShrink: 0,
+            }}
+          >
+            LOGO
+          </div>
+        )}
+        <div style={{ flex: 1, textAlign: 'center', lineHeight: 1.3 }}>
+          <div style={{ fontSize: '11px', fontWeight: 600, textTransform: 'uppercase' }}>
+            {letterhead.agencyName}
+          </div>
+          <div style={{ fontSize: '16px', fontWeight: 800, textTransform: 'uppercase' }}>
+            {letterhead.schoolName}
+          </div>
+          <div style={{ fontSize: '9.5px', color: '#334155' }}>
+            {letterhead.address}
+            {letterhead.phone ? ` · Telp. ${letterhead.phone}` : ''}
+            {letterhead.email ? ` · ${letterhead.email}` : ''}
+          </div>
+        </div>
+      </div>
+    );
+
+  const renderSignaturesBlock = () =>
+    settings.showSignatures && (
+      <div
+        className="cetak-paper-section"
+        style={{
+          display: 'grid',
+          gridTemplateColumns: '1fr 1fr',
+          gap: '24px',
+          marginTop: '24px',
+          fontSize: '11px',
+          color: '#0f172a',
+        }}
+      >
+        <div style={{ textAlign: 'center' }}>
+          <div>Mengetahui,</div>
+          <div>Kepala Sekolah</div>
+          <div style={{ height: '52px' }} />
+          <div>
+            <strong>
+              <u>{letterhead.headmasterName || '.........................'}</u>
+            </strong>
+          </div>
+          <div>NIP. {letterhead.headmasterNip || '-'}</div>
+        </div>
+        <div style={{ textAlign: 'center' }}>
+          <div>
+            {settings.printCity || letterhead.city}, {formatDateIndo(settings.printDate || getTodayYmd())}
+          </div>
+          <div>{isBk ? 'Guru Bimbingan Konseling' : 'Guru Mata Pelajaran'}</div>
+          <div style={{ height: '52px' }} />
+          <div>
+            <strong>
+              <u>{letterhead.teacherName || user.fullName}</u>
+            </strong>
+          </div>
+          <div>NIP. {letterhead.teacherNip || user.nip || '-'}</div>
+        </div>
+      </div>
+    );
+
+  const renderGradesTable = (): ReactNode => {
+    if (!targetClass) return <p style={{ fontSize: '11px', color: '#64748b' }}>Pilih kelas terlebih dahulu.</p>;
+    return (
+      <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+        <thead>
+          <tr>
+            <th style={{ ...thStyle, width: '32px', textAlign: 'center' }}>No</th>
+            <th style={{ ...thStyle, width: '80px', textAlign: 'center' }}>NIS</th>
+            <th style={{ ...thStyle, textAlign: 'left' }}>Nama Siswa</th>
+            <th style={{ ...thStyle, width: '32px', textAlign: 'center' }}>L/P</th>
+            {classTps.map((tp) => (
+              <th key={tp.id} style={{ ...thStyle, textAlign: 'center' }}>
+                {tp.code}
+              </th>
+            ))}
+            <th style={{ ...thStyle, textAlign: 'center' }}>Formatif</th>
+            <th style={{ ...thStyle, textAlign: 'center' }}>UH</th>
+            <th style={{ ...thStyle, textAlign: 'center' }}>STS</th>
+            <th style={{ ...thStyle, textAlign: 'center' }}>SAS</th>
+            <th style={{ ...thStyle, textAlign: 'center' }}>Akhir</th>
+            <th style={{ ...thStyle, textAlign: 'center' }}>Predikat</th>
+          </tr>
+        </thead>
+        <tbody>
+          {classStudents.length === 0 ? (
+            <tr>
+              <td colSpan={10 + classTps.length} style={{ ...tdStyle, textAlign: 'center' }}>
+                Belum ada siswa di kelas ini.
+              </td>
+            </tr>
+          ) : (
+            classStudents.map((st, idx) => {
+              const s = calculateStudentGradeSummary(targetClass, st, classTps, classGradeMap.get(st.id));
+              return (
+                <tr key={st.id}>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{idx + 1}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{st.nis}</td>
+                  <td style={tdStyle}>{st.name}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{st.gender}</td>
+                  {classTps.map((tp) => {
+                    const val = s.perTp.find((p) => p.tpId === tp.id)?.tpFinal;
+                    return (
+                      <td key={tp.id} style={{ ...tdStyle, textAlign: 'center' }}>
+                        {val !== null && val !== undefined ? val : '-'}
+                      </td>
+                    );
+                  })}
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{s.formativeOverall ?? '-'}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{s.uhAvg ?? '-'}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{s.stsScore ?? '-'}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{s.sasScore ?? '-'}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center', fontWeight: 700 }}>{s.finalScore ?? '-'}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{s.predicate}</td>
+                </tr>
+              );
+            })
+          )}
+        </tbody>
+      </table>
+    );
+  };
+
+  const renderAttendanceTable = (): ReactNode => {
+    if (!targetClass) return <p style={{ fontSize: '11px', color: '#64748b' }}>Pilih kelas terlebih dahulu.</p>;
+    return (
+      <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+        <thead>
+          <tr>
+            <th style={{ ...thStyle, width: '32px', textAlign: 'center' }}>No</th>
+            <th style={{ ...thStyle, width: '85px', textAlign: 'center' }}>NIS</th>
+            <th style={{ ...thStyle, textAlign: 'left' }}>Nama Siswa</th>
+            <th style={{ ...thStyle, width: '34px', textAlign: 'center' }}>L/P</th>
+            <th style={{ ...thStyle, width: '48px', textAlign: 'center' }}>H</th>
+            <th style={{ ...thStyle, width: '48px', textAlign: 'center' }}>S</th>
+            <th style={{ ...thStyle, width: '48px', textAlign: 'center' }}>I</th>
+            <th style={{ ...thStyle, width: '48px', textAlign: 'center' }}>A</th>
+            <th style={{ ...thStyle, width: '64px', textAlign: 'center' }}>Total</th>
+            <th style={{ ...thStyle, width: '74px', textAlign: 'center' }}>% Hadir</th>
+          </tr>
+        </thead>
+        <tbody>
+          {classStudents.length === 0 ? (
+            <tr>
+              <td colSpan={10} style={{ ...tdStyle, textAlign: 'center' }}>
+                Belum ada siswa di kelas ini.
+              </td>
+            </tr>
+          ) : (
+            classStudents.map((st, idx) => {
+              const att = calculateAttendanceSummary(st.id, classSheets);
+              return (
+                <tr key={st.id}>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{idx + 1}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{st.nis}</td>
+                  <td style={tdStyle}>{st.name}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{st.gender}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{att.H}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{att.S}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{att.I}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{att.A}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{att.totalDays}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center', fontWeight: 700 }}>{att.percentage}%</td>
+                </tr>
+              );
+            })
+          )}
+        </tbody>
+      </table>
+    );
+  };
+
+  const renderJournalsTable = (): ReactNode => (
+    <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+      <thead>
+        <tr>
+          <th style={{ ...thStyle, width: '32px', textAlign: 'center' }}>No</th>
+          <th style={{ ...thStyle, width: '92px', textAlign: 'center' }}>Tanggal</th>
+          <th style={{ ...thStyle, width: '58px', textAlign: 'center' }}>Jam</th>
+          <th style={{ ...thStyle, textAlign: 'left' }}>Materi / Topik &amp; TP</th>
+          <th style={{ ...thStyle, textAlign: 'left' }}>Metode &amp; Ringkasan</th>
+          <th style={{ ...thStyle, textAlign: 'left' }}>Refleksi / Tindak Lanjut</th>
+          <th style={{ ...thStyle, width: '76px', textAlign: 'center' }}>Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {classJournals.length === 0 ? (
+          <tr>
+            <td colSpan={7} style={{ ...tdStyle, textAlign: 'center' }}>
+              Belum ada entri jurnal untuk kelas ini.
+            </td>
+          </tr>
+        ) : (
+          classJournals.map((j, idx) => (
+            <tr key={j.id}>
+              <td style={{ ...tdStyle, textAlign: 'center' }}>{idx + 1}</td>
+              <td style={{ ...tdStyle, textAlign: 'center' }}>{formatDateIndo(j.date)}</td>
+              <td style={{ ...tdStyle, textAlign: 'center' }}>{j.period || '-'}</td>
+              <td style={tdStyle}>
+                <div style={{ fontWeight: 700 }}>{j.topic}</div>
+                {j.tpIds.length > 0 && (
+                  <div style={{ fontSize: '9px', color: '#475569' }}>
+                    TP: {j.tpIds.map((id) => tpMap.get(id)?.code || id).join(', ')}
+                  </div>
+                )}
+              </td>
+              <td style={tdStyle}>
+                {j.method && <div><em>{j.method}</em></div>}
+                <div>{j.summary || '-'}</div>
+              </td>
+              <td style={tdStyle}>
+                <div>{j.reflectionGood || j.obstacles || '-'}</div>
+                {j.followUp && (
+                  <div style={{ marginTop: '2px', fontSize: '9px', color: '#334155' }}>
+                    Tindak lanjut: {j.followUp}
+                  </div>
+                )}
+              </td>
+              <td style={{ ...tdStyle, textAlign: 'center' }}>{j.status}</td>
+            </tr>
+          ))
+        )}
+      </tbody>
+    </table>
+  );
+
+  const renderRapotTable = (): ReactNode => {
+    if (!targetClass) return <p style={{ fontSize: '11px', color: '#64748b' }}>Pilih kelas terlebih dahulu.</p>;
+    return (
+      <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+        <thead>
+          <tr>
+            <th style={{ ...thStyle, width: '32px', textAlign: 'center' }}>No</th>
+            <th style={{ ...thStyle, width: '80px', textAlign: 'center' }}>NIS</th>
+            <th style={{ ...thStyle, width: '150px', textAlign: 'left' }}>Nama Siswa</th>
+            <th style={{ ...thStyle, width: '48px', textAlign: 'center' }}>TP</th>
+            <th style={{ ...thStyle, width: '48px', textAlign: 'center' }}>UH</th>
+            <th style={{ ...thStyle, width: '48px', textAlign: 'center' }}>STS</th>
+            <th style={{ ...thStyle, width: '48px', textAlign: 'center' }}>SAS</th>
+            <th style={{ ...thStyle, width: '56px', textAlign: 'center' }}>Rapor</th>
+            <th style={{ ...thStyle, textAlign: 'left' }}>Deskripsi Capaian Kompetensi</th>
+          </tr>
+        </thead>
+        <tbody>
+          {classStudents.length === 0 ? (
+            <tr>
+              <td colSpan={9} style={{ ...tdStyle, textAlign: 'center' }}>
+                Belum ada siswa di kelas ini.
+              </td>
+            </tr>
+          ) : (
+            classStudents.map((st, idx) => {
+              const row = calculateRapotRowSummary(targetClass, st, classTps, classGradeMap.get(st.id));
+              return (
+                <tr key={st.id}>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{idx + 1}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{st.nis}</td>
+                  <td style={tdStyle}>{st.name}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{row.tpAvg ?? '-'}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{row.uhAvg ?? '-'}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{row.stsScore ?? '-'}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{row.sasScore ?? '-'}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center', fontWeight: 700 }}>{row.rapotScore ?? '-'}</td>
+                  <td style={tdStyle}>
+                    {[row.highestDescription, row.lowestDescription].filter(Boolean).join(' ') || '-'}
+                  </td>
+                </tr>
+              );
+            })
+          )}
+        </tbody>
+      </table>
+    );
+  };
+
+  const renderCalendarContent = (): ReactNode => {
+    if (!targetCalendar) return <p style={{ fontSize: '11px', color: '#64748b' }}>Belum ada kalender pendidikan.</p>;
+    const sorted = [...(targetCalendar.events || [])].sort((a, b) => a.startDate.localeCompare(b.startDate));
+    return (
+      <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+        <thead>
+          <tr>
+            <th style={{ ...thStyle, width: '34px', textAlign: 'center' }}>No</th>
+            <th style={{ ...thStyle, width: '160px', textAlign: 'center' }}>Tanggal</th>
+            <th style={{ ...thStyle, width: '120px', textAlign: 'left' }}>Kategori</th>
+            <th style={{ ...thStyle, textAlign: 'left' }}>Agenda / Kegiatan</th>
+            <th style={{ ...thStyle, width: '92px', textAlign: 'center' }}>Efektif</th>
+          </tr>
+        </thead>
+        <tbody>
+          {sorted.length === 0 ? (
+            <tr>
+              <td colSpan={5} style={{ ...tdStyle, textAlign: 'center' }}>Belum ada agenda kalender.</td>
+            </tr>
+          ) : (
+            sorted.map((ev, idx) => (
+              <tr key={ev.id}>
+                <td style={{ ...tdStyle, textAlign: 'center' }}>{idx + 1}</td>
+                <td style={{ ...tdStyle, textAlign: 'center' }}>
+                  {formatDateIndo(ev.startDate)}
+                  {ev.endDate !== ev.startDate ? ` s.d. ${formatDateIndo(ev.endDate)}` : ''}
+                </td>
+                <td style={tdStyle}>{CALENDAR_CATEGORY_META[ev.category]?.label || ev.category}</td>
+                <td style={tdStyle}>
+                  <strong>{ev.title}</strong>
+                  {ev.description && (
+                    <div style={{ fontSize: '9px', color: '#475569' }}>{ev.description}</div>
+                  )}
+                </td>
+                <td style={{ ...tdStyle, textAlign: 'center' }}>
+                  {ev.affectsEffectiveWeek ? 'Tidak Efektif' : '-'}
+                </td>
+              </tr>
+            ))
+          )}
+        </tbody>
+      </table>
+    );
+  };
+
+  const renderEffectiveWeeksContent = (): ReactNode => {
+    if (!targetEw) return <p style={{ fontSize: '11px', color: '#64748b' }}>Belum ada dokumen Minggu Efektif.</p>;
+    const cal =
+      visibleCalendars.find((c) => c.id === targetEw.calendarId) ||
+      visibleCalendars.find(
+        (c) => c.academicYear === targetEw.academicYear && c.semester === targetEw.semester,
+      ) ||
+      visibleCalendars[0] ||
+      null;
+    const calc = calculateEffectiveWeeksFromCalendar(
+      cal,
+      targetEw.monthOverrides || [],
+      targetEw.jpPerWeek,
+      targetEw.meetingsPerWeek,
+      targetEw.schoolDays,
+    );
+    return (
+      <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+        <thead>
+          <tr>
+            <th style={{ ...thStyle, width: '32px', textAlign: 'center' }}>No</th>
+            <th style={{ ...thStyle, textAlign: 'left' }}>Bulan</th>
+            <th style={{ ...thStyle, textAlign: 'center' }}>Minggu Kalender</th>
+            <th style={{ ...thStyle, textAlign: 'center' }}>Tidak Efektif</th>
+            <th style={{ ...thStyle, textAlign: 'center' }}>Minggu Efektif</th>
+            <th style={{ ...thStyle, textAlign: 'center' }}>Hari Efektif</th>
+            <th style={{ ...thStyle, textAlign: 'center' }}>JP</th>
+            <th style={{ ...thStyle, textAlign: 'left' }}>Keterangan</th>
+          </tr>
+        </thead>
+        <tbody>
+          {calc.rows.map((r, i) => (
+            <tr key={r.monthKey}>
+              <td style={{ ...tdStyle, textAlign: 'center' }}>{i + 1}</td>
+              <td style={tdStyle}>{r.monthLabel}</td>
+              <td style={{ ...tdStyle, textAlign: 'center' }}>{r.calendarWeeks}</td>
+              <td style={{ ...tdStyle, textAlign: 'center' }}>{r.ineffectiveWeeks}</td>
+              <td style={{ ...tdStyle, textAlign: 'center', fontWeight: 700 }}>{r.effectiveWeeks}</td>
+              <td style={{ ...tdStyle, textAlign: 'center' }}>{r.effectiveDays}</td>
+              <td style={{ ...tdStyle, textAlign: 'center' }}>{r.jp}</td>
+              <td style={tdStyle}>{r.note || '-'}</td>
+            </tr>
+          ))}
+          <tr style={{ backgroundColor: '#e2e8f0', fontWeight: 700 }}>
+            <td colSpan={2} style={{ ...tdStyle, textAlign: 'center', fontWeight: 700 }}>
+              JUMLAH SEMESTER
+            </td>
+            <td style={{ ...tdStyle, textAlign: 'center', fontWeight: 700 }}>{calc.totalCalendarWeeks}</td>
+            <td style={{ ...tdStyle, textAlign: 'center', fontWeight: 700 }}>{calc.totalIneffectiveWeeks}</td>
+            <td style={{ ...tdStyle, textAlign: 'center', fontWeight: 700 }}>{calc.totalEffectiveWeeks}</td>
+            <td style={{ ...tdStyle, textAlign: 'center', fontWeight: 700 }}>{calc.totalEffectiveDays}</td>
+            <td style={{ ...tdStyle, textAlign: 'center', fontWeight: 700 }}>{calc.totalJp}</td>
+            <td style={tdStyle}>{targetEw.notes || ''}</td>
+          </tr>
+        </tbody>
+      </table>
+    );
+  };
+
+  const renderCpTpAtpContent = (): ReactNode => {
+    if (targetMapping && targetMapping.matrixRows && targetMapping.matrixRows.length > 0) {
+      return (
+        <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+          <thead>
+            <tr>
+              <th style={{ ...thStyle, width: '32px', textAlign: 'center' }}>No</th>
+              <th style={{ ...thStyle, width: '110px', textAlign: 'left' }}>Elemen</th>
+              <th style={{ ...thStyle, textAlign: 'left' }}>Capaian Pembelajaran (CP)</th>
+              <th style={{ ...thStyle, width: '120px', textAlign: 'left' }}>Materi Pokok</th>
+              <th style={{ ...thStyle, textAlign: 'left' }}>Tujuan Pembelajaran (TP)</th>
+              <th style={{ ...thStyle, textAlign: 'left' }}>Alur Tujuan Pembelajaran (ATP)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {targetMapping.matrixRows.map((row, idx) => {
+              const excluded = new Set(row.excludedTpIds || []);
+              const tpLabels = (row.selectedTpIds || [])
+                .filter((id) => !excluded.has(id))
+                .map((id) => tps.find((t) => t.id === id))
+                .filter((t): t is LearningObjective => Boolean(t))
+                .map((t) => `${t.code ? `${t.code}: ` : ''}${t.description}`);
+              return (
+                <tr key={row.id || idx}>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{idx + 1}</td>
+                  <td style={tdStyle}><strong>{row.element || '-'}</strong></td>
+                  <td style={tdStyle}>{row.cpText || '-'}</td>
+                  <td style={tdStyle}>{(row.materialNames || []).filter(Boolean).join(', ') || '-'}</td>
+                  <td style={tdStyle}>
+                    {tpLabels.length > 0 ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                        {tpLabels.map((lbl, i) => (
+                          <div key={i}>• {lbl}</div>
+                        ))}
+                      </div>
+                    ) : (
+                      '-'
+                    )}
+                  </td>
+                  <td style={tdStyle}>
+                    {(row.atpSteps || []).length > 0 ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                        {(row.atpSteps || []).map((step, i) => (
+                          <div key={i}>{i + 1}. {step}</div>
+                        ))}
+                      </div>
+                    ) : (
+                      '-'
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      );
+    }
+    if (activeCurriculum.length === 0) {
+      return <p style={{ fontSize: '11px', color: '#64748b' }}>Belum ada dokumen CP–TP–ATP tersimpan.</p>;
+    }
+    return (
+      <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+        <thead>
+          <tr>
+            <th style={{ ...thStyle, width: '32px', textAlign: 'center' }}>No</th>
+            <th style={{ ...thStyle, width: '60px', textAlign: 'center' }}>Jenis</th>
+            <th style={{ ...thStyle, width: '120px', textAlign: 'left' }}>Mapel / Fase</th>
+            <th style={{ ...thStyle, textAlign: 'left' }}>Judul / Elemen &amp; Uraian</th>
+            <th style={{ ...thStyle, width: '76px', textAlign: 'center' }}>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {activeCurriculum.map((c, idx) => (
+            <tr key={c.id}>
+              <td style={{ ...tdStyle, textAlign: 'center' }}>{idx + 1}</td>
+              <td style={{ ...tdStyle, textAlign: 'center' }}>{c.planType.toUpperCase()}</td>
+              <td style={tdStyle}>{c.subject} · Fase {c.phase}</td>
+              <td style={tdStyle}>
+                <strong>{c.title || c.element || '-'}</strong>
+                {c.description && <div style={{ marginTop: '2px' }}>{c.description}</div>}
+              </td>
+              <td style={{ ...tdStyle, textAlign: 'center' }}>{STATUS_LABEL_ID[c.status] || c.status}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    );
+  };
+
+  const renderRppContent = (): ReactNode => {
+    if (!targetRpp) return <p style={{ fontSize: '11px', color: '#64748b' }}>Belum ada dokumen RPP/RPM aktif.</p>;
+    const infoRows: Array<[string, string]> = [
+      ['Satuan Pendidikan', user.schoolName],
+      ['Mata Pelajaran', targetRpp.subject],
+      ['Kelas / Fase', `${targetRpp.className || 'Semua Kelas'} / Fase ${targetRpp.phase}`],
+      ['Tahun Ajaran / Semester', `${targetRpp.academicYear} / ${targetRpp.semester}`],
+      ['Topik / Unit', targetRpp.unitName || targetRpp.element || '-'],
+      ['Alokasi Waktu', targetRpp.timeAllocation || `${targetRpp.jpCount || 2} JP (${targetRpp.totalMinutes || 80} menit)`],
+      ['Model / Metode', `${targetRpp.learningModel || '-'} · ${targetRpp.method || '-'}`],
+      ['Media & Sumber Belajar', `${targetRpp.media || '-'} | ${targetRpp.sources || '-'}`],
+    ];
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', fontSize: densityStyle.fontSize }}>
+        <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+          <tbody>
+            {infoRows.map(([label, val]) => (
+              <tr key={label}>
+                <td style={{ ...tdStyle, width: '170px', fontWeight: 700, backgroundColor: '#f8fafc' }}>
+                  {label}
+                </td>
+                <td style={tdStyle}>{val}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+
+        <div className="cetak-paper-section">
+          <div style={{ fontWeight: 700, marginBottom: '4px' }}>Langkah-Langkah Pembelajaran</div>
+          <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+            <tbody>
+              <tr>
+                <td style={{ ...tdStyle, width: '140px', fontWeight: 700, backgroundColor: '#f8fafc' }}>Pendahuluan</td>
+                <td style={{ ...tdStyle, whiteSpace: 'pre-line' }}>{targetRpp.openingActivity || '-'}</td>
+              </tr>
+              <tr>
+                <td style={{ ...tdStyle, fontWeight: 700, backgroundColor: '#f8fafc' }}>Kegiatan Inti</td>
+                <td style={{ ...tdStyle, whiteSpace: 'pre-line' }}>{targetRpp.coreActivity || '-'}</td>
+              </tr>
+              <tr>
+                <td style={{ ...tdStyle, fontWeight: 700, backgroundColor: '#f8fafc' }}>Penutup</td>
+                <td style={{ ...tdStyle, whiteSpace: 'pre-line' }}>{targetRpp.closingActivity || '-'}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        {rppPackage === 'lengkap' && (
+          <>
+            {(targetRpp.differentiation || targetRpp.essentialQuestions) && (
+              <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+                <tbody>
+                  {targetRpp.essentialQuestions && (
+                    <tr>
+                      <td style={{ ...tdStyle, width: '140px', fontWeight: 700, backgroundColor: '#f8fafc' }}>Pertanyaan Pemantik</td>
+                      <td style={{ ...tdStyle, whiteSpace: 'pre-line' }}>{targetRpp.essentialQuestions}</td>
+                    </tr>
+                  )}
+                  {targetRpp.differentiation && (
+                    <tr>
+                      <td style={{ ...tdStyle, width: '140px', fontWeight: 700, backgroundColor: '#f8fafc' }}>Diferensiasi</td>
+                      <td style={{ ...tdStyle, whiteSpace: 'pre-line' }}>{targetRpp.differentiation}</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            )}
+            {(targetRpp.assessment || targetRpp.reflection) && (
+              <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+                <tbody>
+                  {targetRpp.assessment && (
+                    <tr>
+                      <td style={{ ...tdStyle, width: '140px', fontWeight: 700, backgroundColor: '#f8fafc' }}>Asesmen</td>
+                      <td style={{ ...tdStyle, whiteSpace: 'pre-line' }}>{targetRpp.assessment}</td>
+                    </tr>
+                  )}
+                  {targetRpp.reflection && (
+                    <tr>
+                      <td style={{ ...tdStyle, width: '140px', fontWeight: 700, backgroundColor: '#f8fafc' }}>Refleksi</td>
+                      <td style={{ ...tdStyle, whiteSpace: 'pre-line' }}>{targetRpp.reflection}</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            )}
+          </>
+        )}
+      </div>
+    );
+  };
+
+  const renderScheduleContent = (): ReactNode => {
+    if (!targetSchedule) return <p style={{ fontSize: '11px', color: '#64748b' }}>Belum ada jadwal pelajaran yang diterbitkan.</p>;
+    const sorted = [...targetSchedule.slots].sort((a, b) =>
+      a.dayOfWeek !== b.dayOfWeek
+        ? a.dayOfWeek - b.dayOfWeek
+        : a.startTime.localeCompare(b.startTime) || a.periodLabel.localeCompare(b.periodLabel),
+    );
+
+    if (scheduleMode === 'keseluruhan') {
+      return (
+        <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+          <thead>
+            <tr>
+              <th style={{ ...thStyle, width: '76px', textAlign: 'center' }}>Hari</th>
+              <th style={{ ...thStyle, width: '52px', textAlign: 'center' }}>Jam</th>
+              <th style={{ ...thStyle, width: '92px', textAlign: 'center' }}>Waktu</th>
+              <th style={{ ...thStyle, textAlign: 'left' }}>Mata Pelajaran</th>
+              <th style={{ ...thStyle, width: '72px', textAlign: 'center' }}>Kelas</th>
+              <th style={{ ...thStyle, textAlign: 'left' }}>Guru</th>
+              <th style={{ ...thStyle, width: '68px', textAlign: 'center' }}>Ruang/JP</th>
+            </tr>
+          </thead>
+          <tbody>
+            {sorted.map((s) => (
+              <tr key={s.id}>
+                <td style={{ ...tdStyle, textAlign: 'center' }}>{DAY_LABEL_MAP.get(s.dayOfWeek) || s.dayOfWeek}</td>
+                <td style={{ ...tdStyle, textAlign: 'center' }}>{s.periodLabel || '-'}</td>
+                <td style={{ ...tdStyle, textAlign: 'center' }}>{s.startTime}–{s.endTime}</td>
+                <td style={tdStyle}>{s.subject}</td>
+                <td style={{ ...tdStyle, textAlign: 'center' }}>{s.className}</td>
+                <td style={tdStyle}>{s.teacherName || '-'}</td>
+                <td style={{ ...tdStyle, textAlign: 'center' }}>{s.room ? `${s.room} / ` : ''}{s.jp || 1} JP</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      );
+    }
+
+    const groupMap = new Map<string, typeof sorted>();
+    for (const s of sorted) {
+      const keys = scheduleMode === 'per_kelas' ? [s.className || 'Tanpa Kelas'] : splitScheduleTeachers(s.teacherName);
+      for (const k of keys) {
+        const key = k || 'Tanpa Guru';
+        if (scheduleFilterValue !== 'ALL' && key !== scheduleFilterValue) continue;
+        const arr = groupMap.get(key) || [];
+        arr.push(s);
+        groupMap.set(key, arr);
+      }
+    }
+    const groups = Array.from(groupMap.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        {groups.map(([key, slots]) => (
+          <div key={key} className="cetak-paper-section">
+            <div style={{ fontWeight: 700, fontSize: densityStyle.fontSize, marginBottom: '4px' }}>
+              {scheduleMode === 'per_kelas' ? `Kelas: ${key}` : `Guru: ${key}`} ({slots.reduce((acc, s) => acc + (s.jp || 1), 0)} JP)
+            </div>
+            <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+              <thead>
+                <tr>
+                  <th style={{ ...thStyle, width: '74px', textAlign: 'center' }}>Hari</th>
+                  <th style={{ ...thStyle, width: '48px', textAlign: 'center' }}>Jam</th>
+                  <th style={{ ...thStyle, width: '90px', textAlign: 'center' }}>Waktu</th>
+                  <th style={{ ...thStyle, textAlign: 'left' }}>Mata Pelajaran</th>
+                  <th style={{ ...thStyle, textAlign: 'left' }}>{scheduleMode === 'per_kelas' ? 'Guru' : 'Kelas'}</th>
+                  <th style={{ ...thStyle, width: '64px', textAlign: 'center' }}>JP</th>
+                </tr>
+              </thead>
+              <tbody>
+                {slots.map((s) => (
+                  <tr key={`${key}_${s.id}`}>
+                    <td style={{ ...tdStyle, textAlign: 'center' }}>{DAY_LABEL_MAP.get(s.dayOfWeek) || s.dayOfWeek}</td>
+                    <td style={{ ...tdStyle, textAlign: 'center' }}>{s.periodLabel || '-'}</td>
+                    <td style={{ ...tdStyle, textAlign: 'center' }}>{s.startTime}–{s.endTime}</td>
+                    <td style={tdStyle}>{s.subject}</td>
+                    <td style={tdStyle}>{scheduleMode === 'per_kelas' ? s.teacherName || '-' : s.className}</td>
+                    <td style={{ ...tdStyle, textAlign: 'center' }}>{s.jp || 1}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ))}
+      </div>
+    );
+  };
+
+  const renderArchiveIndexContent = (): ReactNode => {
+    const items = [
+      { label: 'Kalender Pendidikan', count: visibleCalendars.length },
+      { label: 'Rincian Minggu Efektif', count: effectiveWeeks.length },
+      { label: 'CP & ATP', count: activeCurriculum.length + tpAtpMappings.length },
+      { label: 'RPP / RPM Modular Aktif', count: activeRpps.length },
+      { label: 'Jadwal Pelajaran & Dokumen Resmi', count: visibleSchedules.length + officialScheduleFiles.length },
+      { label: 'Arsip Tersimpan', count: adminArchives.length },
+    ];
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+          <thead>
+            <tr>
+              <th style={{ ...thStyle, width: '34px', textAlign: 'center' }}>No</th>
+              <th style={{ ...thStyle, textAlign: 'left' }}>Komponen Administrasi</th>
+              <th style={{ ...thStyle, width: '90px', textAlign: 'center' }}>Jumlah</th>
+              <th style={{ ...thStyle, width: '110px', textAlign: 'center' }}>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((it, idx) => (
+              <tr key={it.label}>
+                <td style={{ ...tdStyle, textAlign: 'center' }}>{idx + 1}</td>
+                <td style={tdStyle}>{it.label}</td>
+                <td style={{ ...tdStyle, textAlign: 'center' }}>{it.count}</td>
+                <td style={{ ...tdStyle, textAlign: 'center', fontWeight: 700 }}>
+                  {it.count > 0 ? 'Tersedia' : 'Belum Ada'}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+
+        {adminArchives.length > 0 && (
+          <div className="cetak-paper-section">
+            <div style={{ fontWeight: 700, fontSize: densityStyle.fontSize, marginBottom: '4px' }}>
+              Daftar Dokumen Arsip Tersimpan
+            </div>
+            <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+              <thead>
+                <tr>
+                  <th style={{ ...thStyle, width: '34px', textAlign: 'center' }}>No</th>
+                  <th style={{ ...thStyle, width: '90px', textAlign: 'center' }}>Jenis</th>
+                  <th style={{ ...thStyle, textAlign: 'left' }}>Judul Dokumen</th>
+                  <th style={{ ...thStyle, width: '110px', textAlign: 'center' }}>TA / Semester</th>
+                  <th style={{ ...thStyle, width: '96px', textAlign: 'center' }}>Diarsipkan</th>
+                </tr>
+              </thead>
+              <tbody>
+                {adminArchives.slice(0, 50).map((a, idx) => (
+                  <tr key={a.id}>
+                    <td style={{ ...tdStyle, textAlign: 'center' }}>{idx + 1}</td>
+                    <td style={{ ...tdStyle, textAlign: 'center' }}>{a.docType.toUpperCase()}</td>
+                    <td style={tdStyle}>{a.title}</td>
+                    <td style={{ ...tdStyle, textAlign: 'center' }}>{a.academicYear} / {a.semester}</td>
+                    <td style={{ ...tdStyle, textAlign: 'center' }}>{a.archivedAt.slice(0, 10)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderBkCasesContent = (): ReactNode => {
+    const filtered = bkCases.filter((c) => (bkClassFilter === 'ALL' ? true : c.className === bkClassFilter));
+    return (
+      <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+        <thead>
+          <tr>
+            <th style={{ ...thStyle, width: '32px', textAlign: 'center' }}>No</th>
+            <th style={{ ...thStyle, width: '88px', textAlign: 'center' }}>Tanggal</th>
+            <th style={{ ...thStyle, textAlign: 'left' }}>Siswa / Kelas</th>
+            <th style={{ ...thStyle, width: '96px', textAlign: 'left' }}>Kategori</th>
+            <th style={{ ...thStyle, textAlign: 'left' }}>Catatan</th>
+            <th style={{ ...thStyle, textAlign: 'left' }}>Tindak Lanjut</th>
+            <th style={{ ...thStyle, width: '84px', textAlign: 'center' }}>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {filtered.length === 0 ? (
+            <tr>
+              <td colSpan={7} style={{ ...tdStyle, textAlign: 'center' }}>Belum ada laporan BK.</td>
+            </tr>
+          ) : (
+            filtered.map((c, idx) => (
+              <tr key={c.id}>
+                <td style={{ ...tdStyle, textAlign: 'center' }}>{idx + 1}</td>
+                <td style={{ ...tdStyle, textAlign: 'center' }}>{formatDateIndo(c.date)}</td>
+                <td style={tdStyle}>
+                  <strong>{c.studentName}</strong>
+                  <div style={{ fontSize: '9px', color: '#475569' }}>{c.className} · {c.studentNis}</div>
+                </td>
+                <td style={tdStyle}>{c.category}</td>
+                <td style={tdStyle}>{c.notes}</td>
+                <td style={tdStyle}>{c.followUpAction}</td>
+                <td style={{ ...tdStyle, textAlign: 'center' }}>{c.status}</td>
+              </tr>
+            ))
+          )}
+        </tbody>
+      </table>
+    );
+  };
+
+  const renderBkAttendanceContent = (): ReactNode => {
+    const classMap = new Map(masterClasses.map((m) => [m.id, m.name]));
+    const filtered = masterStudents.filter((s) =>
+      bkClassFilter === 'ALL' ? true : classMap.get(s.masterClassId) === bkClassFilter,
+    );
+    return (
+      <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+        <thead>
+          <tr>
+            <th style={{ ...thStyle, width: '32px', textAlign: 'center' }}>No</th>
+            <th style={{ ...thStyle, width: '82px', textAlign: 'center' }}>NIS</th>
+            <th style={{ ...thStyle, textAlign: 'left' }}>Nama Siswa</th>
+            <th style={{ ...thStyle, width: '76px', textAlign: 'center' }}>Kelas</th>
+            <th style={{ ...thStyle, width: '48px', textAlign: 'center' }}>H</th>
+            <th style={{ ...thStyle, width: '48px', textAlign: 'center' }}>S</th>
+            <th style={{ ...thStyle, width: '48px', textAlign: 'center' }}>I</th>
+            <th style={{ ...thStyle, width: '48px', textAlign: 'center' }}>A</th>
+            <th style={{ ...thStyle, width: '72px', textAlign: 'center' }}>% Hadir</th>
+          </tr>
+        </thead>
+        <tbody>
+          {filtered.length === 0 ? (
+            <tr>
+              <td colSpan={9} style={{ ...tdStyle, textAlign: 'center' }}>Belum ada data siswa master.</td>
+            </tr>
+          ) : (
+            filtered.slice(0, 120).map((s, idx) => {
+              const matchingIds = new Set(
+                students.filter((st) => st.nis === s.nis || st.masterStudentId === s.id).map((st) => st.id),
+              );
+              let H = 0;
+              let S = 0;
+              let I = 0;
+              let A = 0;
+              for (const sh of attendanceSheets) {
+                for (const id of matchingIds) {
+                  const code = sh.records[id];
+                  if (code === 'H') H += 1;
+                  else if (code === 'S') S += 1;
+                  else if (code === 'I') I += 1;
+                  else if (code === 'A') A += 1;
+                }
+              }
+              const total = H + S + I + A;
+              const pct = total > 0 ? Math.round((H / total) * 1000) / 10 : 100;
+              return (
+                <tr key={s.id}>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{idx + 1}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{s.nis}</td>
+                  <td style={tdStyle}>{s.name}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{classMap.get(s.masterClassId) || '-'}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{H}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{S}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{I}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center' }}>{A}</td>
+                  <td style={{ ...tdStyle, textAlign: 'center', fontWeight: 700 }}>{pct}%</td>
+                </tr>
+              );
+            })
+          )}
+        </tbody>
+      </table>
+    );
+  };
+
+  const renderPaperSheetBody = (): ReactNode => {
+    const header = getDocumentHeader();
+    let content: ReactNode = null;
+    switch (activeDocKey) {
+      case 'grades':
+        content = renderGradesTable();
+        break;
+      case 'attendance':
+        content = renderAttendanceTable();
+        break;
+      case 'journals':
+        content = renderJournalsTable();
+        break;
+      case 'rapot':
+        content = renderRapotTable();
+        break;
+      case 'combined':
+        content = (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+            <div>
+              <div style={{ fontWeight: 700, marginBottom: '4px', fontSize: '11.5px' }}>A. Rekap Kehadiran Siswa</div>
+              {renderAttendanceTable()}
+            </div>
+            <div>
+              <div style={{ fontWeight: 700, marginBottom: '4px', fontSize: '11.5px' }}>B. Daftar Nilai &amp; TP</div>
+              {renderGradesTable()}
+            </div>
+            <div>
+              <div style={{ fontWeight: 700, marginBottom: '4px', fontSize: '11.5px' }}>C. Jurnal &amp; Refleksi Mengajar</div>
+              {renderJournalsTable()}
+            </div>
+          </div>
+        );
+        break;
+      case 'kalender':
+        content = renderCalendarContent();
+        break;
+      case 'minggu_efektif':
+        content = renderEffectiveWeeksContent();
+        break;
+      case 'cp_tp_atp':
+        content = renderCpTpAtpContent();
+        break;
+      case 'rpp':
+        content = renderRppContent();
+        break;
+      case 'jadwal':
+        content = renderScheduleContent();
+        break;
+      case 'arsip_indeks':
+        content = renderArchiveIndexContent();
+        break;
+      case 'bk_cases':
+        content = renderBkCasesContent();
+        break;
+      case 'bk_attendance':
+        content = renderBkAttendanceContent();
+        break;
+    }
+
+    return (
+      <div
+        style={{
+          fontFamily: '"DM Sans", system-ui, sans-serif',
+          color: '#0f172a',
+          backgroundColor: '#ffffff',
+          border: settings.showPageBorder ? '1px solid #0f172a' : 'none',
+          padding: settings.showPageBorder ? '10px' : '0px',
+        }}
+      >
+        {renderLetterheadBlock()}
+        <div style={{ textAlign: 'center', marginBottom: '12px' }}>
+          <div style={{ fontSize: '13.5px', fontWeight: 800, letterSpacing: '0.01em' }}>
+            {header.title}
+          </div>
+          {header.subtitle && (
+            <div style={{ fontSize: '10px', color: '#334155', marginTop: '2px' }}>
+              {header.subtitle}
+            </div>
+          )}
+        </div>
+        {content}
+        {renderSignaturesBlock()}
+      </div>
+    );
+  };
+
+  // Mode 2: Live Preview & Manual Print Setup Workbench
+  if (activeDocKey && activeItemMeta) {
+    return (
+      <div className="space-y-4">
+        {/* Top Action Bar */}
+        <div className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setActiveDocKey(null)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> Kembali
+            </button>
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                Pratinjau: {activeItemMeta.title}
+              </h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                {PAPER_DIMS[settings.paperSize].label} · {settings.orientation === 'landscape' ? 'Lanskap' : 'Potret'} · Margin {settings.marginTop}/{settings.marginRight}/{settings.marginBottom}/{settings.marginLeft} mm
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={resetSettings}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" /> Reset
+            </button>
+            <button
+              type="button"
+              onClick={handlePrintNow}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              <Printer className="w-4 h-4" /> Cetak / Simpan PDF
+            </button>
+          </div>
+        </div>
+
+        <div className="no-print grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+          {/* Manual Settings Panel */}
+          <aside className="xl:col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-4">
+            <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+              <SlidersHorizontal className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+              <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                Pengaturan Tata Letak Manual
+              </h3>
+            </div>
+
+            {/* Contextual Source Selector */}
+            {['grades', 'attendance', 'journals', 'rapot', 'combined'].includes(activeDocKey) && userClasses.length > 0 && (
+              <div className="space-y-1">
+                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                  Pilih Kelas
+                </label>
+                <select
+                  value={targetClass?.id || ''}
+                  onChange={(e) => setPrintClassId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                >
+                  {userClasses.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} · {c.subject} ({c.semester})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {activeDocKey === 'kalender' && visibleCalendars.length > 0 && (
+              <div className="space-y-1">
+                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                  Pilih Kalender
+                </label>
+                <select
+                  value={targetCalendar?.id || ''}
+                  onChange={(e) => setSelectedCalId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                >
+                  {visibleCalendars.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      TA {c.academicYear} · {c.semester} (v{c.version})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {activeDocKey === 'minggu_efektif' && effectiveWeeks.length > 0 && (
+              <div className="space-y-1">
+                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                  Pilih Rincian Minggu Efektif
+                </label>
+                <select
+                  value={targetEw?.id || ''}
+                  onChange={(e) => setSelectedEwId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                >
+                  {effectiveWeeks.map((e) => (
+                    <option key={e.id} value={e.id}>
+                      {e.subject} · TA {e.academicYear} ({e.semester})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {activeDocKey === 'cp_tp_atp' && tpAtpMappings.length > 0 && (
+              <div className="space-y-1">
+                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                  Pilih Dokumen CP–TP–ATP
+                </label>
+                <select
+                  value={targetMapping?.id || ''}
+                  onChange={(e) => setSelectedMapId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                >
+                  {tpAtpMappings.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.subject} · Fase {m.phase} ({m.academicYear})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {activeDocKey === 'rpp' && activeRpps.length > 0 && (
+              <div className="space-y-2.5">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                    Pilih Dokumen RPP/RPM
+                  </label>
+                  <select
+                    value={targetRpp?.id || ''}
+                    onChange={(e) => setSelectedRppId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                  >
+                    {activeRpps.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex gap-1.5">
+                  {(
+                    [
+                      { id: 'ringkas', label: 'RPP Ringkas' },
+                      { id: 'lengkap', label: 'Paket Lengkap' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setRppPackage(opt.id)}
+                      className={`flex-1 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                        rppPackage === opt.id
+                          ? 'bg-slate-900 dark:bg-sky-600 text-white border-transparent'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {activeDocKey === 'jadwal' && visibleSchedules.length > 0 && (
+              <div className="space-y-2.5">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                    Pilih Jadwal
+                  </label>
+                  <select
+                    value={targetSchedule?.id || ''}
+                    onChange={(e) => {
+                      setSelectedSchId(e.target.value);
+                      setScheduleFilterValue('ALL');
+                    }}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                  >
+                    {visibleSchedules.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.title} ({s.semester})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="grid grid-cols-3 gap-1">
+                  {(
+                    [
+                      { id: 'keseluruhan', label: 'Semua' },
+                      { id: 'per_guru', label: 'Per Guru' },
+                      { id: 'per_kelas', label: 'Per Kelas' },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        setScheduleMode(m.id);
+                        setScheduleFilterValue('ALL');
+                      }}
+                      className={`py-1.5 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                        scheduleMode === m.id
+                          ? 'bg-slate-900 dark:bg-sky-600 text-white border-transparent'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+                {scheduleMode !== 'keseluruhan' && (
+                  <select
+                    value={scheduleFilterValue}
+                    onChange={(e) => setScheduleFilterValue(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                  >
+                    <option value="ALL">
+                      {scheduleMode === 'per_guru' ? 'Semua Guru' : 'Semua Kelas'}
+                    </option>
+                    {(scheduleMode === 'per_guru' ? scheduleOptions.teachers : scheduleOptions.classes).map(
+                      (name) => (
+                        <option key={name} value={name}>
+                          {name}
+                        </option>
+                      ),
+                    )}
+                  </select>
+                )}
+              </div>
+            )}
+
+            {(activeDocKey === 'bk_cases' || activeDocKey === 'bk_attendance') && (
+              <div className="space-y-1">
+                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                  Filter Kelas (BK)
+                </label>
+                <select
+                  value={bkClassFilter}
+                  onChange={(e) => setBkClassFilter(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                >
+                  <option value="ALL">Seluruh Kelas</option>
+                  {masterClasses.map((m) => (
+                    <option key={m.id} value={m.name}>
+                      {m.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {/* Paper Size & Orientation */}
+            <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="space-y-1">
+                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                  Ukuran Kertas
+                </label>
+                <select
+                  value={settings.paperSize}
+                  onChange={(e) => setSettings((p) => ({ ...p, paperSize: e.target.value as PaperSizeKey }))}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                >
+                  <option value="F4">F4 (215×330 mm)</option>
+                  <option value="A4">A4 (210×297 mm)</option>
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                  Orientasi
+                </label>
+                <select
+                  value={settings.orientation}
+                  onChange={(e) => setSettings((p) => ({ ...p, orientation: e.target.value as OrientationKey }))}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                >
+                  <option value="portrait">Potret</option>
+                  <option value="landscape">Lanskap</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Manual Margins */}
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                Margin Kertas (mm)
+              </label>
+              <div className="grid grid-cols-4 gap-1.5">
+                {(
+                  [
+                    { key: 'marginTop', label: 'Atas' },
+                    { key: 'marginBottom', label: 'Bawah' },
+                    { key: 'marginLeft', label: 'Kiri' },
+                    { key: 'marginRight', label: 'Kanan' },
+                  ] as const
+                ).map((m) => (
+                  <div key={m.key} className="space-y-0.5">
+                    <span className="block text-[10px] text-slate-500 text-center">{m.label}</span>
+                    <input
+                      type="number"
+                      min={5}
+                      max={40}
+                      value={settings[m.key]}
+                      onChange={(e) =>
+                        setSettings((p) => ({
+                          ...p,
+                          [m.key]: Math.max(5, Math.min(40, Number(e.target.value) || 5)),
+                        }))
+                      }
+                      className="w-full px-1.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-center tabular-nums"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Scale & Table Density */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                <span>Zoom Pratinjau</span>
+                <span className="tabular-nums">{settings.scale}%</span>
+              </div>
+              <input
+                type="range"
+                min={60}
+                max={120}
+                step={5}
+                value={settings.scale}
+                onChange={(e) => setSettings((p) => ({ ...p, scale: Number(e.target.value) }))}
+                className="w-full accent-sky-600"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                Ukuran Teks &amp; Kerapatan Tabel
+              </label>
+              <div className="grid grid-cols-3 gap-1">
+                {(Object.keys(DENSITY_META) as DensityKey[]).map((key) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setSettings((p) => ({ ...p, density: key }))}
+                    className={`py-1.5 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                      settings.density === key
+                        ? 'bg-slate-900 dark:bg-sky-600 text-white border-transparent'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {DENSITY_META[key].label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Custom Title & Signature Date */}
+            <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="space-y-1">
+                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                  Judul Cetak Kustom (opsional)
+                </label>
+                <input
+                  value={settings.customTitle}
+                  onChange={(e) => setSettings((p) => ({ ...p, customTitle: e.target.value }))}
+                  placeholder="Biarkan kosong untuk judul otomatis"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                    Kota Tanda Tangan
+                  </label>
+                  <input
+                    value={settings.printCity}
+                    onChange={(e) => setSettings((p) => ({ ...p, printCity: e.target.value }))}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                    Tanggal Cetak
+                  </label>
+                  <input
+                    type="date"
+                    value={settings.printDate}
+                    onChange={(e) => setSettings((p) => ({ ...p, printDate: e.target.value }))}
+                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Toggles */}
+            <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-200">
+              <label className="flex items-center justify-between cursor-pointer">
+                <span>Tampilkan Kop Surat Sekolah</span>
+                <input
+                  type="checkbox"
+                  checked={settings.showLetterhead}
+                  onChange={(e) => setSettings((p) => ({ ...p, showLetterhead: e.target.checked }))}
+                  className="accent-sky-600 w-4 h-4"
+                />
+              </label>
+              <label className="flex items-center justify-between cursor-pointer">
+                <span>Tampilkan Blok Tanda Tangan</span>
+                <input
+                  type="checkbox"
+                  checked={settings.showSignatures}
+                  onChange={(e) => setSettings((p) => ({ ...p, showSignatures: e.target.checked }))}
+                  className="accent-sky-600 w-4 h-4"
+                />
+              </label>
+              <label className="flex items-center justify-between cursor-pointer">
+                <span>Tampilkan Garis Bingkai Halaman</span>
+                <input
+                  type="checkbox"
+                  checked={settings.showPageBorder}
+                  onChange={(e) => setSettings((p) => ({ ...p, showPageBorder: e.target.checked }))}
+                  className="accent-sky-600 w-4 h-4"
+                />
+              </label>
+            </div>
+          </aside>
+
+          {/* Live Paper Preview Viewport */}
+          <div className="xl:col-span-8 bg-slate-200/80 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl p-4 sm:p-6 overflow-auto min-h-[540px] max-h-[82vh]">
+            <div
+              style={{
+                width: `${paperW * MM_TO_PX * previewScale}px`,
+                margin: '0 auto',
+              }}
+            >
+              <div
+                style={{
+                  width: `${paperW * MM_TO_PX}px`,
+                  minHeight: `${paperH * MM_TO_PX}px`,
+                  paddingTop: `${settings.marginTop * MM_TO_PX}px`,
+                  paddingBottom: `${settings.marginBottom * MM_TO_PX}px`,
+                  paddingLeft: `${settings.marginLeft * MM_TO_PX}px`,
+                  paddingRight: `${settings.marginRight * MM_TO_PX}px`,
+                  backgroundColor: '#ffffff',
+                  transform: `scale(${previewScale})`,
+                  transformOrigin: 'top left',
+                  boxShadow: '0 10px 30px rgba(15, 23, 42, 0.16)',
+                  borderRadius: '4px',
+                }}
+              >
+                {renderPaperSheetBody()}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Dedicated Print-Only Portal (clean zero-chrome output when window.print() runs) */}
+        {createPortal(
+          <div className="print-only-portal">
+            {renderPaperSheetBody()}
+          </div>,
+          document.body,
+        )}
+      </div>
+    );
+  }
+
+  // Mode 1: Document Print Catalog
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
+        <div className="space-y-1">
+          <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+            Pusat Cetak Dokumen
+          </h2>
+          <p className="text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
+            Seluruh dokumen cetak tersedia di satu tempat. Klik <strong>Pratinjau</strong> untuk mengatur kertas (F4/A4), orientasi, margin, skala, kop surat, dan tanda tangan secara manual sebelum mencetak.
+          </p>
+        </div>
+
+        <div className="relative w-full lg:w-72 shrink-0">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Cari dokumen yang akan dicetak..."
+            className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm"
+          />
+        </div>
+      </div>
+
+      {/* Category Filter Tabs */}
+      <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800/80 rounded-lg">
+        {categories.map((cat) => {
+          const active = categoryFilter === cat;
+          return (
+            <button
+              key={cat}
+              type="button"
+              onClick={() => setCategoryFilter(cat)}
+              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                active
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              {cat === 'ALL' ? 'Semua Dokumen' : cat}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Grouped Document Grid */}
+      {visibleCatalog.length === 0 ? (
+        <div className="border border-dashed border-slate-300 dark:border-slate-700 rounded-xl p-10 text-center text-sm text-slate-500 dark:text-slate-400">
+          Tidak ada dokumen yang sesuai dengan pencarian Anda.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {visibleCatalog.map((item) => {
+            const Icon = item.icon;
+            return (
+              <div
+                key={item.key}
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
+              >
+                <div className="space-y-2">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
+                      <Icon className="w-4 h-4" />
+                    </div>
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums text-right">
+                      {item.defaultPaper} · {item.defaultOrientation === 'landscape' ? 'Lanskap' : 'Potret'}
+                    </span>
+                  </div>
+                  <div className="space-y-1">
+                    <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      {item.category} · {item.countLabel}
+                    </p>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      {item.title}
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                      {item.description}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    {item.available ? 'Siap pratinjau' : 'Belum ada data'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openPreview(item)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Eye className="w-3.5 h-3.5" /> Pratinjau
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -6,7 +6,6 @@ import {
   Trash2,
   Download,
   Upload,
-  Printer,
   AlertTriangle,
   CalendarRange,
   List,
@@ -44,10 +43,8 @@ import {
   splitScheduleTeachers,
 } from '../../utils/adminCalc';
 import {
-  escapeHtml,
   exportScheduleExcel,
   parseScheduleImportFile,
-  printDocumentWithLetterhead,
 } from '../../utils/adminExport';
 import {
   formatFileSize,
@@ -668,112 +665,6 @@ export function JadwalPelajaranView({
     });
   };
 
-  const renderPrintRows = (list: ScheduleSlot[], colMode: 'all' | 'class' | 'teacher') => {
-    if (list.length === 0) {
-      return '<tr><td colspan="6" class="text-center">Belum ada jadwal.</td></tr>';
-    }
-    return [...list]
-      .sort((a, b) =>
-        a.dayOfWeek !== b.dayOfWeek ? a.dayOfWeek - b.dayOfWeek : a.startTime.localeCompare(b.startTime),
-      )
-      .map((sl) => {
-        const dayLabel = INDO_DAYS.find((d) => d.id === sl.dayOfWeek)?.label || sl.dayOfWeek;
-        const fifthCell =
-          colMode === 'class'
-            ? `<td>${escapeHtml(sl.teacherName || '-')}</td>`
-            : colMode === 'teacher'
-              ? `<td class="text-center">${escapeHtml(sl.className)}</td>`
-              : `<td class="text-center">${escapeHtml(sl.className)}</td><td>${escapeHtml(sl.teacherName || '-')}</td>`;
-        return `<tr>
-          <td class="text-center">${escapeHtml(dayLabel)}</td>
-          <td class="text-center">${escapeHtml(sl.periodLabel)}</td>
-          <td class="text-center">${escapeHtml(sl.startTime)}–${escapeHtml(sl.endTime)}</td>
-          <td>${escapeHtml(sl.subject)}</td>
-          ${fifthCell}
-          <td class="text-center">${escapeHtml(sl.room || '-')} (${sl.jp} JP)</td>
-        </tr>`;
-      })
-      .join('');
-  };
-
-  const handlePrint = () => {
-    if (!activeSchedule) return;
-    const ctx = getExportContext();
-
-    if (viewMode === 'per_kelas') {
-      const sections = classGroups
-        .map(
-          (g) => `<div style="margin-bottom:22px;page-break-inside:avoid;">
-            <h3 style="margin:0 0 8px 0;font-size:13px;">Kelas: ${escapeHtml(g.key)} — Total ${g.totalJp} JP/minggu</h3>
-            <table>
-              <thead>
-                <tr>
-                  <th>Hari</th><th>Jam Ke-</th><th>Waktu</th><th>Mata Pelajaran</th><th>Guru</th><th>Ruang / JP</th>
-                </tr>
-              </thead>
-              <tbody>${renderPrintRows(g.slots, 'class')}</tbody>
-            </table>
-          </div>`,
-        )
-        .join('');
-      printDocumentWithLetterhead({
-        user,
-        title: `${activeSchedule.title}${ctx.filterLabel ? ` (${ctx.filterLabel})` : ''}`,
-        subtitle: `TA ${activeSchedule.academicYear} · Semester ${activeSchedule.semester}${activeSchedule.breakTimes ? ` · Istirahat: ${activeSchedule.breakTimes}` : ''}`,
-        orientation: 'landscape',
-        bodyHtml: sections || '<p>Belum ada data kelas.</p>',
-      });
-      return;
-    }
-
-    if (viewMode === 'per_guru') {
-      const sections = teacherGroups
-        .map(
-          (g) => `<div style="margin-bottom:22px;page-break-inside:avoid;">
-            <h3 style="margin:0 0 8px 0;font-size:13px;">Guru: ${escapeHtml(g.key)} — Total ${g.totalJp} JP/minggu</h3>
-            <table>
-              <thead>
-                <tr>
-                  <th>Hari</th><th>Jam Ke-</th><th>Waktu</th><th>Mata Pelajaran</th><th>Kelas</th><th>Ruang / JP</th>
-                </tr>
-              </thead>
-              <tbody>${renderPrintRows(g.slots, 'teacher')}</tbody>
-            </table>
-          </div>`,
-        )
-        .join('');
-      printDocumentWithLetterhead({
-        user,
-        title: `${activeSchedule.title}${ctx.filterLabel ? ` (${ctx.filterLabel})` : ''}`,
-        subtitle: `TA ${activeSchedule.academicYear} · Semester ${activeSchedule.semester}${activeSchedule.breakTimes ? ` · Istirahat: ${activeSchedule.breakTimes}` : ''}`,
-        orientation: 'landscape',
-        bodyHtml: sections || '<p>Belum ada data guru.</p>',
-      });
-      return;
-    }
-
-    printDocumentWithLetterhead({
-      user,
-      title: activeSchedule.title,
-      subtitle: `TA ${activeSchedule.academicYear} · Semester ${activeSchedule.semester} · Total ${totalJp} JP/minggu${activeSchedule.breakTimes ? ` · Istirahat: ${activeSchedule.breakTimes}` : ''}`,
-      orientation: 'landscape',
-      bodyHtml: `<table>
-        <thead>
-          <tr>
-            <th>Hari</th>
-            <th>Jam Ke-</th>
-            <th>Waktu</th>
-            <th>Mata Pelajaran</th>
-            <th>Kelas</th>
-            <th>Guru</th>
-            <th>Ruang / JP</th>
-          </tr>
-        </thead>
-        <tbody>${renderPrintRows(sortedSlots, 'all')}</tbody>
-      </table>`,
-    });
-  };
-
   const renderGroupCard = (
     group: { key: string; slots: ScheduleSlot[]; totalJp: number },
     mode: 'class' | 'teacher',
@@ -843,30 +734,6 @@ export function JadwalPelajaranView({
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-white cursor-pointer"
             >
               <Download className="w-3 h-3" /> Excel
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (!activeSchedule) return;
-                printDocumentWithLetterhead({
-                  user,
-                  title: `${activeSchedule.title} — ${mode === 'class' ? `Kelas ${group.key}` : `Guru ${group.key}`}`,
-                  subtitle: `TA ${activeSchedule.academicYear} · Semester ${activeSchedule.semester} · Total ${group.totalJp} JP/minggu`,
-                  orientation: 'landscape',
-                  bodyHtml: `<table>
-                    <thead>
-                      <tr>
-                        <th>Hari</th><th>Jam Ke-</th><th>Waktu</th><th>Mata Pelajaran</th>
-                        <th>${mode === 'class' ? 'Guru' : 'Kelas'}</th><th>Ruang / JP</th>
-                      </tr>
-                    </thead>
-                    <tbody>${renderPrintRows(group.slots, mode)}</tbody>
-                  </table>`,
-                });
-              }}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-white cursor-pointer"
-            >
-              <Printer className="w-3 h-3" /> PDF
             </button>
           </div>
         </div>
@@ -1242,14 +1109,6 @@ export function JadwalPelajaranView({
                 >
                   <Download className="w-3.5 h-3.5" />
                   Unduh Excel
-                </button>
-                <button
-                  type="button"
-                  onClick={handlePrint}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  Cetak / PDF
                 </button>
 
                 {canEditActive && (

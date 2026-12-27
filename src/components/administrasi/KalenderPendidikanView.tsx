@@ -6,7 +6,6 @@ import {
   Trash2,
   Upload,
   Download,
-  Printer,
   CheckCircle2,
   History,
   Save,
@@ -44,10 +43,8 @@ import {
   resolveSchoolId,
 } from '../../utils/adminCalc';
 import {
-  escapeHtml,
   exportCalendarExcel,
   parseCalendarImportFile,
-  printDocumentWithLetterhead,
 } from '../../utils/adminExport';
 
 interface KalenderPendidikanViewProps {
@@ -460,30 +457,6 @@ export function KalenderPendidikanView({
     [revisions, activeCalendar],
   );
 
-  const handlePrint = () => {
-    if (!activeCalendar) return;
-    const rowsHtml = mergedEvents
-      .map(
-        (ev, idx) => `<tr>
-          <td class="text-center">${idx + 1}</td>
-          <td class="text-center">${escapeHtml(formatDateIndo(ev.startDate))}${ev.endDate !== ev.startDate ? ` s.d. ${escapeHtml(formatDateIndo(ev.endDate))}` : ''}</td>
-          <td>${escapeHtml(CALENDAR_CATEGORY_META[ev.category]?.label || ev.category)} ${ev.source === 'personal' ? '(Pribadi)' : '(Resmi)'}</td>
-          <td><strong>${escapeHtml(ev.title)}</strong>${ev.description ? `<br/><span style="font-size:9pt;color:#475569">${escapeHtml(ev.description)}</span>` : ''}</td>
-          <td class="text-center">${ev.source === 'official' && ev.affectsEffectiveWeek ? 'Tidak Efektif' : '-'}</td>
-        </tr>`,
-      )
-      .join('');
-    printDocumentWithLetterhead({
-      user,
-      title: `KALENDER PENDIDIKAN ${activeCalendar.semester.toUpperCase()}`,
-      subtitle: `Tahun Ajaran ${activeCalendar.academicYear} · Versi ${activeCalendar.version} (${activeCalendar.status === 'published' ? 'Resmi Diterbitkan' : 'Draf'}) · Periode ${formatDateIndo(activeCalendar.startDate)} – ${formatDateIndo(activeCalendar.endDate)}`,
-      bodyHtml: `<table>
-        <thead><tr><th style="width:6%">No</th><th style="width:24%">Tanggal</th><th style="width:18%">Kategori</th><th>Agenda / Kegiatan</th><th style="width:14%">Efektif</th></tr></thead>
-        <tbody>${rowsHtml || '<tr><td colspan="5" class="text-center">Belum ada agenda.</td></tr>'}</tbody>
-      </table>`,
-    });
-  };
-
   return (
     <div className="space-y-5">
       {/* Header Controls */}
@@ -708,12 +681,6 @@ export function KalenderPendidikanView({
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 font-semibold cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" /> Excel
-              </button>
-              <button
-                onClick={handlePrint}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 font-semibold cursor-pointer"
-              >
-                <Printer className="w-3.5 h-3.5" /> Cetak / PDF
               </button>
             </div>
           </div>

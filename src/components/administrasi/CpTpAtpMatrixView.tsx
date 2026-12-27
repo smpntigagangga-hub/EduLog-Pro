@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Trash2,
-  Printer,
   Download,
   Save,
   Sparkles,
@@ -32,10 +31,7 @@ import {
 } from '../../types/edulog';
 import { resolveSchoolId } from '../../utils/adminCalc';
 import { runTpAtpAsyncJob } from '../../utils/tpAtpApi';
-import {
-  exportCpTpAtpMatrixExcel,
-  printCpTpAtpMatrixWithLetterhead,
-} from '../../utils/tpAtpExport';
+import { exportCpTpAtpMatrixExcel } from '../../utils/tpAtpExport';
 import type { GeneratedElementTp } from '../../utils/tpAtpLocalFallback';
 import {
   createEmptyMatrixDoc,
@@ -1080,10 +1076,6 @@ export function CpTpAtpMatrixView({
     }
   };
 
-  const handlePrint = () => {
-    printCpTpAtpMatrixWithLetterhead(user, buildPersistableDoc(doc), tps, materials);
-  };
-
   const handleExportExcel = async () => {
     try {
       await exportCpTpAtpMatrixExcel(user, buildPersistableDoc(doc), tps, materials);
@@ -1141,13 +1133,6 @@ export function CpTpAtpMatrixView({
             >
               {isSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
               Simpan
-            </button>
-            <button
-              type="button"
-              onClick={handlePrint}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-white text-xs font-semibold cursor-pointer"
-            >
-              <Printer className="w-3.5 h-3.5" /> Cetak Tabel
             </button>
             <button
               type="button"

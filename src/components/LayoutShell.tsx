@@ -40,7 +40,6 @@ interface LayoutShellProps {
   onSelectClassId: (id: string) => void;
   darkMode: boolean;
   onToggleDark: () => void;
-  onOpenPrint: () => void;
   onQuickAction: (action: 'attendance' | 'journal') => void;
   onSignOut: () => void;
   children: ReactNode;
@@ -147,6 +146,16 @@ const NAV_ITEMS: Array<{
     roles: ['admin', 'guru'],
   },
   {
+    id: 'cetak',
+    label: 'Cetak',
+    short: 'Cetak',
+    icon: Printer,
+    iconColor: 'text-sky-600 dark:text-sky-400',
+    activeBg: 'bg-gradient-to-r from-sky-600 to-indigo-600 text-white shadow-sm',
+    mobileActive: 'text-sky-600 dark:text-sky-400',
+    roles: ['admin', 'guru', 'bk'],
+  },
+  {
     id: 'storage_summary',
     label: 'Ringkasan',
     short: 'Ringkas',
@@ -189,7 +198,6 @@ export function LayoutShell({
   onSelectClassId,
   darkMode,
   onToggleDark,
-  onOpenPrint,
   onQuickAction,
   onSignOut,
   children,
@@ -443,16 +451,6 @@ export function LayoutShell({
                   ))}
                 </select>
               )}
-
-            {activeTab !== 'bk' && user.role !== 'bk' && (
-              <button
-                onClick={onOpenPrint}
-                className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-700 hover:to-sky-700 text-white text-xs font-semibold shadow-sm transition-all cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                Cetak F4
-              </button>
-            )}
 
             <button
               onClick={onToggleDark}

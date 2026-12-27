@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCheck,
   Save,
-  Printer,
   Download,
   CalendarDays,
   AlertTriangle,
@@ -33,7 +32,6 @@ interface AttendanceViewProps {
     sheet: AttendanceSheet,
     options?: { silent?: boolean; skipRevision?: boolean },
   ) => Promise<boolean | void>;
-  onOpenPrint: () => void;
   notify: (type: 'success' | 'error' | 'info' | 'warning', msg: string) => void;
 }
 
@@ -50,7 +48,6 @@ export function AttendanceView({
   students,
   attendanceSheets,
   onSaveAttendance,
-  onOpenPrint,
   notify,
 }: AttendanceViewProps) {
   const [subTab, setSubTab] = useState<'input' | 'recap'>('input');
@@ -251,13 +248,6 @@ export function AttendanceView({
           >
             <Download className="w-3.5 h-3.5" />
             CSV Rekap
-          </button>
-          <button
-            onClick={onOpenPrint}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            Cetak F4
           </button>
         </div>
       </div>

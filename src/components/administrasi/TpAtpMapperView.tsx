@@ -7,7 +7,6 @@ import {
   AlertTriangle,
   Info,
   Save,
-  Printer,
   Download,
   RefreshCw,
   Lock,
@@ -63,12 +62,7 @@ import {
   WORKFLOW_STATUS_META,
 } from '../../utils/tpAtpPresets';
 import { runTpAtpAsyncJob } from '../../utils/tpAtpApi';
-import {
-  exportTpAtpExcel,
-  printGeneratedAtpWithLetterhead,
-  printTpListWithLetterhead,
-  printTpMappingWithLetterhead,
-} from '../../utils/tpAtpExport';
+import { exportTpAtpExcel } from '../../utils/tpAtpExport';
 
 import { AutoSaveIndicator, type AutoSaveStatus } from '../AutoSaveIndicator';
 
@@ -187,7 +181,6 @@ export function TpAtpMapperView({
   const [selectedTpIds, setSelectedTpIds] = useState<string[]>(() => effectiveTps.map((t) => t.id));
   const [dashboardView, setDashboardView] = useState<'table' | 'grouped'>('table');
   const [allowUnverifiedAtp, setAllowUnverifiedAtp] = useState(false);
-  const [printAtpElementId, setPrintAtpElementId] = useState<string>('all');
   const [regenConfirmOpen, setRegenConfirmOpen] = useState(false);
   const [editingAtpId, setEditingAtpId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -2562,49 +2555,6 @@ export function TpAtpMapperView({
               >
                 <FileSpreadsheet className="w-4 h-4 text-emerald-600" /> Ekspor Excel (.xlsx)
               </button>
-            </div>
-
-            <div className="border-t border-slate-100 dark:border-slate-800 pt-4 space-y-3">
-              <div className="text-xs font-bold text-slate-700 dark:text-slate-200">
-                Cetak / Simpan PDF (Kop Surat Sekolah):
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => printTpMappingWithLetterhead(user, draft)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800"
-                >
-                  <Printer className="w-3.5 h-3.5" /> Cetak Pemetaan TP per Elemen
-                </button>
-                <button
-                  type="button"
-                  onClick={() => printTpListWithLetterhead(user, draft)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800"
-                >
-                  <Printer className="w-3.5 h-3.5" /> Cetak Daftar TP
-                </button>
-                <div className="flex items-center gap-1.5">
-                  <select
-                    value={printAtpElementId}
-                    onChange={(e) => setPrintAtpElementId(e.target.value)}
-                    className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold"
-                  >
-                    <option value="all">ATP: Semua Elemen</option>
-                    {draft.elements.map((el) => (
-                      <option key={el.id} value={el.id}>
-                        ATP: {el.name}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => printGeneratedAtpWithLetterhead(user, draft, printAtpElementId)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5" /> Cetak ATP / PDF
-                  </button>
-                </div>
-              </div>
             </div>
 
             {draft.history.length > 0 && (
