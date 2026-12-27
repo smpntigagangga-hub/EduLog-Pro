@@ -199,9 +199,14 @@ export function CetakPusatView({
   const [scheduleFilterValue, setScheduleFilterValue] = useState<string>('ALL');
   const [bkClassFilter, setBkClassFilter] = useState<string>('ALL');
   const [generatingPdf, setGeneratingPdf] = useState(false);
-  const [pageRanges, setPageRanges] = useState<Array<{ startY: number; endY: number }>>([
-    { startY: 0, endY: 1100 },
-  ]);
+  const [pageRanges, setPageRanges] = useState<
+    Array<{
+      startY: number;
+      endY: number;
+      repeatHeader: { top: number; height: number } | null;
+      endsInTable: boolean;
+    }>
+  >([{ startY: 0, endY: 1100, repeatHeader: null, endsInTable: false }]);
   const [horizontalOverflowPx, setHorizontalOverflowPx] = useState(0);
   const [viewportWidth, setViewportWidth] = useState(760);
   const [displayZoomMode, setDisplayZoomMode] = useState<'fit' | '75' | '100'>('fit');
@@ -556,46 +561,75 @@ export function CetakPusatView({
     const dim = PAPER_DIMS[settings.paperSize];
     const w = settings.orientation === 'landscape' ? dim.h : dim.w;
     const h = settings.orientation === 'landscape' ? dim.w : dim.h;
-    el.textContent = `@media print {
-      @page {
-        size: ${w}mm ${h}mm;
-        margin: ${settings.marginTop}mm ${settings.marginRight}mm ${settings.marginBottom}mm ${settings.marginLeft}mm;
-      }
-      html, body {
-        background: #ffffff !important;
-        margin: 0 !important;
-        padding: 0 !important;
-        width: auto !important;
-        height: auto !important;
-        overflow: visible !important;
-      }
-      body > #root {
-        display: none !important;
-      }
-      .print-only-portal {
-        display: block !important;
-        position: static !important;
-        width: 100% !important;
-        margin: 0 !important;
-        padding: 0 !important;
-        background: #ffffff !important;
-      }
+    el.textContent = `
       .cetak-paper-table {
-        border-collapse: collapse !important;
         width: 100% !important;
+        border-collapse: separate !important;
+        border-spacing: 0 !important;
       }
-      .cetak-paper-table th, .cetak-paper-table td {
-        border: 1px solid #334155 !important;
+      .cetak-paper-table th,
+      .cetak-paper-table td {
+        border-top: 0 !important;
+        border-left: 0 !important;
+        border-right: 1px solid #334155 !important;
+        border-bottom: 1px solid #334155 !important;
+        box-sizing: border-box !important;
       }
-      .cetak-paper-table tr {
-        break-inside: avoid;
-        page-break-inside: avoid;
+      .cetak-paper-table tr > th:first-child,
+      .cetak-paper-table tr > td:first-child {
+        border-left: 1px solid #334155 !important;
       }
-      .cetak-paper-section {
-        break-inside: avoid;
-        page-break-inside: avoid;
+      .cetak-paper-table thead > tr:first-child > th,
+      .cetak-paper-table thead > tr:first-child > td {
+        border-top: 1px solid #334155 !important;
       }
-    }`;
+      .cetak-paper-table thead > tr:last-child > th {
+        border-bottom: 1.5px solid #1e293b !important;
+      }
+      .cetak-paper-table:not(:has(thead)) tbody > tr:first-child > th,
+      .cetak-paper-table:not(:has(thead)) tbody > tr:first-child > td {
+        border-top: 1px solid #334155 !important;
+      }
+      @media print {
+        @page {
+          size: ${w}mm ${h}mm;
+          margin: ${settings.marginTop}mm ${settings.marginRight}mm ${settings.marginBottom}mm ${settings.marginLeft}mm;
+        }
+        html, body {
+          background: #ffffff !important;
+          margin: 0 !important;
+          padding: 0 !important;
+          width: auto !important;
+          height: auto !important;
+          overflow: visible !important;
+        }
+        body > #root {
+          display: none !important;
+        }
+        .print-only-portal {
+          display: block !important;
+          position: static !important;
+          width: 100% !important;
+          margin: 0 !important;
+          padding: 0 !important;
+          background: #ffffff !important;
+        }
+        .cetak-paper-table thead {
+          display: table-header-group;
+        }
+        .cetak-paper-table tfoot {
+          display: table-footer-group;
+        }
+        .cetak-paper-table tr {
+          break-inside: avoid;
+          page-break-inside: avoid;
+        }
+        .cetak-paper-section {
+          break-inside: avoid;
+          page-break-inside: avoid;
+        }
+      }
+    `;
     return () => {
       el?.remove();
     };
@@ -660,42 +694,115 @@ export function CetakPusatView({
       setHorizontalOverflowPx(overflow);
 
       const containerTop = el.getBoundingClientRect().top;
-      const blocks: Array<{ top: number; bottom: number }> = [];
+
+      // Capture table bounds & thead bounds so Page 2+ can automatically repeat column headers
+      const tables: Array<{
+        top: number;
+        bottom: number;
+        theadTop: number;
+        theadBottom: number;
+        theadHeight: number;
+      }> = [];
+      el.querySelectorAll('table.cetak-paper-table').forEach((node) => {
+        const tRect = (node as HTMLElement).getBoundingClientRect();
+        if (tRect.height <= 0) return;
+        const thead = node.querySelector('thead');
+        const hRect = thead ? thead.getBoundingClientRect() : null;
+        tables.push({
+          top: tRect.top - containerTop,
+          bottom: tRect.bottom - containerTop,
+          theadTop: hRect ? hRect.top - containerTop : tRect.top - containerTop,
+          theadBottom: hRect ? hRect.bottom - containerTop : tRect.top - containerTop,
+          theadHeight: hRect ? Math.ceil(hRect.height) : 0,
+        });
+      });
+
+      const blocks: Array<{ top: number; bottom: number; isRow: boolean }> = [];
       el.querySelectorAll('tr, .cetak-paper-section').forEach((node) => {
         const rect = (node as HTMLElement).getBoundingClientRect();
         if (rect.height <= 0) return;
         blocks.push({
           top: Math.max(0, rect.top - containerTop),
           bottom: Math.max(0, rect.bottom - containerTop),
+          isRow: node.tagName.toLowerCase() === 'tr',
         });
       });
+      blocks.sort((a, b) => a.top - b.top);
 
-      const ranges: Array<{ startY: number; endY: number }> = [];
+      const ranges: Array<{
+        startY: number;
+        endY: number;
+        repeatHeader: { top: number; height: number } | null;
+        endsInTable: boolean;
+      }> = [];
       let cursor = 0;
       const maxPages = 60;
       while (cursor < totalH - 2 && ranges.length < maxPages) {
-        const idealEnd = cursor + layoutPageHeightPx;
-        if (idealEnd >= totalH - 2) {
-          ranges.push({ startY: cursor, endY: totalH });
+        // Check if cursor starts strictly inside a table's body -> repeat its <thead>
+        const activeTable = tables.find(
+          (t) => t.theadHeight > 0 && cursor >= t.theadBottom - 1 && cursor < t.bottom - 3,
+        );
+        const repeatHeader = activeTable
+          ? {
+              top: Math.max(0, Math.floor(activeTable.theadTop)),
+              height: Math.ceil(activeTable.theadHeight) + 1,
+            }
+          : null;
+
+        const availH = Math.max(
+          60,
+          layoutPageHeightPx - (repeatHeader ? repeatHeader.height : 0),
+        );
+        const idealEnd = cursor + availH;
+
+        if (idealEnd >= totalH - 1) {
+          ranges.push({
+            startY: cursor,
+            endY: totalH,
+            repeatHeader,
+            endsInTable: false,
+          });
           break;
         }
-        let bestBreak = idealEnd;
-        const straddling = blocks
-          .filter((b) => b.top > cursor + 24 && b.top < idealEnd && b.bottom > idealEnd)
-          .sort((a, b) => a.top - b.top);
+
+        let endY = idealEnd;
+        let nextCursor = idealEnd;
+        const straddling = blocks.filter(
+          (b) => b.top > cursor + 16 && b.top < idealEnd && b.bottom > idealEnd,
+        );
         if (straddling.length > 0) {
           const earliest = straddling[0];
-          if (earliest.top - cursor >= layoutPageHeightPx * 0.42) {
-            bestBreak = Math.floor(earliest.top);
+          if (earliest.top - cursor >= availH * 0.35) {
+            // Break strictly BETWEEN previous row's bottom (including its full 1px border) and next row's top
+            const prevEnding = blocks
+              .filter((b) => b.bottom <= earliest.top + 1.5 && b.bottom > cursor + 16)
+              .sort((a, b) => b.bottom - a.bottom)[0];
+            endY = prevEnding ? Math.ceil(prevEnding.bottom) : Math.ceil(earliest.top);
+            nextCursor = Math.floor(earliest.top);
+            if (nextCursor < endY - 1) nextCursor = endY;
           }
         }
-        const safeEnd = Math.max(cursor + 40, bestBreak);
-        ranges.push({ startY: cursor, endY: Math.min(totalH, safeEnd) });
-        cursor = safeEnd;
+
+        const safeEnd = Math.min(totalH, Math.max(cursor + 40, endY));
+        const endsInTable = tables.some(
+          (t) => safeEnd > t.theadBottom + 4 && safeEnd < t.bottom - 3,
+        );
+        ranges.push({
+          startY: cursor,
+          endY: safeEnd,
+          repeatHeader,
+          endsInTable,
+        });
+        cursor = Math.max(safeEnd, nextCursor);
       }
 
       if (ranges.length === 0) {
-        ranges.push({ startY: 0, endY: Math.max(layoutPageHeightPx, totalH) });
+        ranges.push({
+          startY: 0,
+          endY: Math.max(layoutPageHeightPx, totalH),
+          repeatHeader: null,
+          endsInTable: false,
+        });
       }
       setPageRanges(ranges);
     };
@@ -796,16 +903,62 @@ export function CetakPusatView({
       const activeRanges =
         pageRanges.length > 0
           ? pageRanges
-          : [{ startY: 0, endY: Math.ceil(canvas.height / pxRatio) }];
+          : [
+              {
+                startY: 0,
+                endY: Math.ceil(canvas.height / pxRatio),
+                repeatHeader: null,
+                endsInTable: false,
+              },
+            ];
 
       let addedPages = 0;
       for (const range of activeRanges) {
-        const sy = Math.max(0, Math.round(range.startY * pxRatio));
-        const ey = Math.min(canvas.height, Math.round(range.endY * pxRatio));
+        const sy = Math.max(0, Math.floor(range.startY * pxRatio));
+        const ey = Math.min(canvas.height, Math.ceil(range.endY * pxRatio));
         const sliceH = ey - sy;
         if (addedPages > 0 && sliceH <= 6) continue;
         if (sliceH <= 0) continue;
 
+        if (addedPages > 0) {
+          pdf.addPage([paperDim.w, paperDim.h], settings.orientation);
+        }
+
+        let bodyTopMm = settings.marginTop;
+
+        // Repeat table header cleanly at the top of continuation pages
+        if (range.repeatHeader) {
+          const hsy = Math.max(0, Math.floor(range.repeatHeader.top * pxRatio));
+          const hsh = Math.min(
+            canvas.height - hsy,
+            Math.ceil(range.repeatHeader.height * pxRatio),
+          );
+          if (hsh > 0) {
+            const hCanvas = document.createElement('canvas');
+            hCanvas.width = canvas.width;
+            hCanvas.height = hsh;
+            const hCtx = hCanvas.getContext('2d');
+            if (hCtx) {
+              hCtx.fillStyle = '#ffffff';
+              hCtx.fillRect(0, 0, hCanvas.width, hCanvas.height);
+              hCtx.drawImage(canvas, 0, hsy, canvas.width, hsh, 0, 0, canvas.width, hsh);
+              const hHeightMm = (hsh * printableWMm) / canvas.width;
+              pdf.addImage(
+                hCanvas.toDataURL('image/png'),
+                'PNG',
+                settings.marginLeft,
+                bodyTopMm,
+                printableWMm,
+                hHeightMm,
+                undefined,
+                'FAST',
+              );
+              bodyTopMm += hHeightMm;
+            }
+          }
+        }
+
+        const remainingMm = Math.max(10, settings.marginTop + printableHMm - bodyTopMm);
         const sliceCanvas = document.createElement('canvas');
         sliceCanvas.width = canvas.width;
         sliceCanvas.height = sliceH;
@@ -815,22 +968,27 @@ export function CetakPusatView({
         ctx.fillRect(0, 0, sliceCanvas.width, sliceCanvas.height);
         ctx.drawImage(canvas, 0, sy, canvas.width, sliceH, 0, 0, canvas.width, sliceH);
 
-        const imgData = sliceCanvas.toDataURL('image/jpeg', 0.94);
-        const sliceHeightMm = Math.min(printableHMm, (sliceH * printableWMm) / canvas.width);
+        const imgData = sliceCanvas.toDataURL('image/png');
+        const sliceHeightMm = Math.min(remainingMm, (sliceH * printableWMm) / canvas.width);
 
-        if (addedPages > 0) {
-          pdf.addPage([paperDim.w, paperDim.h], settings.orientation);
-        }
         pdf.addImage(
           imgData,
-          'JPEG',
+          'PNG',
           settings.marginLeft,
-          settings.marginTop,
+          bodyTopMm,
           printableWMm,
           sliceHeightMm,
           undefined,
           'FAST',
         );
+
+        // Guarantee a crisp closed bottom line whenever a page ends in the middle of a table
+        if (range.endsInTable) {
+          pdf.setDrawColor(51, 65, 85);
+          pdf.setLineWidth(0.28);
+          const yLine = Math.min(settings.marginTop + printableHMm, bodyTopMm + sliceHeightMm);
+          pdf.line(settings.marginLeft, yLine, settings.marginLeft + printableWMm, yLine);
+        }
 
         if (settings.showPageBorder) {
           pdf.setDrawColor(15, 23, 42);
@@ -923,7 +1081,6 @@ export function CetakPusatView({
   const densityStyle = DENSITY_META[settings.density];
 
   const thStyle = {
-    border: '1px solid #334155',
     backgroundColor: '#f1f5f9',
     padding: densityStyle.cellPad,
     fontSize: densityStyle.fontSize,
@@ -932,7 +1089,6 @@ export function CetakPusatView({
   } as const;
 
   const tdStyle = {
-    border: '1px solid #475569',
     padding: densityStyle.cellPad,
     fontSize: densityStyle.fontSize,
     color: '#0f172a',
@@ -1116,7 +1272,7 @@ export function CetakPusatView({
   const renderGradesTable = (): ReactNode => {
     if (!targetClass) return <p style={{ fontSize: '11px', color: '#64748b' }}>Pilih kelas terlebih dahulu.</p>;
     return (
-      <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+      <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
         <thead>
           <tr>
             <th style={{ ...thStyle, width: '32px', textAlign: 'center' }}>No</th>
@@ -1178,7 +1334,7 @@ export function CetakPusatView({
   const renderAttendanceTable = (): ReactNode => {
     if (!targetClass) return <p style={{ fontSize: '11px', color: '#64748b' }}>Pilih kelas terlebih dahulu.</p>;
     return (
-      <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+      <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
         <thead>
           <tr>
             <th style={{ ...thStyle, width: '32px', textAlign: 'center' }}>No</th>
@@ -1225,7 +1381,7 @@ export function CetakPusatView({
   };
 
   const renderJournalsTable = (): ReactNode => (
-    <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+    <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
       <thead>
         <tr>
           <th style={{ ...thStyle, width: '32px', textAlign: 'center' }}>No</th>
@@ -1281,7 +1437,7 @@ export function CetakPusatView({
   const renderRapotTable = (): ReactNode => {
     if (!targetClass) return <p style={{ fontSize: '11px', color: '#64748b' }}>Pilih kelas terlebih dahulu.</p>;
     return (
-      <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+      <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
         <thead>
           <tr>
             <th style={{ ...thStyle, width: '32px', textAlign: 'center' }}>No</th>
@@ -1331,7 +1487,7 @@ export function CetakPusatView({
     if (!targetCalendar) return <p style={{ fontSize: '11px', color: '#64748b' }}>Belum ada kalender pendidikan.</p>;
     const sorted = [...(targetCalendar.events || [])].sort((a, b) => a.startDate.localeCompare(b.startDate));
     return (
-      <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+      <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
         <thead>
           <tr>
             <th style={{ ...thStyle, width: '34px', textAlign: 'center' }}>No</th>
@@ -1389,7 +1545,7 @@ export function CetakPusatView({
       targetEw.schoolDays,
     );
     return (
-      <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+      <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
         <thead>
           <tr>
             <th style={{ ...thStyle, width: '32px', textAlign: 'center' }}>No</th>
@@ -1434,7 +1590,7 @@ export function CetakPusatView({
   const renderCpTpAtpContent = (): ReactNode => {
     if (targetMapping && targetMapping.matrixRows && targetMapping.matrixRows.length > 0) {
       return (
-        <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+        <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
           <thead>
             <tr>
               <th style={{ ...thStyle, width: '32px', textAlign: 'center' }}>No</th>
@@ -1492,7 +1648,7 @@ export function CetakPusatView({
       return <p style={{ fontSize: '11px', color: '#64748b' }}>Belum ada dokumen CP–TP–ATP tersimpan.</p>;
     }
     return (
-      <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+      <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
         <thead>
           <tr>
             <th style={{ ...thStyle, width: '32px', textAlign: 'center' }}>No</th>
@@ -1534,7 +1690,7 @@ export function CetakPusatView({
     ];
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', fontSize: densityStyle.fontSize }}>
-        <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+        <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
           <tbody>
             {infoRows.map(([label, val]) => (
               <tr key={label}>
@@ -1549,7 +1705,7 @@ export function CetakPusatView({
 
         <div className="cetak-paper-section">
           <div style={{ fontWeight: 700, marginBottom: '4px' }}>Langkah-Langkah Pembelajaran</div>
-          <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+          <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
             <tbody>
               <tr>
                 <td style={{ ...tdStyle, width: '140px', fontWeight: 700, backgroundColor: '#f8fafc' }}>Pendahuluan</td>
@@ -1570,7 +1726,7 @@ export function CetakPusatView({
         {rppPackage === 'lengkap' && (
           <>
             {(targetRpp.differentiation || targetRpp.essentialQuestions) && (
-              <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+              <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
                 <tbody>
                   {targetRpp.essentialQuestions && (
                     <tr>
@@ -1588,7 +1744,7 @@ export function CetakPusatView({
               </table>
             )}
             {(targetRpp.assessment || targetRpp.reflection) && (
-              <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+              <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
                 <tbody>
                   {targetRpp.assessment && (
                     <tr>
@@ -1621,7 +1777,7 @@ export function CetakPusatView({
 
     if (scheduleMode === 'keseluruhan') {
       return (
-        <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+        <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
           <thead>
             <tr>
               <th style={{ ...thStyle, width: '76px', textAlign: 'center' }}>Hari</th>
@@ -1670,7 +1826,7 @@ export function CetakPusatView({
             <div style={{ fontWeight: 700, fontSize: densityStyle.fontSize, marginBottom: '4px' }}>
               {scheduleMode === 'per_kelas' ? `Kelas: ${key}` : `Guru: ${key}`} ({slots.reduce((acc, s) => acc + (s.jp || 1), 0)} JP)
             </div>
-            <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+            <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
               <thead>
                 <tr>
                   <th style={{ ...thStyle, width: '74px', textAlign: 'center' }}>Hari</th>
@@ -1711,7 +1867,7 @@ export function CetakPusatView({
     ];
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-        <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+        <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
           <thead>
             <tr>
               <th style={{ ...thStyle, width: '34px', textAlign: 'center' }}>No</th>
@@ -1739,7 +1895,7 @@ export function CetakPusatView({
             <div style={{ fontWeight: 700, fontSize: densityStyle.fontSize, marginBottom: '4px' }}>
               Daftar Dokumen Arsip Tersimpan
             </div>
-            <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+            <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
               <thead>
                 <tr>
                   <th style={{ ...thStyle, width: '34px', textAlign: 'center' }}>No</th>
@@ -1770,7 +1926,7 @@ export function CetakPusatView({
   const renderBkCasesContent = (): ReactNode => {
     const filtered = bkCases.filter((c) => (bkClassFilter === 'ALL' ? true : c.className === bkClassFilter));
     return (
-      <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+      <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
         <thead>
           <tr>
             <th style={{ ...thStyle, width: '32px', textAlign: 'center' }}>No</th>
@@ -1814,7 +1970,7 @@ export function CetakPusatView({
       bkClassFilter === 'ALL' ? true : classMap.get(s.masterClassId) === bkClassFilter,
     );
     return (
-      <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+      <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
         <thead>
           <tr>
             <th style={{ ...thStyle, width: '32px', textAlign: 'center' }}>No</th>
@@ -2552,12 +2708,43 @@ export function CetakPusatView({
                             overflow: 'hidden',
                           }}
                         >
+                          {range.repeatHeader && (
+                            <div
+                              style={{
+                                width: `${printWPx}px`,
+                                height: `${Math.ceil(range.repeatHeader.height * userScale)}px`,
+                                overflow: 'hidden',
+                                position: 'relative',
+                              }}
+                            >
+                              <div
+                                style={{
+                                  width: `${layoutWidthPx}px`,
+                                  transform: `scale(${userScale})`,
+                                  transformOrigin: 'top left',
+                                }}
+                              >
+                                <div
+                                  style={{
+                                    transform: `translateY(-${range.repeatHeader.top}px)`,
+                                  }}
+                                >
+                                  {renderPaperSheetBody()}
+                                </div>
+                              </div>
+                            </div>
+                          )}
                           <div
                             style={{
                               width: `${printWPx}px`,
-                              height: `${sliceHeightPx}px`,
+                              height: `${Math.min(
+                                printHPx - (range.repeatHeader ? Math.ceil(range.repeatHeader.height * userScale) : 0),
+                                sliceHeightPx,
+                              )}px`,
                               overflow: 'hidden',
                               position: 'relative',
+                              boxSizing: 'border-box',
+                              borderBottom: range.endsInTable ? '1px solid #334155' : 'none',
                             }}
                           >
                             <div
