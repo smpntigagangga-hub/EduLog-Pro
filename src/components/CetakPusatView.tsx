@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
@@ -7,6 +7,7 @@ import {
   Calculator,
   ClipboardCheck,
   Clock,
+  Download,
   Eye,
   FileSpreadsheet,
   FileText,
@@ -14,6 +15,7 @@ import {
   GraduationCap,
   HeartHandshake,
   Layers,
+  Loader2,
   Printer,
   RotateCcw,
   Search,
@@ -194,6 +196,8 @@ export function CetakPusatView({
   const [scheduleMode, setScheduleMode] = useState<SchedulePrintMode>('keseluruhan');
   const [scheduleFilterValue, setScheduleFilterValue] = useState<string>('ALL');
   const [bkClassFilter, setBkClassFilter] = useState<string>('ALL');
+  const [generatingPdf, setGeneratingPdf] = useState(false);
+  const sheetContentRef = useRef<HTMLDivElement | null>(null);
 
   const letterhead: LetterheadConfig = useMemo(
     () => ({
@@ -548,8 +552,35 @@ export function CetakPusatView({
         size: ${w}mm ${h}mm;
         margin: ${settings.marginTop}mm ${settings.marginRight}mm ${settings.marginBottom}mm ${settings.marginLeft}mm;
       }
+      html, body {
+        background: #ffffff !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        width: auto !important;
+        height: auto !important;
+        overflow: visible !important;
+      }
+      body > #root {
+        display: none !important;
+      }
+      .print-only-portal {
+        display: block !important;
+        position: static !important;
+        width: 100% !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        background: #ffffff !important;
+      }
+      .cetak-paper-table {
+        border-collapse: collapse !important;
+        width: 100% !important;
+      }
       .cetak-paper-table th, .cetak-paper-table td {
         border: 1px solid #334155 !important;
+      }
+      .cetak-paper-table tr {
+        break-inside: avoid;
+        page-break-inside: avoid;
       }
       .cetak-paper-section {
         break-inside: avoid;
@@ -571,8 +602,128 @@ export function CetakPusatView({
 
   const handlePrintNow = () => {
     if (!activeDocKey) return;
-    notify('info', 'Membuka dialog cetak browser. Pilih "Simpan sebagai PDF" jika ingin mengunduh file PDF.');
-    window.setTimeout(() => window.print(), 80);
+    // Call synchronously inside user click handler so Chrome does not drop transient activation
+    window.print();
+  };
+
+  const handleSavePdf = async () => {
+    if (!activeDocKey || !sheetContentRef.current || generatingPdf) return;
+    setGeneratingPdf(true);
+    let tempHost: HTMLDivElement | null = null;
+    try {
+      const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
+        import('html2canvas-pro'),
+        import('jspdf'),
+      ]);
+
+      const dim = PAPER_DIMS[settings.paperSize];
+      const pageW = settings.orientation === 'landscape' ? dim.h : dim.w;
+      const pageH = settings.orientation === 'landscape' ? dim.w : dim.h;
+      const printableW = Math.max(20, pageW - settings.marginLeft - settings.marginRight);
+      const printableH = Math.max(20, pageH - settings.marginTop - settings.marginBottom);
+      const userScale = Math.max(0.5, Math.min(1.25, settings.scale / 100));
+      const layoutWidthPx = Math.max(320, Math.round((printableW * MM_TO_PX) / userScale));
+
+      tempHost = document.createElement('div');
+      tempHost.setAttribute('aria-hidden', 'true');
+      tempHost.style.position = 'fixed';
+      tempHost.style.left = '-10000px';
+      tempHost.style.top = '0';
+      tempHost.style.width = `${layoutWidthPx}px`;
+      tempHost.style.backgroundColor = '#ffffff';
+      tempHost.style.color = '#0f172a';
+      tempHost.style.margin = '0';
+      tempHost.style.padding = '0';
+      tempHost.style.zIndex = '-1';
+      tempHost.style.pointerEvents = 'none';
+
+      const clone = sheetContentRef.current.cloneNode(true) as HTMLDivElement;
+      clone.style.width = '100%';
+      clone.style.maxWidth = 'none';
+      clone.style.transform = 'none';
+      clone.style.margin = '0';
+      clone.style.boxShadow = 'none';
+      clone.style.backgroundColor = '#ffffff';
+      tempHost.appendChild(clone);
+      document.body.appendChild(tempHost);
+
+      await new Promise<void>((resolve) => {
+        window.requestAnimationFrame(() => window.setTimeout(resolve, 40));
+      });
+
+      const canvas = await html2canvas(clone, {
+        scale: 2,
+        backgroundColor: '#ffffff',
+        useCORS: true,
+        allowTaint: false,
+        logging: false,
+        width: layoutWidthPx,
+        windowWidth: Math.max(layoutWidthPx, 900),
+      });
+
+      const pdf = new jsPDF({
+        orientation: settings.orientation,
+        unit: 'mm',
+        format: [dim.w, dim.h],
+        compress: true,
+      });
+
+      const pageSliceHeightPx = Math.max(50, Math.floor((canvas.width * printableH) / printableW));
+      let yOffset = 0;
+      let pageIdx = 0;
+
+      while (yOffset < canvas.height) {
+        const remaining = canvas.height - yOffset;
+        if (pageIdx > 0 && remaining <= 6) break;
+        const sliceH = Math.min(pageSliceHeightPx, remaining);
+
+        const sliceCanvas = document.createElement('canvas');
+        sliceCanvas.width = canvas.width;
+        sliceCanvas.height = sliceH;
+        const ctx = sliceCanvas.getContext('2d');
+        if (!ctx) break;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, sliceCanvas.width, sliceCanvas.height);
+        ctx.drawImage(canvas, 0, yOffset, canvas.width, sliceH, 0, 0, canvas.width, sliceH);
+
+        const imgData = sliceCanvas.toDataURL('image/jpeg', 0.94);
+        const sliceHeightMm = (sliceH * printableW) / canvas.width;
+
+        if (pageIdx > 0) {
+          pdf.addPage([dim.w, dim.h], settings.orientation);
+        }
+        pdf.addImage(
+          imgData,
+          'JPEG',
+          settings.marginLeft,
+          settings.marginTop,
+          printableW,
+          sliceHeightMm,
+          undefined,
+          'FAST',
+        );
+
+        yOffset += sliceH;
+        pageIdx += 1;
+      }
+
+      const rawBase = (settings.customTitle.trim() || activeItemMeta?.title || 'Dokumen-EduLog')
+        .replace(/[^a-zA-Z0-9\s_-]/g, '')
+        .trim()
+        .replace(/\s+/g, '-')
+        .slice(0, 60);
+      const fileName = `${rawBase || 'Dokumen-EduLog'}-${settings.printDate || getTodayYmd()}.pdf`;
+      pdf.save(fileName);
+      notify('success', `PDF "${fileName}" berhasil diunduh.`);
+    } catch (err) {
+      console.error('Gagal membuat PDF:', err);
+      notify('error', 'Gagal membuat file PDF otomatis. Silakan coba tombol Cetak atau periksa gambar kop surat.');
+    } finally {
+      if (tempHost && tempHost.parentNode) {
+        tempHost.parentNode.removeChild(tempHost);
+      }
+      setGeneratingPdf(false);
+    }
   };
 
   const resetSettings = () => {
@@ -1679,7 +1830,7 @@ export function CetakPusatView({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={resetSettings}
@@ -1690,9 +1841,22 @@ export function CetakPusatView({
             <button
               type="button"
               onClick={handlePrintNow}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-semibold cursor-pointer whitespace-nowrap"
             >
-              <Printer className="w-4 h-4" /> Cetak / Simpan PDF
+              <Printer className="w-4 h-4" /> Cetak
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSavePdf()}
+              disabled={generatingPdf}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              {generatingPdf ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Download className="w-4 h-4" />
+              )}
+              {generatingPdf ? 'Menyiapkan PDF...' : 'Simpan PDF'}
             </button>
           </div>
         </div>
@@ -2109,7 +2273,7 @@ export function CetakPusatView({
                   borderRadius: '4px',
                 }}
               >
-                {renderPaperSheetBody()}
+                <div ref={sheetContentRef}>{renderPaperSheetBody()}</div>
               </div>
             </div>
           </div>
@@ -2118,7 +2282,19 @@ export function CetakPusatView({
         {/* Dedicated Print-Only Portal (clean zero-chrome output when window.print() runs) */}
         {createPortal(
           <div className="print-only-portal">
-            {renderPaperSheetBody()}
+            <div
+              style={
+                settings.scale !== 100
+                  ? {
+                      transform: `scale(${Math.max(0.5, Math.min(1.25, settings.scale / 100))})`,
+                      transformOrigin: 'top left',
+                      width: `${100 / Math.max(0.5, Math.min(1.25, settings.scale / 100))}%`,
+                    }
+                  : undefined
+              }
+            >
+              {renderPaperSheetBody()}
+            </div>
           </div>,
           document.body,
         )}
