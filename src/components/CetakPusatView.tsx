@@ -78,6 +78,8 @@ export type CetakDocKey =
 type PaperSizeKey = 'F4' | 'A4';
 type OrientationKey = 'portrait' | 'landscape';
 type DensityKey = 'compact' | 'normal' | 'relaxed';
+type FontFamilyKey = 'sans' | 'arial' | 'times' | 'calibri';
+type ColWidthMode = 'auto' | 'equal' | 'manual';
 type SchedulePrintMode = 'keseluruhan' | 'per_guru' | 'per_kelas';
 type RppPackageKey = 'ringkas' | 'lengkap';
 
@@ -90,6 +92,12 @@ interface PrintSettings {
   marginRight: number;
   scale: number;
   density: DensityKey;
+  fontFamily: FontFamilyKey;
+  fontSizePx: number;
+  cellPadX: number;
+  cellPadY: number;
+  colWidthMode: ColWidthMode;
+  columnWidths: Record<number, number>;
   showLetterhead: boolean;
   showSignatures: boolean;
   showPageBorder: boolean;
@@ -139,10 +147,20 @@ const PAPER_DIMS: Record<PaperSizeKey, { w: number; h: number; label: string }> 
   A4: { w: 210, h: 297, label: 'A4 (210 × 297 mm)' },
 };
 
-const DENSITY_META: Record<DensityKey, { label: string; fontSize: string; cellPad: string }> = {
-  compact: { label: 'Rapat', fontSize: '9.5px', cellPad: '3px 5px' },
-  normal: { label: 'Normal', fontSize: '11px', cellPad: '5px 7px' },
-  relaxed: { label: 'Lega', fontSize: '12.5px', cellPad: '7px 9px' },
+const DENSITY_META: Record<
+  DensityKey,
+  { label: string; fontSizePx: number; padX: number; padY: number }
+> = {
+  compact: { label: 'Rapat', fontSizePx: 9.5, padX: 5, padY: 3 },
+  normal: { label: 'Normal', fontSizePx: 11, padX: 7, padY: 5 },
+  relaxed: { label: 'Lega', fontSizePx: 12.5, padX: 9, padY: 7 },
+};
+
+const FONT_FAMILY_META: Record<FontFamilyKey, { label: string; css: string }> = {
+  sans: { label: 'DM Sans (Modern)', css: '"DM Sans", Arial, sans-serif' },
+  arial: { label: 'Arial (Resmi)', css: 'Arial, Helvetica, sans-serif' },
+  times: { label: 'Times New Roman (Formal)', css: '"Times New Roman", Times, serif' },
+  calibri: { label: 'Calibri (Rapi)', css: 'Calibri, "Segoe UI", Arial, sans-serif' },
 };
 
 const MM_TO_PX = 3.15;
@@ -208,6 +226,7 @@ export function CetakPusatView({
     }>
   >([{ startY: 0, endY: 1100, repeatHeader: null, endsInTable: false }]);
   const [horizontalOverflowPx, setHorizontalOverflowPx] = useState(0);
+  const [detectedColumns, setDetectedColumns] = useState<Array<{ label: string; widthPx: number }>>([]);
   const [viewportWidth, setViewportWidth] = useState(760);
   const [displayZoomMode, setDisplayZoomMode] = useState<'fit' | '75' | '100'>('fit');
   const sheetContentRef = useRef<HTMLDivElement | null>(null);
@@ -233,6 +252,12 @@ export function CetakPusatView({
     marginRight: 14,
     scale: 100,
     density: 'normal',
+    fontFamily: 'sans',
+    fontSizePx: 11,
+    cellPadX: 7,
+    cellPadY: 5,
+    colWidthMode: 'auto',
+    columnWidths: {},
     showLetterhead: true,
     showSignatures: true,
     showPageBorder: false,
@@ -540,10 +565,13 @@ export function CetakPusatView({
   const openPreview = (item: CatalogItem) => {
     setActiveDocKey(item.key);
     setScheduleFilterValue('ALL');
+    setDetectedColumns([]);
     setSettings((prev) => ({
       ...prev,
       paperSize: item.defaultPaper,
       orientation: item.defaultOrientation,
+      colWidthMode: 'auto',
+      columnWidths: {},
       customTitle: '',
     }));
   };
@@ -561,6 +589,22 @@ export function CetakPusatView({
     const dim = PAPER_DIMS[settings.paperSize];
     const w = settings.orientation === 'landscape' ? dim.h : dim.w;
     const h = settings.orientation === 'landscape' ? dim.w : dim.h;
+    const supportsManualCols =
+      activeDocKey !== 'combined' && activeDocKey !== 'arsip_indeks' && activeDocKey !== 'rpp';
+    const colWidthRules =
+      settings.colWidthMode === 'equal'
+        ? `.cetak-paper-table { table-layout: fixed !important; }
+           .cetak-paper-table th, .cetak-paper-table td { width: auto !important; word-break: break-word; }`
+        : settings.colWidthMode === 'manual' && supportsManualCols
+          ? `.cetak-paper-table { table-layout: fixed !important; }
+             ${Object.entries(settings.columnWidths)
+               .map(([idxStr, px]) => {
+                 const colNum = Number(idxStr) + 1;
+                 const safePx = Math.max(18, Math.min(480, Math.round(px)));
+                 return `.cetak-paper-table th:nth-child(${colNum}), .cetak-paper-table td:nth-child(${colNum}) { width: ${safePx}px !important; max-width: ${safePx}px !important; word-break: break-word; }`;
+               })
+               .join('\n')}`
+          : '';
     el.textContent = `
       .cetak-paper-table {
         width: 100% !important;
@@ -590,6 +634,7 @@ export function CetakPusatView({
       .cetak-paper-table:not(:has(thead)) tbody > tr:first-child > td {
         border-top: 1px solid #334155 !important;
       }
+      ${colWidthRules}
       @media print {
         @page {
           size: ${w}mm ${h}mm;
@@ -641,6 +686,8 @@ export function CetakPusatView({
     settings.marginRight,
     settings.marginBottom,
     settings.marginLeft,
+    settings.colWidthMode,
+    settings.columnWidths,
   ]);
 
   const paperDim = PAPER_DIMS[settings.paperSize];
@@ -692,6 +739,23 @@ export function CetakPusatView({
       const totalH = Math.max(1, Math.ceil(el.scrollHeight));
       const overflow = Math.max(0, Math.ceil(el.scrollWidth - layoutWidthPx));
       setHorizontalOverflowPx(overflow);
+
+      // Capture live column headers & rendered widths for per-column width controls
+      const primaryTable = el.querySelector('table.cetak-paper-table');
+      if (primaryTable) {
+        const headerCells = primaryTable.querySelectorAll('thead tr:first-child > th');
+        const cols: Array<{ label: string; widthPx: number }> = [];
+        headerCells.forEach((th, idx) => {
+          const rect = (th as HTMLElement).getBoundingClientRect();
+          cols.push({
+            label: (th.textContent || `Kolom ${idx + 1}`).trim() || `Kolom ${idx + 1}`,
+            widthPx: Math.max(20, Math.round(rect.width)),
+          });
+        });
+        setDetectedColumns(cols);
+      } else {
+        setDetectedColumns([]);
+      }
 
       const containerTop = el.getBoundingClientRect().top;
 
@@ -828,6 +892,12 @@ export function CetakPusatView({
     layoutWidthPx,
     layoutPageHeightPx,
     settings.density,
+    settings.fontFamily,
+    settings.fontSizePx,
+    settings.cellPadX,
+    settings.cellPadY,
+    settings.colWidthMode,
+    settings.columnWidths,
     settings.showLetterhead,
     settings.showSignatures,
     settings.customTitle,
@@ -1053,6 +1123,12 @@ export function CetakPusatView({
       marginRight: 14,
       scale: 100,
       density: 'normal',
+      fontFamily: 'sans',
+      fontSizePx: 11,
+      cellPadX: 7,
+      cellPadY: 5,
+      colWidthMode: 'auto',
+      columnWidths: {},
       showLetterhead: true,
       showSignatures: true,
       showPageBorder: false,
@@ -1078,7 +1154,10 @@ export function CetakPusatView({
     };
   }, [targetSchedule]);
 
-  const densityStyle = DENSITY_META[settings.density];
+  const densityStyle = {
+    fontSize: `${settings.fontSizePx}px`,
+    cellPad: `${settings.cellPadY}px ${settings.cellPadX}px`,
+  };
 
   const thStyle = {
     backgroundColor: '#f1f5f9',
@@ -2092,7 +2171,7 @@ export function CetakPusatView({
     return (
       <div
         style={{
-          fontFamily: '"DM Sans", system-ui, sans-serif',
+          fontFamily: FONT_FAMILY_META[settings.fontFamily].css,
           color: '#0f172a',
           backgroundColor: '#ffffff',
           boxSizing: 'border-box',
@@ -2470,26 +2549,240 @@ export function CetakPusatView({
               </p>
             </div>
 
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                Ukuran Teks &amp; Kerapatan Tabel
-              </label>
-              <div className="grid grid-cols-3 gap-1">
-                {(Object.keys(DENSITY_META) as DensityKey[]).map((key) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setSettings((p) => ({ ...p, density: key }))}
-                    className={`py-1.5 rounded-lg text-[11px] font-semibold border cursor-pointer ${
-                      settings.density === key
-                        ? 'bg-slate-900 dark:bg-sky-600 text-white border-transparent'
-                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    {DENSITY_META[key].label}
-                  </button>
-                ))}
+            {/* Font & Text Size Controls */}
+            <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="space-y-1">
+                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                  Preset Kerapatan Tabel
+                </label>
+                <div className="grid grid-cols-3 gap-1">
+                  {(Object.keys(DENSITY_META) as DensityKey[]).map((key) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() =>
+                        setSettings((p) => ({
+                          ...p,
+                          density: key,
+                          fontSizePx: DENSITY_META[key].fontSizePx,
+                          cellPadX: DENSITY_META[key].padX,
+                          cellPadY: DENSITY_META[key].padY,
+                        }))
+                      }
+                      className={`py-1.5 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                        settings.density === key
+                          ? 'bg-slate-900 dark:bg-sky-600 text-white border-transparent'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {DENSITY_META[key].label}
+                    </button>
+                  ))}
+                </div>
               </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                  Jenis Huruf (Font)
+                </label>
+                <select
+                  value={settings.fontFamily}
+                  onChange={(e) =>
+                    setSettings((p) => ({ ...p, fontFamily: e.target.value as FontFamilyKey }))
+                  }
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                >
+                  {(Object.keys(FONT_FAMILY_META) as FontFamilyKey[]).map((key) => (
+                    <option key={key} value={key}>
+                      {FONT_FAMILY_META[key].label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                  <span>Ukuran Tulisan</span>
+                  <span className="tabular-nums">{settings.fontSizePx} px</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="range"
+                    min={7}
+                    max={15}
+                    step={0.5}
+                    value={settings.fontSizePx}
+                    onChange={(e) =>
+                      setSettings((p) => ({ ...p, fontSizePx: Number(e.target.value) }))
+                    }
+                    className="flex-1 accent-sky-600"
+                  />
+                  <input
+                    type="number"
+                    min={7}
+                    max={15}
+                    step={0.5}
+                    value={settings.fontSizePx}
+                    onChange={(e) =>
+                      setSettings((p) => ({
+                        ...p,
+                        fontSizePx: Math.max(7, Math.min(15, Number(e.target.value) || 10)),
+                      }))
+                    }
+                    className="w-14 px-1.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-center tabular-nums"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Column Width & Cell Padding Controls */}
+            <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                  Pengaturan Lebar Kolom
+                </label>
+                {settings.colWidthMode === 'manual' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSettings((p) => ({ ...p, colWidthMode: 'auto', columnWidths: {} }))
+                    }
+                    className="text-[10.5px] font-semibold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-0.5">
+                  <div className="flex items-center justify-between text-[10px] text-slate-500">
+                    <span>Lebar Sel (Kiri-Kanan)</span>
+                    <span className="tabular-nums">{settings.cellPadX}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1}
+                    max={16}
+                    step={1}
+                    value={settings.cellPadX}
+                    onChange={(e) =>
+                      setSettings((p) => ({ ...p, cellPadX: Number(e.target.value) }))
+                    }
+                    className="w-full accent-sky-600"
+                  />
+                </div>
+                <div className="space-y-0.5">
+                  <div className="flex items-center justify-between text-[10px] text-slate-500">
+                    <span>Tinggi Baris (Atas-Bawah)</span>
+                    <span className="tabular-nums">{settings.cellPadY}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1}
+                    max={12}
+                    step={1}
+                    value={settings.cellPadY}
+                    onChange={(e) =>
+                      setSettings((p) => ({ ...p, cellPadY: Number(e.target.value) }))
+                    }
+                    className="w-full accent-sky-600"
+                  />
+                </div>
+              </div>
+
+              {activeDocKey !== 'combined' && activeDocKey !== 'arsip_indeks' && activeDocKey !== 'rpp' && (
+                <>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { id: 'auto', label: 'Otomatis' },
+                        { id: 'equal', label: 'Sama Lebar' },
+                        { id: 'manual', label: 'Manual' },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          if (m.id === 'manual') {
+                            const seeded: Record<number, number> = {};
+                            detectedColumns.forEach((c, idx) => {
+                              seeded[idx] = c.widthPx;
+                            });
+                            setSettings((p) => ({
+                              ...p,
+                              colWidthMode: 'manual',
+                              columnWidths:
+                                Object.keys(p.columnWidths).length > 0 ? p.columnWidths : seeded,
+                            }));
+                          } else {
+                            setSettings((p) => ({ ...p, colWidthMode: m.id }));
+                          }
+                        }}
+                        className={`py-1.5 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                          settings.colWidthMode === m.id
+                            ? 'bg-slate-900 dark:bg-sky-600 text-white border-transparent'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {settings.colWidthMode === 'manual' && detectedColumns.length > 0 && (
+                    <div className="max-h-48 overflow-y-auto pr-1 space-y-1.5 border border-slate-100 dark:border-slate-800 rounded-lg p-2 bg-slate-50/70 dark:bg-slate-800/40">
+                      {detectedColumns.map((col, idx) => {
+                        const val = settings.columnWidths[idx] ?? col.widthPx;
+                        return (
+                          <div key={`${col.label}_${idx}`} className="flex items-center gap-2 text-[11px]">
+                            <span
+                              className="w-24 truncate text-slate-700 dark:text-slate-300 font-medium shrink-0"
+                              title={col.label}
+                            >
+                              {col.label}
+                            </span>
+                            <input
+                              type="range"
+                              min={20}
+                              max={320}
+                              step={2}
+                              value={Math.min(320, Math.max(20, val))}
+                              onChange={(e) =>
+                                setSettings((p) => ({
+                                  ...p,
+                                  columnWidths: {
+                                    ...p.columnWidths,
+                                    [idx]: Number(e.target.value),
+                                  },
+                                }))
+                              }
+                              className="flex-1 min-w-0 accent-sky-600"
+                            />
+                            <input
+                              type="number"
+                              min={18}
+                              max={480}
+                              value={val}
+                              onChange={(e) =>
+                                setSettings((p) => ({
+                                  ...p,
+                                  columnWidths: {
+                                    ...p.columnWidths,
+                                    [idx]: Math.max(18, Math.min(480, Number(e.target.value) || 24)),
+                                  },
+                                }))
+                              }
+                              className="w-12 px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-center tabular-nums shrink-0"
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              )}
             </div>
 
             {/* Custom Title & Signature Date */}
