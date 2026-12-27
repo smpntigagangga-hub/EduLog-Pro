@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  AlertTriangle,
   ArrowLeft,
   BookMarked,
   CalendarDays,
   Calculator,
+  CheckCircle2,
   ClipboardCheck,
   Clock,
   Download,
@@ -197,7 +199,14 @@ export function CetakPusatView({
   const [scheduleFilterValue, setScheduleFilterValue] = useState<string>('ALL');
   const [bkClassFilter, setBkClassFilter] = useState<string>('ALL');
   const [generatingPdf, setGeneratingPdf] = useState(false);
+  const [pageRanges, setPageRanges] = useState<Array<{ startY: number; endY: number }>>([
+    { startY: 0, endY: 1100 },
+  ]);
+  const [horizontalOverflowPx, setHorizontalOverflowPx] = useState(0);
+  const [viewportWidth, setViewportWidth] = useState(760);
+  const [displayZoomMode, setDisplayZoomMode] = useState<'fit' | '75' | '100'>('fit');
   const sheetContentRef = useRef<HTMLDivElement | null>(null);
+  const previewViewportRef = useRef<HTMLDivElement | null>(null);
 
   const letterhead: LetterheadConfig = useMemo(
     () => ({
@@ -600,11 +609,134 @@ export function CetakPusatView({
     settings.marginLeft,
   ]);
 
-  const handlePrintNow = () => {
+  const paperDim = PAPER_DIMS[settings.paperSize];
+  const paperW = settings.orientation === 'landscape' ? paperDim.h : paperDim.w;
+  const paperH = settings.orientation === 'landscape' ? paperDim.w : paperDim.h;
+  const pageWPx = Math.round(paperW * MM_TO_PX);
+  const pageHPx = Math.round(paperH * MM_TO_PX);
+  const mTopPx = Math.round(settings.marginTop * MM_TO_PX);
+  const mBottomPx = Math.round(settings.marginBottom * MM_TO_PX);
+  const mLeftPx = Math.round(settings.marginLeft * MM_TO_PX);
+  const mRightPx = Math.round(settings.marginRight * MM_TO_PX);
+  const printWPx = Math.max(80, pageWPx - mLeftPx - mRightPx);
+  const printHPx = Math.max(80, pageHPx - mTopPx - mBottomPx);
+  const printableWMm = Math.max(20, paperW - settings.marginLeft - settings.marginRight);
+  const printableHMm = Math.max(20, paperH - settings.marginTop - settings.marginBottom);
+  const userScale = Math.max(0.5, Math.min(1.25, settings.scale / 100));
+  const layoutWidthPx = Math.max(240, Math.round(printWPx / userScale));
+  const layoutPageHeightPx = Math.max(80, Math.round(printHPx / userScale));
+
+  // Measure real preview viewport width so physical F4/A4 sheets auto-fit nicely
+  useEffect(() => {
+    const el = previewViewportRef.current;
+    if (!el || !activeDocKey) return;
+    const update = () => {
+      if (el.clientWidth > 0) setViewportWidth(el.clientWidth);
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [activeDocKey]);
+
+  const fitScale = Math.max(0.32, Math.min(0.95, (viewportWidth - 52) / Math.max(1, pageWPx)));
+  const displayScale =
+    displayZoomMode === 'fit'
+      ? fitScale
+      : displayZoomMode === '75'
+        ? 0.75
+        : 1;
+
+  // Measure rendered document height, table rows, and sections to build real F4/A4 pages
+  useEffect(() => {
     if (!activeDocKey) return;
-    // Call synchronously inside user click handler so Chrome does not drop transient activation
-    window.print();
-  };
+    let rafId = 0;
+    const measurePages = () => {
+      const el = sheetContentRef.current;
+      if (!el) return;
+      const totalH = Math.max(1, Math.ceil(el.scrollHeight));
+      const overflow = Math.max(0, Math.ceil(el.scrollWidth - layoutWidthPx));
+      setHorizontalOverflowPx(overflow);
+
+      const containerTop = el.getBoundingClientRect().top;
+      const blocks: Array<{ top: number; bottom: number }> = [];
+      el.querySelectorAll('tr, .cetak-paper-section').forEach((node) => {
+        const rect = (node as HTMLElement).getBoundingClientRect();
+        if (rect.height <= 0) return;
+        blocks.push({
+          top: Math.max(0, rect.top - containerTop),
+          bottom: Math.max(0, rect.bottom - containerTop),
+        });
+      });
+
+      const ranges: Array<{ startY: number; endY: number }> = [];
+      let cursor = 0;
+      const maxPages = 60;
+      while (cursor < totalH - 2 && ranges.length < maxPages) {
+        const idealEnd = cursor + layoutPageHeightPx;
+        if (idealEnd >= totalH - 2) {
+          ranges.push({ startY: cursor, endY: totalH });
+          break;
+        }
+        let bestBreak = idealEnd;
+        const straddling = blocks
+          .filter((b) => b.top > cursor + 24 && b.top < idealEnd && b.bottom > idealEnd)
+          .sort((a, b) => a.top - b.top);
+        if (straddling.length > 0) {
+          const earliest = straddling[0];
+          if (earliest.top - cursor >= layoutPageHeightPx * 0.42) {
+            bestBreak = Math.floor(earliest.top);
+          }
+        }
+        const safeEnd = Math.max(cursor + 40, bestBreak);
+        ranges.push({ startY: cursor, endY: Math.min(totalH, safeEnd) });
+        cursor = safeEnd;
+      }
+
+      if (ranges.length === 0) {
+        ranges.push({ startY: 0, endY: Math.max(layoutPageHeightPx, totalH) });
+      }
+      setPageRanges(ranges);
+    };
+
+    const schedule = () => {
+      window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => window.setTimeout(measurePages, 35));
+    };
+
+    schedule();
+    const el = sheetContentRef.current;
+    let ro: ResizeObserver | null = null;
+    if (el && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(schedule);
+      ro.observe(el);
+    }
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
+    };
+  }, [
+    activeDocKey,
+    layoutWidthPx,
+    layoutPageHeightPx,
+    settings.density,
+    settings.showLetterhead,
+    settings.showSignatures,
+    settings.customTitle,
+    settings.printCity,
+    settings.printDate,
+    printClassId,
+    selectedCalId,
+    selectedEwId,
+    selectedMapId,
+    selectedRppId,
+    rppPackage,
+    selectedSchId,
+    scheduleMode,
+    scheduleFilterValue,
+    bkClassFilter,
+  ]);
 
   const handleSavePdf = async () => {
     if (!activeDocKey || !sheetContentRef.current || generatingPdf) return;
@@ -615,14 +747,6 @@ export function CetakPusatView({
         import('html2canvas-pro'),
         import('jspdf'),
       ]);
-
-      const dim = PAPER_DIMS[settings.paperSize];
-      const pageW = settings.orientation === 'landscape' ? dim.h : dim.w;
-      const pageH = settings.orientation === 'landscape' ? dim.w : dim.h;
-      const printableW = Math.max(20, pageW - settings.marginLeft - settings.marginRight);
-      const printableH = Math.max(20, pageH - settings.marginTop - settings.marginBottom);
-      const userScale = Math.max(0.5, Math.min(1.25, settings.scale / 100));
-      const layoutWidthPx = Math.max(320, Math.round((printableW * MM_TO_PX) / userScale));
 
       tempHost = document.createElement('div');
       tempHost.setAttribute('aria-hidden', 'true');
@@ -664,18 +788,23 @@ export function CetakPusatView({
       const pdf = new jsPDF({
         orientation: settings.orientation,
         unit: 'mm',
-        format: [dim.w, dim.h],
+        format: [paperDim.w, paperDim.h],
         compress: true,
       });
 
-      const pageSliceHeightPx = Math.max(50, Math.floor((canvas.width * printableH) / printableW));
-      let yOffset = 0;
-      let pageIdx = 0;
+      const pxRatio = canvas.width / layoutWidthPx;
+      const activeRanges =
+        pageRanges.length > 0
+          ? pageRanges
+          : [{ startY: 0, endY: Math.ceil(canvas.height / pxRatio) }];
 
-      while (yOffset < canvas.height) {
-        const remaining = canvas.height - yOffset;
-        if (pageIdx > 0 && remaining <= 6) break;
-        const sliceH = Math.min(pageSliceHeightPx, remaining);
+      let addedPages = 0;
+      for (const range of activeRanges) {
+        const sy = Math.max(0, Math.round(range.startY * pxRatio));
+        const ey = Math.min(canvas.height, Math.round(range.endY * pxRatio));
+        const sliceH = ey - sy;
+        if (addedPages > 0 && sliceH <= 6) continue;
+        if (sliceH <= 0) continue;
 
         const sliceCanvas = document.createElement('canvas');
         sliceCanvas.width = canvas.width;
@@ -684,27 +813,32 @@ export function CetakPusatView({
         if (!ctx) break;
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, sliceCanvas.width, sliceCanvas.height);
-        ctx.drawImage(canvas, 0, yOffset, canvas.width, sliceH, 0, 0, canvas.width, sliceH);
+        ctx.drawImage(canvas, 0, sy, canvas.width, sliceH, 0, 0, canvas.width, sliceH);
 
         const imgData = sliceCanvas.toDataURL('image/jpeg', 0.94);
-        const sliceHeightMm = (sliceH * printableW) / canvas.width;
+        const sliceHeightMm = Math.min(printableHMm, (sliceH * printableWMm) / canvas.width);
 
-        if (pageIdx > 0) {
-          pdf.addPage([dim.w, dim.h], settings.orientation);
+        if (addedPages > 0) {
+          pdf.addPage([paperDim.w, paperDim.h], settings.orientation);
         }
         pdf.addImage(
           imgData,
           'JPEG',
           settings.marginLeft,
           settings.marginTop,
-          printableW,
+          printableWMm,
           sliceHeightMm,
           undefined,
           'FAST',
         );
 
-        yOffset += sliceH;
-        pageIdx += 1;
+        if (settings.showPageBorder) {
+          pdf.setDrawColor(15, 23, 42);
+          pdf.setLineWidth(0.3);
+          pdf.rect(settings.marginLeft, settings.marginTop, printableWMm, printableHMm);
+        }
+
+        addedPages += 1;
       }
 
       const rawBase = (settings.customTitle.trim() || activeItemMeta?.title || 'Dokumen-EduLog')
@@ -714,16 +848,40 @@ export function CetakPusatView({
         .slice(0, 60);
       const fileName = `${rawBase || 'Dokumen-EduLog'}-${settings.printDate || getTodayYmd()}.pdf`;
       pdf.save(fileName);
-      notify('success', `PDF "${fileName}" berhasil diunduh.`);
+      notify('success', `PDF "${fileName}" (${Math.max(1, addedPages)} halaman) berhasil diunduh.`);
     } catch (err) {
       console.error('Gagal membuat PDF:', err);
-      notify('error', 'Gagal membuat file PDF otomatis. Silakan coba tombol Cetak atau periksa gambar kop surat.');
+      notify('error', 'Gagal membuat file PDF otomatis. Periksa gambar kop surat lalu coba lagi.');
     } finally {
       if (tempHost && tempHost.parentNode) {
         tempHost.parentNode.removeChild(tempHost);
       }
       setGeneratingPdf(false);
     }
+  };
+
+  const handlePrintNow = () => {
+    if (!activeDocKey) return;
+    let printTriggered = false;
+    const onBeforePrint = () => {
+      printTriggered = true;
+    };
+    window.addEventListener('beforeprint', onBeforePrint, { once: true });
+    try {
+      window.print();
+    } catch {
+      printTriggered = false;
+    }
+    window.setTimeout(() => {
+      window.removeEventListener('beforeprint', onBeforePrint);
+      if (!printTriggered) {
+        notify(
+          'warning',
+          'Dialog cetak langsung diblokir oleh jendela pratinjau ini (Anda tidak perlu terhubung ke printer fisik). Mengunduh file PDF secara otomatis agar dapat langsung dicetak atau disimpan.',
+        );
+        void handleSavePdf();
+      }
+    }, 450);
   };
 
   const resetSettings = () => {
@@ -763,10 +921,6 @@ export function CetakPusatView({
   }, [targetSchedule]);
 
   const densityStyle = DENSITY_META[settings.density];
-  const paperDim = PAPER_DIMS[settings.paperSize];
-  const paperW = settings.orientation === 'landscape' ? paperDim.h : paperDim.w;
-  const paperH = settings.orientation === 'landscape' ? paperDim.w : paperDim.h;
-  const previewScale = Math.max(0.45, Math.min(1.15, (settings.scale / 100) * 0.86));
 
   const thStyle = {
     border: '1px solid #334155',
@@ -1785,8 +1939,7 @@ export function CetakPusatView({
           fontFamily: '"DM Sans", system-ui, sans-serif',
           color: '#0f172a',
           backgroundColor: '#ffffff',
-          border: settings.showPageBorder ? '1px solid #0f172a' : 'none',
-          padding: settings.showPageBorder ? '10px' : '0px',
+          boxSizing: 'border-box',
         }}
       >
         {renderLetterheadBlock()}
@@ -2144,18 +2297,21 @@ export function CetakPusatView({
             {/* Scale & Table Density */}
             <div className="space-y-2">
               <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                <span>Zoom Pratinjau</span>
+                <span>Skala Isi Kertas</span>
                 <span className="tabular-nums">{settings.scale}%</span>
               </div>
               <input
                 type="range"
-                min={60}
+                min={55}
                 max={120}
                 step={5}
                 value={settings.scale}
                 onChange={(e) => setSettings((p) => ({ ...p, scale: Number(e.target.value) }))}
                 className="w-full accent-sky-600"
               />
+              <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                Kecilkan skala jika tabel lebar agar tidak terpotong ke samping.
+              </p>
             </div>
 
             <div className="space-y-1">
@@ -2250,31 +2406,196 @@ export function CetakPusatView({
             </div>
           </aside>
 
-          {/* Live Paper Preview Viewport */}
-          <div className="xl:col-span-8 bg-slate-200/80 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl p-4 sm:p-6 overflow-auto min-h-[540px] max-h-[82vh]">
+          {/* Multi-Page Real Physical Paper Preview Viewport */}
+          <div className="xl:col-span-8 space-y-3">
+            {/* Preview Status & Fit Controls */}
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-slate-700 dark:text-slate-200">
+                <span className="font-bold tabular-nums">
+                  {pageRanges.length} Halaman {settings.paperSize}
+                </span>
+                <span className="text-slate-400">·</span>
+                <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                  {paperW}×{paperH} mm ({settings.orientation === 'landscape' ? 'Lanskap' : 'Potret'})
+                </span>
+                {horizontalOverflowPx > 2 ? (
+                  <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400 font-semibold">
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    Lebar melebihi kertas (+{horizontalOverflowPx}px)
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-semibold">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Pas dalam kertas
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {horizontalOverflowPx > 2 && settings.orientation === 'portrait' && (
+                  <button
+                    type="button"
+                    onClick={() => setSettings((p) => ({ ...p, orientation: 'landscape' }))}
+                    className="px-2.5 py-1 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[11px] font-semibold cursor-pointer hover:bg-amber-200"
+                  >
+                    Ubah ke Lanskap
+                  </button>
+                )}
+                {horizontalOverflowPx > 2 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSettings((p) => ({
+                        ...p,
+                        scale: Math.max(55, Math.floor((p.scale * layoutWidthPx) / (layoutWidthPx + horizontalOverflowPx + 12) / 5) * 5),
+                      }))
+                    }
+                    className="px-2.5 py-1 rounded-md bg-sky-100 dark:bg-sky-950/60 text-sky-800 dark:text-sky-300 text-[11px] font-semibold cursor-pointer hover:bg-sky-200"
+                  >
+                    Sesuaikan Otomatis
+                  </button>
+                )}
+                <div className="inline-flex rounded-md border border-slate-200 dark:border-slate-700 overflow-hidden text-[11px] font-semibold">
+                  {([
+                    { key: 'fit', label: 'Pas Layar' },
+                    { key: '75', label: '75%' },
+                    { key: '100', label: '100%' },
+                  ] as const).map((opt) => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => setDisplayZoomMode(opt.key)}
+                      className={`px-2 py-1 cursor-pointer ${
+                        displayZoomMode === opt.key
+                          ? 'bg-slate-900 dark:bg-sky-600 text-white'
+                          : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Off-screen unscaled DOM source used for exact page-break measurement & PDF capture */}
             <div
+              aria-hidden="true"
               style={{
-                width: `${paperW * MM_TO_PX * previewScale}px`,
-                margin: '0 auto',
+                position: 'fixed',
+                left: '-12000px',
+                top: 0,
+                width: `${layoutWidthPx}px`,
+                backgroundColor: '#ffffff',
+                color: '#0f172a',
+                pointerEvents: 'none',
+                zIndex: -1,
               }}
             >
-              <div
-                style={{
-                  width: `${paperW * MM_TO_PX}px`,
-                  minHeight: `${paperH * MM_TO_PX}px`,
-                  paddingTop: `${settings.marginTop * MM_TO_PX}px`,
-                  paddingBottom: `${settings.marginBottom * MM_TO_PX}px`,
-                  paddingLeft: `${settings.marginLeft * MM_TO_PX}px`,
-                  paddingRight: `${settings.marginRight * MM_TO_PX}px`,
-                  backgroundColor: '#ffffff',
-                  transform: `scale(${previewScale})`,
-                  transformOrigin: 'top left',
-                  boxShadow: '0 10px 30px rgba(15, 23, 42, 0.16)',
-                  borderRadius: '4px',
-                }}
-              >
-                <div ref={sheetContentRef}>{renderPaperSheetBody()}</div>
-              </div>
+              <div ref={sheetContentRef}>{renderPaperSheetBody()}</div>
+            </div>
+
+            {/* Stacked Real Physical Pages */}
+            <div
+              ref={previewViewportRef}
+              className="bg-slate-200/85 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl p-4 sm:p-6 overflow-auto min-h-[540px] max-h-[82vh] space-y-6"
+            >
+              {pageRanges.map((range, idx) => {
+                const sliceHeightPx = Math.min(printHPx, Math.ceil((range.endY - range.startY) * userScale));
+                return (
+                  <div key={`${idx}_${range.startY}_${range.endY}`} className="flex flex-col items-center gap-1.5">
+                    <div
+                      className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-400"
+                      style={{ width: `${Math.round(pageWPx * displayScale)}px`, maxWidth: '100%' }}
+                    >
+                      <span>
+                        Halaman {idx + 1} dari {pageRanges.length}
+                      </span>
+                      <span className="tabular-nums font-normal">
+                        {settings.paperSize} · {paperW}×{paperH} mm
+                      </span>
+                    </div>
+
+                    <div
+                      style={{
+                        width: `${Math.round(pageWPx * displayScale)}px`,
+                        height: `${Math.round(pageHPx * displayScale)}px`,
+                        position: 'relative',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: `${pageWPx}px`,
+                          height: `${pageHPx}px`,
+                          backgroundColor: '#ffffff',
+                          transform: `scale(${displayScale})`,
+                          transformOrigin: 'top left',
+                          boxShadow: '0 10px 28px rgba(15, 23, 42, 0.16)',
+                          borderRadius: '3px',
+                          position: 'relative',
+                          overflow: 'hidden',
+                        }}
+                      >
+                        {/* Margin Guide & Printable Box */}
+                        <div
+                          style={{
+                            position: 'absolute',
+                            top: `${mTopPx}px`,
+                            left: `${mLeftPx}px`,
+                            width: `${printWPx}px`,
+                            height: `${printHPx}px`,
+                            border: settings.showPageBorder
+                              ? '1px solid #0f172a'
+                              : '1px dashed rgba(148, 163, 184, 0.5)',
+                            boxSizing: 'border-box',
+                            overflow: 'hidden',
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: `${printWPx}px`,
+                              height: `${sliceHeightPx}px`,
+                              overflow: 'hidden',
+                              position: 'relative',
+                            }}
+                          >
+                            <div
+                              style={{
+                                width: `${layoutWidthPx}px`,
+                                transform: `scale(${userScale})`,
+                                transformOrigin: 'top left',
+                              }}
+                            >
+                              <div
+                                style={{
+                                  transform: `translateY(-${range.startY}px)`,
+                                }}
+                              >
+                                {renderPaperSheetBody()}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Subtle page number inside bottom margin */}
+                        <div
+                          style={{
+                            position: 'absolute',
+                            bottom: `${Math.max(6, Math.round(mBottomPx * 0.35))}px`,
+                            right: `${mRightPx}px`,
+                            fontSize: '9px',
+                            color: '#94a3b8',
+                            fontFamily: '"IBM Plex Mono", ui-monospace, monospace',
+                          }}
+                        >
+                          Hal. {idx + 1} / {pageRanges.length}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>
