@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -22,6 +22,7 @@ import {
   RotateCcw,
   Search,
   SlidersHorizontal,
+  TableProperties,
 } from 'lucide-react';
 import {
   DEFAULT_LETTERHEAD,
@@ -59,9 +60,11 @@ import {
   CALENDAR_CATEGORY_META,
   calculateEffectiveWeeksFromCalendar,
   INDO_DAYS,
+  resolveSchoolId,
   splitScheduleTeachers,
 } from '../utils/adminCalc';
 import { getActiveTpsForMatrixRow } from '../utils/tpAtpPresets';
+import { buildProtaMatrixFromMapping, type ProtaSemesterFilter } from '../utils/protaPromesCalc';
 import {
   getLearningModelSpec,
   normalizeWorkspaceTableRows,
@@ -75,6 +78,7 @@ export type CetakDocKey =
   | 'combined'
   | 'kalender'
   | 'minggu_efektif'
+  | 'prota'
   | 'cp_tp_atp'
   | 'rpp'
   | 'jadwal'
@@ -225,6 +229,39 @@ export function CetakPusatView({
   const [scheduleMode, setScheduleMode] = useState<SchedulePrintMode>('keseluruhan');
   const [scheduleFilterValue, setScheduleFilterValue] = useState<string>('ALL');
   const [bkClassFilter, setBkClassFilter] = useState<string>('ALL');
+  const [protaTargetJpOverride, setProtaTargetJpOverride] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem(`edulog_prota_matrix_cfg_${user.uid}_${resolveSchoolId(user)}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { manualTargetJp?: number };
+        if (typeof parsed?.manualTargetJp === 'number' && parsed.manualTargetJp > 0) {
+          return parsed.manualTargetJp;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return 0;
+  });
+  const [protaJpPerWeekOverride, setProtaJpPerWeekOverride] = useState<number>(6);
+  const [protaSemesterFilter, setProtaSemesterFilter] = useState<ProtaSemesterFilter>(() => {
+    try {
+      const raw = localStorage.getItem(`edulog_prota_matrix_cfg_${user.uid}_${resolveSchoolId(user)}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { matrixSemesterFilter?: ProtaSemesterFilter };
+        if (
+          parsed?.matrixSemesterFilter === 'Ganjil' ||
+          parsed?.matrixSemesterFilter === 'Genap' ||
+          parsed?.matrixSemesterFilter === '1 Tahun'
+        ) {
+          return parsed.matrixSemesterFilter;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return 'Genap';
+  });
   const [generatingPdf, setGeneratingPdf] = useState(false);
   const [pageRanges, setPageRanges] = useState<
     Array<{
@@ -482,6 +519,18 @@ export function CetakPusatView({
         icon: Calculator,
         countLabel: `${effectiveWeeks.length} dokumen`,
         available: effectiveWeeks.length > 0,
+        roles: ['admin', 'guru'],
+      },
+      {
+        key: 'prota',
+        category: 'Administrasi Guru',
+        title: 'Program Tahunan (Prota)',
+        description: 'Matriks resmi 6 kolom (ELEMEN, CP, Materi Esensial, TP, ATP & Alokasi Waktu JP).',
+        defaultOrientation: 'landscape',
+        defaultPaper: 'F4',
+        icon: TableProperties,
+        countLabel: `${tpAtpMappings.length + activeCurriculum.length} sumber TP–ATP`,
+        available: tpAtpMappings.length > 0 || activeCurriculum.length > 0,
         roles: ['admin', 'guru'],
       },
       {
@@ -956,6 +1005,9 @@ export function CetakPusatView({
     scheduleMode,
     scheduleFilterValue,
     bkClassFilter,
+    protaTargetJpOverride,
+    protaJpPerWeekOverride,
+    protaSemesterFilter,
     materials,
     tps,
   ]);
@@ -1262,6 +1314,12 @@ export function CetakPusatView({
         subtitle = targetEw
           ? `Mapel: ${targetEw.subject} · TA ${targetEw.academicYear} · ${targetEw.jpPerWeek} JP/Minggu`
           : '';
+        break;
+      case 'prota':
+        title = 'PROGRAM TAHUNAN (PROTA)';
+        subtitle = targetMapping
+          ? `${targetMapping.subject} · Fase ${targetMapping.phase}${targetMapping.className ? ` · Kelas ${targetMapping.className}` : ''} · TA ${targetMapping.academicYear} · Semester ${targetMapping.semester}`
+          : `${user.subject || 'Mata Pelajaran'}`;
         break;
       case 'cp_tp_atp':
         title = 'PEMETAAN CP, TP, DAN ALUR TUJUAN PEMBELAJARAN (ATP)';
@@ -2168,6 +2226,347 @@ export function CetakPusatView({
                 </td>
               </tr>
             ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  };
+
+  const renderProtaContent = (): ReactNode => {
+    const schoolId = resolveSchoolId(user);
+    let savedOverrides: Record<string, number> = {};
+    let savedSemesterOverrides: Record<string, 'Ganjil' | 'Genap'> = {};
+    let savedManualTarget = 0;
+    try {
+      const raw = localStorage.getItem(`edulog_prota_matrix_cfg_${user.uid}_${schoolId}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          manualTargetJp?: number;
+          jpOverrides?: Record<string, number>;
+          semesterOverrides?: Record<string, 'Ganjil' | 'Genap'>;
+        };
+        if (parsed?.jpOverrides && typeof parsed.jpOverrides === 'object') {
+          savedOverrides = parsed.jpOverrides;
+        }
+        if (parsed?.semesterOverrides && typeof parsed.semesterOverrides === 'object') {
+          savedSemesterOverrides = parsed.semesterOverrides;
+        }
+        if (typeof parsed?.manualTargetJp === 'number' && parsed.manualTargetJp > 0) {
+          savedManualTarget = parsed.manualTargetJp;
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    const sem =
+      protaSemesterFilter === 'Ganjil' || protaSemesterFilter === 'Genap'
+        ? protaSemesterFilter
+        : targetMapping?.semester || targetEw?.semester || targetClass?.semester || 'Genap';
+    const matchingEw =
+      effectiveWeeks.find(
+        (e) =>
+          e.semester === sem &&
+          (!targetMapping?.subject ||
+            e.subject.trim().toLowerCase() === targetMapping.subject.trim().toLowerCase()),
+      ) ||
+      targetEw ||
+      null;
+    const matchingCal =
+      visibleCalendars.find((c) => c.semester === sem) || targetCalendar || null;
+
+    const rpeCalc =
+      matchingEw && matchingCal
+        ? calculateEffectiveWeeksFromCalendar(
+            matchingCal,
+            matchingEw.monthOverrides || [],
+            matchingEw.jpPerWeek,
+            matchingEw.meetingsPerWeek,
+            matchingEw.schoolDays,
+            {
+              calculationMode: matchingEw.calculationMode || 'week_based',
+              semester: matchingEw.semester,
+              academicYear: matchingEw.academicYear,
+            },
+          )
+        : null;
+
+    const jpPerWeek = protaJpPerWeekOverride > 0 ? protaJpPerWeekOverride : matchingEw?.jpPerWeek || 6;
+    const totalEffectiveJp =
+      protaTargetJpOverride > 0
+        ? protaTargetJpOverride
+        : savedManualTarget > 0
+          ? savedManualTarget
+          : rpeCalc && rpeCalc.totalJp > 0
+            ? rpeCalc.totalJp
+            : 102;
+    const totalEffectiveWeeks =
+      rpeCalc && rpeCalc.totalEffectiveWeeks > 0 && protaTargetJpOverride === 0 && savedManualTarget === 0
+        ? rpeCalc.totalEffectiveWeeks
+        : Math.round((totalEffectiveJp / Math.max(1, jpPerWeek)) * 10) / 10;
+
+    const matrix = buildProtaMatrixFromMapping({
+      mapping: null,
+      allMappings: sortedTpAtpMappings,
+      curriculumPlans: activeCurriculum,
+      tps,
+      materials,
+      totalEffectiveJp,
+      jpOverrides: protaTargetJpOverride > 0 && protaTargetJpOverride !== savedManualTarget ? {} : savedOverrides,
+      semesterOverrides: savedSemesterOverrides,
+      semesterFilter: protaSemesterFilter,
+      fallbackSubject: user.subject || 'Bahasa Indonesia',
+      fallbackPhase: user.educationLevel === 'SD' ? 'C' : user.educationLevel === 'SMP' ? 'D' : 'E',
+      fallbackClassName: targetClass?.name || '',
+      fallbackAcademicYear: targetClass?.academicYear || '2026/2027',
+      fallbackSemester: sem,
+    });
+
+    if (matrix.rows.length === 0) {
+      return (
+        <p style={{ fontSize: '11px', color: '#64748b', padding: '16px 0' }}>
+          {protaSemesterFilter === '1 Tahun'
+            ? 'Belum ada dokumen CP–TP–ATP untuk disusun menjadi Program Tahunan (Prota).'
+            : `Belum ada data Matriks Program Tahunan untuk Semester ${protaSemesterFilter}.`}
+        </p>
+      );
+    }
+
+    const metaLabelStyle = {
+      border: 'none',
+      padding: '2px 4px 2px 0',
+      fontSize: densityStyle.fontSize,
+      color: '#0f172a',
+      verticalAlign: 'top' as const,
+    };
+    const matrixThStyle = {
+      backgroundColor: '#ffffff',
+      color: '#000000',
+      fontWeight: 700,
+      textAlign: 'center' as const,
+      verticalAlign: 'middle' as const,
+      padding: `${Math.max(6, settings.cellPadY + 2)}px ${Math.max(5, settings.cellPadX - 1)}px`,
+      fontSize: densityStyle.fontSize,
+      textTransform: 'uppercase' as const,
+      lineHeight: 1.3,
+    };
+
+    const semLabelHeader =
+      protaSemesterFilter === '1 Tahun' ? '1 Tahun (Ganjil & Genap)' : `Semester ${protaSemesterFilter}`;
+
+    return (
+      <div>
+        <table
+          style={{
+            width: '100%',
+            borderCollapse: 'collapse',
+            border: 'none',
+            marginBottom: '10px',
+          }}
+        >
+          <tbody>
+            <tr>
+              <td style={{ ...metaLabelStyle, width: '18%' }}><strong>Satuan Pendidikan</strong></td>
+              <td style={{ ...metaLabelStyle, width: '32%' }}>: {user.schoolName || '-'}</td>
+              <td style={{ ...metaLabelStyle, width: '18%' }}><strong>Tahun Pelajaran</strong></td>
+              <td style={{ ...metaLabelStyle, width: '32%' }}>: {matrix.academicYear} ({semLabelHeader})</td>
+            </tr>
+            <tr>
+              <td style={metaLabelStyle}><strong>Mata Pelajaran</strong></td>
+              <td style={metaLabelStyle}>: {matrix.subject}</td>
+              <td style={metaLabelStyle}><strong>Fase / Kelas</strong></td>
+              <td style={metaLabelStyle}>: Fase {matrix.phase}{matrix.className ? ` / ${matrix.className}` : ''}</td>
+            </tr>
+            <tr>
+              <td style={metaLabelStyle}><strong>Guru Penyusun</strong></td>
+              <td style={metaLabelStyle}>: {user.fullName}</td>
+              <td style={metaLabelStyle}><strong>Tanggal</strong></td>
+              <td style={metaLabelStyle}>: {formatDateIndo(matrix.updatedAt)}</td>
+            </tr>
+            <tr>
+              <td style={metaLabelStyle}><strong>Alokasi JP / Minggu</strong></td>
+              <td style={metaLabelStyle}>: {jpPerWeek} JP</td>
+              <td style={metaLabelStyle}><strong>Minggu &amp; JP Efektif</strong></td>
+              <td style={metaLabelStyle}>: {totalEffectiveWeeks} Minggu / {matrix.targetTotalJp} JP</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
+          <thead>
+            <tr>
+              <th style={{ ...matrixThStyle, width: '10%' }}>ELEMEN</th>
+              <th style={{ ...matrixThStyle, width: '16%' }}>CP</th>
+              <th style={{ ...matrixThStyle, width: '12%' }}>
+                MATERI ESENSIAL
+                <br />
+                YANG DAPAT
+                <br />
+                DIGUNAKAN PADA
+                <br />
+                SETIAP CP
+              </th>
+              <th style={{ ...matrixThStyle, width: '18%' }}>TP</th>
+              <th style={{ ...matrixThStyle, width: '25%' }}>ATP</th>
+              <th style={{ ...matrixThStyle, width: '10%' }}>
+                ALOKASI
+                <br />
+                WAKTU
+                <br />
+                (JP)
+              </th>
+              <th style={{ ...matrixThStyle, width: '9%' }}>SEMESTER</th>
+            </tr>
+          </thead>
+          <tbody>
+            {matrix.rows.map((row, rIdx) => {
+              const nextGroup = matrix.rows[rIdx + 1]?.materialGroupLabel;
+              const showSubtotalAfter = nextGroup !== row.materialGroupLabel;
+              const sub = matrix.materialSubtotals.find(
+                (m) => m.materialLabel === row.materialGroupLabel,
+              );
+              return (
+                <Fragment key={row.key}>
+                  <tr>
+                    <td style={{ ...tdStyle, fontWeight: 700 }}>{row.element || '-'}</td>
+                    <td style={{ ...tdStyle, whiteSpace: 'pre-line', lineHeight: 1.36 }}>
+                      {row.cpText || '-'}
+                    </td>
+                    <td style={{ ...tdStyle, lineHeight: 1.36, fontWeight: 600 }}>
+                      {row.materialNames.length > 0 ? (
+                        row.materialNames.map((n, i) => (
+                          <div key={i} style={{ marginBottom: i < row.materialNames.length - 1 ? '3px' : 0 }}>
+                            {n}
+                          </div>
+                        ))
+                      ) : (
+                        <span style={{ color: '#64748b' }}>-</span>
+                      )}
+                    </td>
+                    <td style={{ ...tdStyle, lineHeight: 1.36 }}>
+                      {row.tpTexts.length > 0 ? (
+                        <ul style={{ margin: 0, paddingLeft: '15px', listStyleType: 'disc' }}>
+                          {row.tpTexts.map((txt, i) => (
+                            <li key={i} style={{ marginBottom: '3px' }}>
+                              {txt}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <span style={{ color: '#64748b' }}>-</span>
+                      )}
+                    </td>
+                    <td style={{ ...tdStyle, lineHeight: 1.36 }}>
+                      {row.atpSteps.length > 0 ? (
+                        <ol style={{ margin: 0, paddingLeft: '16px', listStyleType: 'decimal' }}>
+                          {row.atpSteps.map((st) => (
+                            <li key={st.key} style={{ marginBottom: '4px' }}>
+                              {st.text}
+                            </li>
+                          ))}
+                        </ol>
+                      ) : (
+                        <span style={{ color: '#64748b' }}>-</span>
+                      )}
+                    </td>
+                    <td style={{ ...tdStyle, lineHeight: 1.36, textAlign: 'center', verticalAlign: 'top' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                        {row.atpSteps.map((st) => (
+                          <div key={st.key} style={{ whiteSpace: 'nowrap' }}>
+                            {st.number}. <strong>{st.jp} JP</strong>
+                          </div>
+                        ))}
+                        <div
+                          style={{
+                            marginTop: '4px',
+                            paddingTop: '3px',
+                            borderTop: '1px solid #94a3b8',
+                            fontWeight: 700,
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          Subtotal: {row.rowTotalJp} JP
+                        </div>
+                      </div>
+                    </td>
+                    <td style={{ ...tdStyle, lineHeight: 1.36, textAlign: 'center', verticalAlign: 'top' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                        {row.atpSteps.map((st) => (
+                          <div key={st.key} style={{ whiteSpace: 'nowrap' }}>
+                            {st.number}. {st.semester}
+                          </div>
+                        ))}
+                      </div>
+                    </td>
+                  </tr>
+                  {showSubtotalAfter && sub && (
+                    <tr key={`${row.key}-sub`} style={{ backgroundColor: '#f1f5f9' }}>
+                      <td
+                        colSpan={5}
+                        style={{
+                          ...tdStyle,
+                          fontWeight: 700,
+                          textAlign: 'right',
+                          backgroundColor: '#f1f5f9',
+                        }}
+                      >
+                        SUBTOTAL MATERI ESENSIAL: {sub.materialLabel} ({sub.atpCount} poin ATP)
+                      </td>
+                      <td
+                        style={{
+                          ...tdStyle,
+                          fontWeight: 700,
+                          textAlign: 'center',
+                          backgroundColor: '#f1f5f9',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {sub.totalJp} JP
+                      </td>
+                      <td style={{ ...tdStyle, textAlign: 'center', backgroundColor: '#f1f5f9' }}>-</td>
+                    </tr>
+                  )}
+                </Fragment>
+              );
+            })}
+            <tr style={{ backgroundColor: '#e2e8f0' }}>
+              <td
+                colSpan={5}
+                style={{
+                  ...tdStyle,
+                  fontWeight: 800,
+                  textAlign: 'right',
+                  backgroundColor: '#e2e8f0',
+                }}
+              >
+                TOTAL ALOKASI WAKTU (JP) — {matrix.totalAtpCount} poin ATP{' '}
+                {matrix.isExactMatch
+                  ? '(Cocok 100% dengan Total JP Efektif)'
+                  : `(Target RPE: ${matrix.targetTotalJp} JP)`}
+              </td>
+              <td
+                style={{
+                  ...tdStyle,
+                  fontWeight: 800,
+                  textAlign: 'center',
+                  backgroundColor: '#e2e8f0',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {matrix.grandTotalJp} JP
+              </td>
+              <td
+                style={{
+                  ...tdStyle,
+                  fontWeight: 700,
+                  textAlign: 'center',
+                  backgroundColor: '#e2e8f0',
+                  fontSize: `${Math.max(8, settings.fontSizePx - 1.5)}px`,
+                }}
+              >
+                Gj: {matrix.ganjilTotalJp} / Gn: {matrix.genapTotalJp}
+              </td>
+            </tr>
           </tbody>
         </table>
       </div>
@@ -3327,6 +3726,9 @@ export function CetakPusatView({
       case 'minggu_efektif':
         content = renderEffectiveWeeksContent();
         break;
+      case 'prota':
+        content = renderProtaContent();
+        break;
       case 'cp_tp_atp':
         content = renderCpTpAtpContent();
         break;
@@ -3496,27 +3898,85 @@ export function CetakPusatView({
               </div>
             )}
 
-            {activeDocKey === 'cp_tp_atp' && sortedTpAtpMappings.length > 0 && (
-              <div className="space-y-1">
-                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                  Pilih Dokumen CP–TP–ATP
-                </label>
-                <select
-                  value={targetMapping?.id || ''}
-                  onChange={(e) => setSelectedMapId(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
-                >
-                  {sortedTpAtpMappings.map((m) => {
-                    const isMatrix = Array.isArray(m.matrixRows) && m.matrixRows.length > 0;
-                    const labelKind = isMatrix ? 'Matriks 5 Kolom' : 'Pemetaan TP–ATP';
-                    const clsSuffix = m.className ? ` · ${m.className}` : '';
-                    return (
-                      <option key={m.id} value={m.id}>
-                        [{labelKind}] {m.subject} · Fase {m.phase}{clsSuffix} ({m.academicYear} · {m.semester})
-                      </option>
-                    );
-                  })}
-                </select>
+            {(activeDocKey === 'cp_tp_atp' || activeDocKey === 'prota') && sortedTpAtpMappings.length > 0 && (
+              <div className="space-y-2">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                    {activeDocKey === 'prota'
+                      ? 'Sumber Matriks CP–TP–ATP untuk Prota'
+                      : 'Pilih Dokumen CP–TP–ATP'}
+                  </label>
+                  <select
+                    value={targetMapping?.id || ''}
+                    onChange={(e) => setSelectedMapId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                  >
+                    {sortedTpAtpMappings.map((m) => {
+                      const isMatrix = Array.isArray(m.matrixRows) && m.matrixRows.length > 0;
+                      const labelKind = isMatrix ? 'Matriks 5 Kolom' : 'Pemetaan TP–ATP';
+                      const clsSuffix = m.className ? ` · ${m.className}` : '';
+                      return (
+                        <option key={m.id} value={m.id}>
+                          [{labelKind}] {m.subject} · Fase {m.phase}{clsSuffix} ({m.academicYear} · {m.semester})
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+
+                {activeDocKey === 'prota' && (
+                  <div className="space-y-2 pt-1">
+                    <div className="space-y-1">
+                      <label className="text-[10.5px] font-semibold text-slate-600 dark:text-slate-400">
+                        Filter Semester
+                      </label>
+                      <select
+                        value={protaSemesterFilter}
+                        onChange={(e) => setProtaSemesterFilter(e.target.value as ProtaSemesterFilter)}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold"
+                      >
+                        <option value="Ganjil">Ganjil</option>
+                        <option value="Genap">Genap</option>
+                        <option value="1 Tahun">1 Tahun</option>
+                      </select>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <label className="text-[10.5px] font-semibold text-slate-600 dark:text-slate-400">
+                          Alokasi JP / Minggu
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={40}
+                          value={protaJpPerWeekOverride}
+                          onChange={(e) =>
+                            setProtaJpPerWeekOverride(Math.max(1, Math.round(Number(e.target.value) || 6)))
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-center font-bold tabular-nums"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[10.5px] font-semibold text-slate-600 dark:text-slate-400">
+                          Total JP Efektif
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={400}
+                          value={protaTargetJpOverride > 0 ? protaTargetJpOverride : ''}
+                          placeholder="Otomatis RPE"
+                          onChange={(e) =>
+                            setProtaTargetJpOverride(
+                              e.target.value.trim() === '' ? 0 : Math.max(0, Math.round(Number(e.target.value) || 0)),
+                            )
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-center font-bold tabular-nums"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

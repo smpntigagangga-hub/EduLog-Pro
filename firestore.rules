@@ -545,7 +545,7 @@ service cloud.firestore {
 
     function isValidEffectiveWeekPlan(data) {
       return data.keys().hasAll(['id', 'ownerId', 'schoolId', 'calendarVersion', 'academicYear', 'semester', 'subject', 'jpPerWeek', 'meetingsPerWeek', 'schoolDays', 'monthOverrides', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'schoolId', 'calendarId', 'calendarVersion', 'academicYear', 'semester', 'subject', 'gradeLevel', 'jpPerWeek', 'meetingsPerWeek', 'schoolDays', 'monthOverrides', 'status', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'schoolId', 'calendarId', 'calendarVersion', 'academicYear', 'semester', 'subject', 'gradeLevel', 'phase', 'jpPerWeek', 'meetingsPerWeek', 'calculationMode', 'schoolDays', 'monthOverrides', 'status', 'notes', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.ownerId)
         && isValidSchoolId(data.schoolId)
@@ -555,8 +555,10 @@ service cloud.firestore {
         && data.semester in ['Ganjil', 'Genap']
         && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 120
         && (!('gradeLevel' in data) || (data.gradeLevel is string && data.gradeLevel.size() <= 30))
+        && (!('phase' in data) || (data.phase is string && data.phase.size() <= 20))
         && isValidNumberRange(data.jpPerWeek, 0, 40)
         && isValidNumberRange(data.meetingsPerWeek, 0, 20)
+        && (!('calculationMode' in data) || data.calculationMode in ['week_based', 'day_based'])
         && data.schoolDays is list && data.schoolDays.size() >= 1 && data.schoolDays.size() <= 7
         && data.schoolDays[0] is number
         && data.monthOverrides is list && data.monthOverrides.size() <= 24

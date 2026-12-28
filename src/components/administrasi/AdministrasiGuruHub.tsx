@@ -13,6 +13,7 @@ import {
   CheckCircle2,
   FilePenLine,
   RefreshCw,
+  TableProperties,
 } from 'lucide-react';
 import type {
   AdminArchiveItem,
@@ -44,6 +45,7 @@ import {
 } from '../../utils/adminCalc';
 import { KalenderPendidikanView } from './KalenderPendidikanView';
 import { MingguEfektifView } from './MingguEfektifView';
+import { ProtaPromesView } from './ProtaPromesView';
 import { CpTpAtpView } from './CpTpAtpView';
 import { RppModularView } from './RppModularView';
 import { JadwalPelajaranView } from './JadwalPelajaranView';
@@ -53,6 +55,7 @@ type AdminGuruTab =
   | 'dashboard'
   | 'kalender'
   | 'minggu_efektif'
+  | 'prota_promes'
   | 'cp_tp_atp'
   | 'rpp'
   | 'jadwal'
@@ -400,6 +403,7 @@ export function AdministrasiGuruHub({
     { id: 'dashboard', label: 'Ringkasan', icon: LayoutDashboard },
     { id: 'kalender', label: 'Kalender', icon: CalendarDays },
     { id: 'minggu_efektif', label: 'Minggu Efektif', icon: Calculator },
+    { id: 'prota_promes', label: 'Prota & Promes', icon: TableProperties },
     { id: 'cp_tp_atp', label: 'CP, TP & ATP', icon: BookMarked },
     { id: 'rpp', label: 'RPP Modular', icon: FileText },
     { id: 'jadwal', label: 'Jadwal', icon: Clock },
@@ -736,6 +740,20 @@ export function AdministrasiGuruHub({
           plans={effectiveWeeks}
           defaultSubject={activeClass?.subject || user.subject || 'Matematika'}
           onSavePlan={onSaveEffectiveWeekPlan}
+          notify={notify}
+        />
+      )}
+
+      {subTab === 'prota_promes' && (
+        <ProtaPromesView
+          user={user}
+          activeClass={activeClass}
+          schoolCalendars={schoolCalendars}
+          effectiveWeeks={effectiveWeeks}
+          curriculumPlans={curriculumPlans}
+          tpAtpMappings={tpAtpMappings}
+          tps={allTps ?? tps}
+          materials={materials}
           notify={notify}
         />
       )}
