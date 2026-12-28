@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -2419,116 +2419,88 @@ export function CetakPusatView({
             </tr>
           </thead>
           <tbody>
-            {matrix.rows.map((row, rIdx) => {
-              const nextGroup = matrix.rows[rIdx + 1]?.materialGroupLabel;
-              const showSubtotalAfter = nextGroup !== row.materialGroupLabel;
-              const sub = matrix.materialSubtotals.find(
-                (m) => m.materialLabel === row.materialGroupLabel,
-              );
-              return (
-                <Fragment key={row.key}>
-                  <tr>
-                    <td style={{ ...tdStyle, fontWeight: 700 }}>{row.element || '-'}</td>
-                    <td style={{ ...tdStyle, whiteSpace: 'pre-line', lineHeight: 1.36 }}>
-                      {row.cpText || '-'}
-                    </td>
-                    <td style={{ ...tdStyle, lineHeight: 1.36, fontWeight: 600 }}>
-                      {row.materialNames.length > 0 ? (
-                        row.materialNames.map((n, i) => (
-                          <div key={i} style={{ marginBottom: i < row.materialNames.length - 1 ? '3px' : 0 }}>
-                            {n}
-                          </div>
-                        ))
-                      ) : (
-                        <span style={{ color: '#64748b' }}>-</span>
-                      )}
-                    </td>
-                    <td style={{ ...tdStyle, lineHeight: 1.36 }}>
-                      {row.tpTexts.length > 0 ? (
-                        <ul style={{ margin: 0, paddingLeft: '15px', listStyleType: 'disc' }}>
-                          {row.tpTexts.map((txt, i) => (
-                            <li key={i} style={{ marginBottom: '3px' }}>
-                              {txt}
-                            </li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <span style={{ color: '#64748b' }}>-</span>
-                      )}
-                    </td>
-                    <td style={{ ...tdStyle, lineHeight: 1.36 }}>
-                      {row.atpSteps.length > 0 ? (
-                        <ol style={{ margin: 0, paddingLeft: '16px', listStyleType: 'decimal' }}>
-                          {row.atpSteps.map((st) => (
-                            <li key={st.key} style={{ marginBottom: '4px' }}>
-                              {st.text}
-                            </li>
-                          ))}
-                        </ol>
-                      ) : (
-                        <span style={{ color: '#64748b' }}>-</span>
-                      )}
-                    </td>
-                    <td style={{ ...tdStyle, lineHeight: 1.36, textAlign: 'center', verticalAlign: 'top' }}>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                        {row.atpSteps.map((st) => (
-                          <div key={st.key} style={{ whiteSpace: 'nowrap' }}>
-                            {st.number}. <strong>{st.jp} JP</strong>
-                          </div>
-                        ))}
-                        <div
-                          style={{
-                            marginTop: '4px',
-                            paddingTop: '3px',
-                            borderTop: '1px solid #94a3b8',
-                            fontWeight: 700,
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          Subtotal: {row.rowTotalJp} JP
+            {matrix.rows.map((row) => (
+              <tr key={row.key}>
+                <td style={{ ...tdStyle, fontWeight: 700 }}>{row.element || '-'}</td>
+                <td style={{ ...tdStyle, whiteSpace: 'pre-line', lineHeight: 1.36 }}>
+                  {row.cpText || '-'}
+                </td>
+                <td style={{ ...tdStyle, lineHeight: 1.36, fontWeight: 600 }}>
+                  {row.materialNames.length > 0 ? (
+                    row.materialNames.map((n, i) => (
+                      <div key={i} style={{ marginBottom: i < row.materialNames.length - 1 ? '3px' : 0 }}>
+                        {n}
+                      </div>
+                    ))
+                  ) : (
+                    <span style={{ color: '#64748b' }}>-</span>
+                  )}
+                </td>
+                <td style={{ ...tdStyle, lineHeight: 1.36 }}>
+                  {row.tpTexts.length > 0 ? (
+                    <ul style={{ margin: 0, paddingLeft: '15px', listStyleType: 'disc' }}>
+                      {row.tpTexts.map((txt, i) => (
+                        <li key={i} style={{ marginBottom: '3px' }}>
+                          {txt}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <span style={{ color: '#64748b' }}>-</span>
+                  )}
+                </td>
+                <td style={{ ...tdStyle, lineHeight: 1.36 }}>
+                  {row.atpSteps.length > 0 ? (
+                    <ol style={{ margin: 0, paddingLeft: '16px', listStyleType: 'decimal' }}>
+                      {row.atpSteps.map((st) => (
+                        <li key={st.key} style={{ marginBottom: '4px' }}>
+                          {st.text}
+                        </li>
+                      ))}
+                    </ol>
+                  ) : (
+                    <span style={{ color: '#64748b' }}>-</span>
+                  )}
+                </td>
+                <td style={{ ...tdStyle, lineHeight: 1.36, textAlign: 'center', verticalAlign: 'top' }}>
+                  {row.atpSteps.length > 0 ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                      {row.atpSteps.map((st) => (
+                        <div key={st.key} style={{ whiteSpace: 'nowrap' }}>
+                          {st.number}. <strong>{st.jp} JP</strong>
                         </div>
-                      </div>
-                    </td>
-                    <td style={{ ...tdStyle, lineHeight: 1.36, textAlign: 'center', verticalAlign: 'top' }}>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                        {row.atpSteps.map((st) => (
-                          <div key={st.key} style={{ whiteSpace: 'nowrap' }}>
-                            {st.number}. {st.semester}
-                          </div>
-                        ))}
-                      </div>
-                    </td>
-                  </tr>
-                  {showSubtotalAfter && sub && (
-                    <tr key={`${row.key}-sub`} style={{ backgroundColor: '#f1f5f9' }}>
-                      <td
-                        colSpan={5}
+                      ))}
+                      <div
                         style={{
-                          ...tdStyle,
+                          marginTop: '4px',
+                          paddingTop: '3px',
+                          borderTop: '1px solid #94a3b8',
                           fontWeight: 700,
-                          textAlign: 'right',
-                          backgroundColor: '#f1f5f9',
-                        }}
-                      >
-                        SUBTOTAL MATERI ESENSIAL: {sub.materialLabel} ({sub.atpCount} poin ATP)
-                      </td>
-                      <td
-                        style={{
-                          ...tdStyle,
-                          fontWeight: 700,
-                          textAlign: 'center',
-                          backgroundColor: '#f1f5f9',
                           whiteSpace: 'nowrap',
                         }}
                       >
-                        {sub.totalJp} JP
-                      </td>
-                      <td style={{ ...tdStyle, textAlign: 'center', backgroundColor: '#f1f5f9' }}>-</td>
-                    </tr>
+                        Subtotal: {row.rowTotalJp} JP
+                      </div>
+                    </div>
+                  ) : (
+                    <span style={{ color: '#64748b' }}>-</span>
                   )}
-                </Fragment>
-              );
-            })}
+                </td>
+                <td style={{ ...tdStyle, lineHeight: 1.36, textAlign: 'center', verticalAlign: 'top' }}>
+                  {row.atpSteps.length > 0 ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                      {row.atpSteps.map((st) => (
+                        <div key={st.key} style={{ whiteSpace: 'nowrap' }}>
+                          {st.number}. {st.semester}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <span style={{ color: '#64748b' }}>-</span>
+                  )}
+                </td>
+              </tr>
+            ))}
             <tr style={{ backgroundColor: '#e2e8f0' }}>
               <td
                 colSpan={5}

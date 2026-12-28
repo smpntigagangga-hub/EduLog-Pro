@@ -17,6 +17,7 @@ import {
   parseYmdUtc,
   toYmdUtc,
 } from './adminCalc';
+import { getActiveTpsForMatrixRow } from './tpAtpPresets';
 
 export type PromesAgendaCode =
   | 'MPLS'
@@ -1591,15 +1592,20 @@ export function buildProtaMatrixFromMapping(params: {
         });
         (row.materialNames || []).forEach((fb) => pushUnique(matNames, fb));
 
-        const excluded = new Set(row.excludedTpIds || []);
+        const activeTps = getActiveTpsForMatrixRow(row, tps);
         const tpTexts: string[] = [];
-        (row.selectedTpIds || []).forEach((id) => {
-          if (excluded.has(id)) return;
-          const found = tpById.get(id);
-          if (found) pushUnique(tpTexts, found.description);
-        });
+        if (activeTps.length > 0) {
+          activeTps.forEach((found) => pushUnique(tpTexts, found.description));
+        } else {
+          const excluded = new Set(row.excludedTpIds || []);
+          (row.selectedTpIds || []).forEach((id) => {
+            if (excluded.has(id)) return;
+            const found = tpById.get(id);
+            if (found) pushUnique(tpTexts, found.description);
+          });
+        }
 
-        const atpTexts = (row.atpSteps || []).map((s) => s.trim()).filter(Boolean);
+        const atpTexts = (row.atpSteps || []).map((s) => s.trim()).filter((s) => s.length > 0 && s !== '-');
         rawRows.push({
           key: row.id || `${doc.id}_mrow_${idx}`,
           element: row.element || '-',
@@ -1661,33 +1667,70 @@ export function buildProtaMatrixFromMapping(params: {
     }
   };
 
-  if (allMappings && allMappings.length > 0 && semesterFilter === '1 Tahun') {
-    const sorted = [...allMappings].sort((a, b) => {
-      const aSem = a.semester === 'Ganjil' ? 0 : 1;
-      const bSem = b.semester === 'Ganjil' ? 0 : 1;
-      return aSem - bSem || (b.updatedAt || '').localeCompare(a.updatedAt || '');
+  // Match CpTpAtpMatrixView strictly: prefer `matrixRows` docs only, and pick AT MOST ONE
+  // latest document per semester (never concatenate duplicate drafts or legacy non-matrix docs).
+  const matrixOnlyDocs = (allMappings || [])
+    .filter((d) => Array.isArray(d.matrixRows))
+    .sort((a, b) => {
+      const aFilled = (a.matrixRows || []).some(
+        (r) => Boolean(r.element?.trim()) || (r.atpSteps?.length || 0) > 0,
+      )
+        ? 0
+        : 1;
+      const bFilled = (b.matrixRows || []).some(
+        (r) => Boolean(r.element?.trim()) || (r.atpSteps?.length || 0) > 0,
+      )
+        ? 0
+        : 1;
+      return aFilled - bFilled || (b.updatedAt || '').localeCompare(a.updatedAt || '');
     });
-    const first = sorted[0];
-    if (first && !mapping) {
+
+  if (mapping) {
+    extractRowsFromMapping(mapping);
+  } else if (matrixOnlyDocs.length > 0) {
+    const latestGanjil = matrixOnlyDocs.find((d) => d.semester === 'Ganjil');
+    const latestGenap = matrixOnlyDocs.find((d) => d.semester === 'Genap');
+    const picked: TpAtpMappingDoc[] = [];
+    if (latestGanjil) picked.push(latestGanjil);
+    if (latestGenap && latestGenap.id !== latestGanjil?.id) picked.push(latestGenap);
+    if (picked.length === 0) picked.push(matrixOnlyDocs[0]);
+
+    const first = picked[0];
+    subject = first.subject || subject;
+    phase = first.phase || phase;
+    className = first.className || className;
+    academicYear = first.academicYear || academicYear;
+    semester =
+      semesterFilter === 'Ganjil' || semesterFilter === 'Genap'
+        ? semesterFilter
+        : first.semester || semester;
+    updatedAt = (first.updatedAt || '').slice(0, 10) || updatedAt;
+
+    picked.forEach((d) => extractRowsFromMapping(d));
+  } else if (allMappings && allMappings.length > 0) {
+    // Only if NO matrixRows documents exist at all, pick at most one latest legacy doc per semester.
+    const sortedLegacy = [...allMappings].sort((a, b) =>
+      (b.updatedAt || '').localeCompare(a.updatedAt || ''),
+    );
+    const latestGanjil = sortedLegacy.find((d) => d.semester === 'Ganjil');
+    const latestGenap = sortedLegacy.find((d) => d.semester === 'Genap');
+    const picked: TpAtpMappingDoc[] = [];
+    if (semesterFilter === 'Ganjil' || semesterFilter === '1 Tahun') {
+      if (latestGanjil) picked.push(latestGanjil);
+    }
+    if (semesterFilter === 'Genap' || semesterFilter === '1 Tahun') {
+      if (latestGenap && latestGenap.id !== latestGanjil?.id) picked.push(latestGenap);
+    }
+    const first = picked[0];
+    if (first) {
       subject = first.subject || subject;
       phase = first.phase || phase;
       className = first.className || className;
       academicYear = first.academicYear || academicYear;
       semester = first.semester || semester;
       updatedAt = (first.updatedAt || '').slice(0, 10) || updatedAt;
+      picked.forEach((d) => extractRowsFromMapping(d));
     }
-    // Deduplicate docs that share exact same semester + filled matrix preference
-    const pickedIds = new Set<string>();
-    for (const d of sorted) {
-      if (pickedIds.has(d.id)) continue;
-      pickedIds.add(d.id);
-      extractRowsFromMapping(d);
-    }
-  } else if (mapping) {
-    extractRowsFromMapping(mapping);
-  } else if (allMappings && allMappings.length > 0) {
-    const matched = allMappings.filter((d) => d.semester === semesterFilter);
-    matched.forEach((d) => extractRowsFromMapping(d));
   }
 
   if (rawRows.length === 0 && curriculumPlans.length > 0 && !mapping && (!allMappings || allMappings.length === 0)) {
@@ -1715,7 +1758,9 @@ export function buildProtaMatrixFromMapping(params: {
       const tpTexts: string[] = [];
       matchedTps.forEach((tp) => pushUnique(tpTexts, tp.description));
       const matchedAtp = atpPlans.filter((a) => a.cpId === c.id);
-      const atpTexts = matchedAtp.map((a) => (a.description || a.title || '').trim()).filter(Boolean);
+      const atpTexts = matchedAtp
+        .map((a) => (a.description || a.title || '').trim())
+        .filter((s) => s.length > 0 && s !== '-');
       rawRows.push({
         key: c.id,
         element: c.element || c.title || '-',
@@ -1728,7 +1773,8 @@ export function buildProtaMatrixFromMapping(params: {
     });
   }
 
-  // Flatten all ATP steps across the source rows so proportional JP & semester overrides stay stable
+  // Flatten all real ATP steps across the source rows so proportional JP & semester overrides stay stable.
+  // Do NOT invent fake '-' placeholder ATP rows.
   const flatMeta: Array<{
     rowIdx: number;
     stepIdx: number;
@@ -1740,8 +1786,7 @@ export function buildProtaMatrixFromMapping(params: {
   }> = [];
 
   rawRows.forEach((r, rowIdx) => {
-    const stepsToScore = r.atpTexts.length > 0 ? r.atpTexts : ['-'];
-    stepsToScore.forEach((txt, stepIdx) => {
+    r.atpTexts.forEach((txt, stepIdx) => {
       const key = `${r.key}__atp_${stepIdx + 1}`;
       const { weight, tierLabel } = scoreAtpStepWeight(txt);
       const resolvedSem: Semester = semesterOverrides[key] || r.sourceSemester;
@@ -1803,11 +1848,16 @@ export function buildProtaMatrixFromMapping(params: {
     stepsByRow.set(f.rowIdx, list);
   });
 
-  // Strict filtering: if a row has zero ATP steps in the selected semester, omit it (empty table!)
+  // Keep exact 1:1 row parity with CP-TP-ATP:
+  // - If a row has ATP steps matching the selected semester, include it.
+  // - If a row genuinely has 0 ATP steps in source, keep it visible only for its source semester (or '1 Tahun').
   const rows: ProtaMatrixRow[] = [];
   rawRows.forEach((r, rowIdx) => {
     const atpSteps = stepsByRow.get(rowIdx) || [];
-    if (atpSteps.length === 0) return;
+    const hasNoSourceAtp = r.atpTexts.length === 0;
+    const includeEmptyRow =
+      hasNoSourceAtp && (semesterFilter === '1 Tahun' || r.sourceSemester === semesterFilter);
+    if (atpSteps.length === 0 && !includeEmptyRow) return;
     const rowTotalJp = atpSteps.reduce((s, st) => s + st.jp, 0);
     const materialGroupLabel =
       r.materialNames.length > 0 ? r.materialNames.join(', ').toUpperCase() : 'UMUM';
@@ -1827,9 +1877,8 @@ export function buildProtaMatrixFromMapping(params: {
   const subMap = new Map<string, { atpCount: number; totalJp: number }>();
   rows.forEach((r) => {
     const prev = subMap.get(r.materialGroupLabel) || { atpCount: 0, totalJp: 0 };
-    const realAtpCount = r.atpSteps.filter((st) => st.text !== '-').length || r.atpSteps.length;
     subMap.set(r.materialGroupLabel, {
-      atpCount: prev.atpCount + realAtpCount,
+      atpCount: prev.atpCount + r.atpSteps.length,
       totalJp: prev.totalJp + r.rowTotalJp,
     });
   });
@@ -1842,10 +1891,7 @@ export function buildProtaMatrixFromMapping(params: {
     }),
   );
 
-  const totalAtpCount = rows.reduce(
-    (s, r) => s + (r.atpSteps.filter((st) => st.text !== '-').length || r.atpSteps.length),
-    0,
-  );
+  const totalAtpCount = rows.reduce((s, r) => s + r.atpSteps.length, 0);
   const grandTotalJp = rows.reduce((s, r) => s + r.rowTotalJp, 0);
   const targetTotalJp = Math.max(0, Math.round(totalEffectiveJp));
 
@@ -1891,6 +1937,8 @@ export function buildPromesItemsFromProtaMatrix(
     const matLabel = row.materialNames.join(', ');
     row.atpSteps.forEach((st) => {
       if (st.semester !== semester) return;
+      const cleanText = (st.text || '').trim();
+      if (!cleanText || cleanText === '-') return;
       const headerCode = [row.element, matLabel ? `· ${matLabel}` : '', `(ATP ${st.number})`]
         .filter(Boolean)
         .join(' ');
@@ -1898,8 +1946,8 @@ export function buildPromesItemsFromProtaMatrix(
         id: st.key,
         semester,
         code: headerCode,
-        materialScope: st.text,
-        atpDescription: st.text,
+        materialScope: cleanText,
+        atpDescription: cleanText,
         jp: st.jp,
         note: st.tierLabel,
       });
@@ -1949,36 +1997,27 @@ export function buildProtaMatrixMarkdown(params: {
     `| :-- | :-- | :-- | :-- | :-- | :-: | :-: |`,
   ];
 
-  let prevGroup = '';
-  const flushSubtotal = (groupName: string) => {
-    const sub = matrix.materialSubtotals.find((m) => m.materialLabel === groupName);
-    if (!sub) return;
-    lines.push(
-      `| **SUBTOTAL** | | **${esc(sub.materialLabel)}** | *${sub.atpCount} poin ATP* | | **${sub.totalJp} JP** | |`,
-    );
-  };
-
-  matrix.rows.forEach((row, idx) => {
-    if (prevGroup && prevGroup !== row.materialGroupLabel) {
-      flushSubtotal(prevGroup);
-    }
-    prevGroup = row.materialGroupLabel;
-
+  matrix.rows.forEach((row) => {
     const tpMd =
       row.tpTexts.length > 0 ? row.tpTexts.map((t) => `• ${esc(t)}`).join('<br>') : '-';
-    const atpMd = row.atpSteps.map((st) => `${st.number}. ${esc(st.text)}`).join('<br>');
+    const atpMd =
+      row.atpSteps.length > 0
+        ? row.atpSteps.map((st) => `${st.number}. ${esc(st.text)}`).join('<br>')
+        : '-';
     const jpMd =
-      row.atpSteps.map((st) => `${st.number}. **${st.jp} JP**`).join('<br>') +
-      `<br>*(Subtotal: ${row.rowTotalJp} JP)*`;
-    const semMd = row.atpSteps.map((st) => `${st.number}. ${st.semester}`).join('<br>');
+      row.atpSteps.length > 0
+        ? row.atpSteps.map((st) => `${st.number}. **${st.jp} JP**`).join('<br>') +
+          `<br>*(Subtotal: ${row.rowTotalJp} JP)*`
+        : '-';
+    const semMd =
+      row.atpSteps.length > 0
+        ? row.atpSteps.map((st) => `${st.number}. ${st.semester}`).join('<br>')
+        : '-';
     const matMd = row.materialNames.length > 0 ? row.materialNames.map(esc).join('<br>') : '-';
 
     lines.push(
       `| **${esc(row.element)}** | ${esc(row.cpText)} | ${matMd} | ${tpMd} | ${atpMd} | ${jpMd} | ${semMd} |`,
     );
-    if (idx === matrix.rows.length - 1) {
-      flushSubtotal(row.materialGroupLabel);
-    }
   });
 
   lines.push(

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -319,20 +319,23 @@ export function ProtaPromesView({
   );
 
   const sortedMatrixMappings = useMemo(() => {
-    const score = (m: TpAtpMappingDoc) => {
-      if (
-        Array.isArray(m.matrixRows) &&
-        m.matrixRows.some((r) => Boolean(r.element?.trim()) || (r.atpSteps?.length || 0) > 0)
-      ) {
-        return 3;
-      }
-      if (Array.isArray(m.matrixRows) && m.matrixRows.length > 0) return 2;
-      return (m.elements?.length || 0) > 0 || (m.atpItems?.length || 0) > 0 ? 1 : 0;
-    };
-    return [...tpAtpMappings].sort((a, b) => {
-      const d = score(b) - score(a);
-      return d !== 0 ? d : (b.updatedAt || '').localeCompare(a.updatedAt || '');
-    });
+    const matrixOnly = tpAtpMappings
+      .filter((m) => Array.isArray(m.matrixRows))
+      .sort((a, b) => {
+        const aFilled = (a.matrixRows || []).some(
+          (r) => Boolean(r.element?.trim()) || (r.atpSteps?.length || 0) > 0,
+        )
+          ? 0
+          : 1;
+        const bFilled = (b.matrixRows || []).some(
+          (r) => Boolean(r.element?.trim()) || (r.atpSteps?.length || 0) > 0,
+        )
+          ? 0
+          : 1;
+        return aFilled - bFilled || (b.updatedAt || '').localeCompare(a.updatedAt || '');
+      });
+    if (matrixOnly.length > 0) return matrixOnly;
+    return [...tpAtpMappings].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
   }, [tpAtpMappings]);
 
   const ganjilTargetJp =
@@ -1263,7 +1266,7 @@ export function ProtaPromesView({
               )}
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Format Matriks CP–TP–ATP ditambah kolom <strong>Alokasi Waktu (JP)</strong> dan <strong>Semester</strong> per poin ATP. Setiap perubahan semester otomatis mendistribusikan baris ATP ke Promes yang sesuai dan tersedia di tab <strong>Cetak → Program Tahunan (Prota)</strong>.
+              Menampilkan tepat <strong>{protaMatrix.rows.length} baris</strong> ({protaMatrix.totalAtpCount} poin ATP) mengikuti halaman <strong>CP, TP &amp; ATP</strong>, ditambah kolom <strong>Alokasi Waktu (JP)</strong> dan <strong>Semester</strong>. Perubahan semester otomatis memindahkan baris ATP ke Promes yang sesuai.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -1344,113 +1347,100 @@ export function ProtaPromesView({
                   </td>
                 </tr>
               ) : (
-                protaMatrix.rows.map((row, rIdx) => {
-                  const nextGroup = protaMatrix.rows[rIdx + 1]?.materialGroupLabel;
-                  const showSubtotalAfter = nextGroup !== row.materialGroupLabel;
-                  const sub = protaMatrix.materialSubtotals.find(
-                    (m) => m.materialLabel === row.materialGroupLabel,
-                  );
-                  return (
-                    <Fragment key={row.key}>
-                      <tr className="align-top hover:bg-slate-50/50 dark:hover:bg-slate-800/30">
-                        <td className="border border-slate-200 dark:border-slate-700 px-2.5 py-2 font-bold text-slate-900 dark:text-white">
-                          {row.element}
-                        </td>
-                        <td className="border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-slate-700 dark:text-slate-300 whitespace-pre-line leading-relaxed">
-                          {row.cpText}
-                        </td>
-                        <td className="border border-slate-200 dark:border-slate-700 px-2.5 py-2 font-semibold text-slate-800 dark:text-slate-200">
-                          {row.materialNames.length > 0 ? row.materialNames.join(', ') : '-'}
-                        </td>
-                        <td className="border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-slate-700 dark:text-slate-300">
-                          {row.tpTexts.length > 0 ? (
-                            <ul className="list-disc pl-4 space-y-1">
-                              {row.tpTexts.map((txt, i) => (
-                                <li key={i}>{txt}</li>
-                              ))}
-                            </ul>
-                          ) : (
-                            '-'
-                          )}
-                        </td>
-                        <td className="border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-slate-700 dark:text-slate-300">
-                          <ol className="list-decimal pl-4 space-y-2">
-                            {row.atpSteps.map((st) => (
-                              <li key={st.key} className="leading-snug">
-                                {st.text}
-                              </li>
-                            ))}
-                          </ol>
-                        </td>
-                        <td className="border border-slate-200 dark:border-slate-700 px-2 py-2 bg-indigo-50/30 dark:bg-indigo-950/15">
-                          <div className="space-y-1.5">
-                            {row.atpSteps.map((st) => (
-                              <div key={st.key} className="flex items-center justify-between gap-1 text-[11px] h-6">
-                                <span className="text-slate-500 font-medium">{st.number}.</span>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={40}
-                                  value={st.jp}
-                                  onChange={(e) => {
-                                    const v = Math.max(0, Math.round(Number(e.target.value) || 0));
-                                    setMatrixJpOverrides((prev) => ({ ...prev, [st.key]: v }));
-                                  }}
-                                  title={`${st.tierLabel} (bobot ${st.weight})`}
-                                  className="w-12 px-1 py-0.5 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-center font-bold tabular-nums text-indigo-700 dark:text-indigo-300"
-                                />
-                                <span className="text-slate-500">JP</span>
-                              </div>
-                            ))}
-                            <div className="pt-1 border-t border-slate-200 dark:border-slate-700 text-center font-bold text-slate-800 dark:text-slate-100 tabular-nums text-[11px]">
-                              Subtotal: {row.rowTotalJp} JP
-                            </div>
-                          </div>
-                        </td>
-                        <td className="border border-slate-200 dark:border-slate-700 px-1.5 py-2 bg-emerald-50/20 dark:bg-emerald-950/10">
-                          <div className="space-y-1.5">
-                            {row.atpSteps.map((st) => (
-                              <div key={st.key} className="flex items-center gap-1 h-6">
-                                <span className="text-[10px] text-slate-500 font-medium">{st.number}.</span>
-                                <select
-                                  value={st.semester}
-                                  onChange={(e) =>
-                                    handleAtpSemesterChange(st.key, e.target.value as Semester)
-                                  }
-                                  aria-label={`Semester ATP ${row.element} ${st.number}`}
-                                  className={`w-full px-1 py-0.5 rounded border text-[11px] font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-500 ${
-                                    st.semester === 'Ganjil'
-                                      ? 'border-indigo-300 bg-indigo-50 text-indigo-800 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-200'
-                                      : 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-200'
-                                  }`}
-                                >
-                                  <option value="Ganjil">Ganjil</option>
-                                  <option value="Genap">Genap</option>
-                                </select>
-                              </div>
-                            ))}
-                          </div>
-                        </td>
-                      </tr>
-                      {showSubtotalAfter && sub && (
-                        <tr key={`${row.key}_sub`} className="bg-slate-100 dark:bg-slate-800/80 font-bold">
-                          <td
-                            colSpan={5}
-                            className="border border-slate-300 dark:border-slate-700 px-3 py-2 text-right text-slate-800 dark:text-slate-100"
-                          >
-                            Subtotal Materi Esensial: {sub.materialLabel} ({sub.atpCount} poin ATP)
-                          </td>
-                          <td className="border border-slate-300 dark:border-slate-700 px-2 py-2 text-center tabular-nums text-indigo-900 dark:text-indigo-200">
-                            {sub.totalJp} JP
-                          </td>
-                          <td className="border border-slate-300 dark:border-slate-700 px-2 py-2 text-center text-[10px] font-medium text-slate-500">
-                            -
-                          </td>
-                        </tr>
+                protaMatrix.rows.map((row) => (
+                  <tr key={row.key} className="align-top hover:bg-slate-50/50 dark:hover:bg-slate-800/30">
+                    <td className="border border-slate-200 dark:border-slate-700 px-2.5 py-2 font-bold text-slate-900 dark:text-white">
+                      {row.element}
+                    </td>
+                    <td className="border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-slate-700 dark:text-slate-300 whitespace-pre-line leading-relaxed">
+                      {row.cpText}
+                    </td>
+                    <td className="border border-slate-200 dark:border-slate-700 px-2.5 py-2 font-semibold text-slate-800 dark:text-slate-200">
+                      {row.materialNames.length > 0 ? row.materialNames.join(', ') : '-'}
+                    </td>
+                    <td className="border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-slate-700 dark:text-slate-300">
+                      {row.tpTexts.length > 0 ? (
+                        <ul className="list-disc pl-4 space-y-1">
+                          {row.tpTexts.map((txt, i) => (
+                            <li key={i}>{txt}</li>
+                          ))}
+                        </ul>
+                      ) : (
+                        '-'
                       )}
-                    </Fragment>
-                  );
-                })
+                    </td>
+                    <td className="border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-slate-700 dark:text-slate-300">
+                      {row.atpSteps.length > 0 ? (
+                        <ol className="list-decimal pl-4 space-y-2">
+                          {row.atpSteps.map((st) => (
+                            <li key={st.key} className="leading-snug">
+                              {st.text}
+                            </li>
+                          ))}
+                        </ol>
+                      ) : (
+                        <span className="text-slate-400">-</span>
+                      )}
+                    </td>
+                    <td className="border border-slate-200 dark:border-slate-700 px-2 py-2 bg-indigo-50/30 dark:bg-indigo-950/15">
+                      {row.atpSteps.length > 0 ? (
+                        <div className="space-y-1.5">
+                          {row.atpSteps.map((st) => (
+                            <div key={st.key} className="flex items-center justify-between gap-1 text-[11px] h-6">
+                              <span className="text-slate-500 font-medium">{st.number}.</span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={40}
+                                value={st.jp}
+                                onChange={(e) => {
+                                  const v = Math.max(0, Math.round(Number(e.target.value) || 0));
+                                  setMatrixJpOverrides((prev) => ({ ...prev, [st.key]: v }));
+                                }}
+                                title={`${st.tierLabel} (bobot ${st.weight})`}
+                                className="w-12 px-1 py-0.5 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-center font-bold tabular-nums text-indigo-700 dark:text-indigo-300"
+                              />
+                              <span className="text-slate-500">JP</span>
+                            </div>
+                          ))}
+                          <div className="pt-1 border-t border-slate-200 dark:border-slate-700 text-center font-bold text-slate-800 dark:text-slate-100 tabular-nums text-[11px]">
+                            Subtotal: {row.rowTotalJp} JP
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="text-center text-slate-400">-</div>
+                      )}
+                    </td>
+                    <td className="border border-slate-200 dark:border-slate-700 px-1.5 py-2 bg-emerald-50/20 dark:bg-emerald-950/10">
+                      {row.atpSteps.length > 0 ? (
+                        <div className="space-y-1.5">
+                          {row.atpSteps.map((st) => (
+                            <div key={st.key} className="flex items-center gap-1 h-6">
+                              <span className="text-[10px] text-slate-500 font-medium">{st.number}.</span>
+                              <select
+                                value={st.semester}
+                                onChange={(e) =>
+                                  handleAtpSemesterChange(st.key, e.target.value as Semester)
+                                }
+                                aria-label={`Semester ATP ${row.element} ${st.number}`}
+                                className={`w-full px-1 py-0.5 rounded border text-[11px] font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-500 ${
+                                  st.semester === 'Ganjil'
+                                    ? 'border-indigo-300 bg-indigo-50 text-indigo-800 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-200'
+                                    : 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-200'
+                                }`}
+                              >
+                                <option value="Ganjil">Ganjil</option>
+                                <option value="Genap">Genap</option>
+                              </select>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="text-center text-slate-400">-</div>
+                      )}
+                    </td>
+                  </tr>
+                ))
               )}
             </tbody>
             {protaMatrix.rows.length > 0 && (
