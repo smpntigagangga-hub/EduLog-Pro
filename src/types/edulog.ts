@@ -499,8 +499,10 @@ export interface EffectiveWeekPlan {
   semester: Semester;
   subject: string;
   gradeLevel?: string;
+  phase?: string;
   jpPerWeek: number;
   meetingsPerWeek: number;
+  calculationMode?: 'week_based' | 'day_based';
   schoolDays: number[];
   monthOverrides: EffectiveWeekMonthOverride[];
   status: AdminDocStatus;

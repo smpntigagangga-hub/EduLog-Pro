@@ -264,6 +264,11 @@ export function AdministrasiGuruHub({
       latestEffectiveWeekPlan.jpPerWeek,
       latestEffectiveWeekPlan.meetingsPerWeek,
       latestEffectiveWeekPlan.schoolDays,
+      {
+        calculationMode: latestEffectiveWeekPlan.calculationMode || 'week_based',
+        semester: latestEffectiveWeekPlan.semester,
+        academicYear: latestEffectiveWeekPlan.academicYear,
+      },
     );
     return calc.totalJp;
   }, [activeCalendar, latestEffectiveWeekPlan]);

@@ -389,103 +389,176 @@ export async function exportEffectiveWeeksExcel(params: {
   schoolName: string;
   teacherName: string;
   subject: string;
+  gradeLevel?: string;
+  phase?: string;
   academicYear: string;
   semester: string;
   jpPerWeek: number;
   calc: EffectiveWeekCalculationResult;
+  notes?: string;
 }) {
   const wb = new ExcelJS.Workbook();
-  const ws = wb.addWorksheet('Minggu Efektif');
+  const ws = wb.addWorksheet('RPE - Minggu Efektif');
+  const { calc } = params;
+  const thinBorder = {
+    top: { style: 'thin' as const },
+    left: { style: 'thin' as const },
+    bottom: { style: 'thin' as const },
+    right: { style: 'thin' as const },
+  };
+  const headerFill = { type: 'pattern' as const, pattern: 'solid' as const, fgColor: { argb: 'FF3730A3' } };
+  const totalFill = { type: 'pattern' as const, pattern: 'solid' as const, fgColor: { argb: 'FFE2E8F0' } };
 
-  ws.mergeCells('A1:H1');
-  ws.getCell('A1').value = `RINCIAN MINGGU EFEKTIF — ${params.schoolName.toUpperCase()}`;
+  ws.mergeCells('A1:F1');
+  ws.getCell('A1').value = `RINCIAN PEKAN EFEKTIF (RPE) — ${params.schoolName.toUpperCase()}`;
   ws.getCell('A1').font = { bold: true, size: 13 };
   ws.getCell('A1').alignment = { horizontal: 'center' };
 
-  ws.mergeCells('A2:H2');
-  ws.getCell('A2').value = `Mapel: ${params.subject} · Guru: ${params.teacherName} · TA ${params.academicYear} · Semester ${params.semester} · Alokasi ${params.jpPerWeek} JP/minggu`;
+  ws.mergeCells('A2:F2');
+  ws.getCell('A2').value = `Guru: ${params.teacherName} · TA ${params.academicYear} · Semester ${params.semester}`;
   ws.getCell('A2').alignment = { horizontal: 'center' };
   ws.getCell('A2').font = { italic: true, size: 10 };
 
   ws.addRow([]);
-  const header = ws.addRow([
+  const idTitle = ws.addRow(['1. IDENTITAS ADMINISTRASI']);
+  idTitle.getCell(1).font = { bold: true, size: 11 };
+  const kelasFase = [params.gradeLevel, params.phase ? `Fase ${params.phase}` : '']
+    .filter(Boolean)
+    .join(' / ') || '-';
+  ws.addRow(['Satuan Pendidikan', params.schoolName, '', 'Tahun Ajaran', params.academicYear, '']);
+  ws.addRow(['Mata Pelajaran', params.subject, '', 'Semester', params.semester, '']);
+  ws.addRow(['Kelas / Fase', kelasFase, '', 'Alokasi JP/Minggu', `${params.jpPerWeek} JP`, '']);
+
+  ws.addRow([]);
+  const taTitle = ws.addRow(['2. TABEL A: PERHITUNGAN ALOKASI WAKTU PER BULAN']);
+  taTitle.getCell(1).font = { bold: true, size: 11 };
+  const headerA = ws.addRow([
     'No',
     'Bulan',
-    'Minggu Kalender',
-    'Minggu Tidak Efektif',
+    'Jumlah Minggu',
     'Minggu Efektif',
-    'Hari Efektif',
-    'Jam Pelajaran',
-    'Keterangan',
+    'Minggu Tidak Efektif',
+    'Keterangan Agenda Non-KBM',
   ]);
-  header.eachCell((cell) => {
+  headerA.eachCell((cell) => {
     cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF3730A3' } };
+    cell.fill = headerFill;
     cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-    cell.border = {
-      top: { style: 'thin' },
-      left: { style: 'thin' },
-      bottom: { style: 'thin' },
-      right: { style: 'thin' },
-    };
+    cell.border = thinBorder;
   });
 
-  params.calc.rows.forEach((r, idx) => {
+  calc.rows.forEach((r, idx) => {
     const row = ws.addRow([
       idx + 1,
       r.monthLabel,
       r.calendarWeeks,
-      r.ineffectiveWeeks,
       r.effectiveWeeks,
-      r.effectiveDays,
-      r.jp,
-      r.note,
+      r.ineffectiveWeeks,
+      r.note || '-',
     ]);
     row.eachCell((cell, col) => {
-      cell.border = {
-        top: { style: 'thin' },
-        left: { style: 'thin' },
-        bottom: { style: 'thin' },
-        right: { style: 'thin' },
-      };
+      cell.border = thinBorder;
       cell.alignment = {
-        horizontal: col === 2 || col === 8 ? 'left' : 'center',
+        horizontal: col === 2 || col === 6 ? 'left' : 'center',
         vertical: 'middle',
         wrapText: true,
       };
     });
   });
 
-  const totalRow = ws.addRow([
+  const totalRowA = ws.addRow([
     '',
-    'JUMLAH SEMESTER',
-    params.calc.totalCalendarWeeks,
-    params.calc.totalIneffectiveWeeks,
-    params.calc.totalEffectiveWeeks,
-    params.calc.totalEffectiveDays,
-    params.calc.totalJp,
-    `${params.calc.totalMeetings} estimasi pertemuan`,
+    'TOTAL',
+    calc.totalCalendarWeeks,
+    calc.totalEffectiveWeeks,
+    calc.totalIneffectiveWeeks,
+    `${calc.totalEffectiveDays} hari belajar efektif`,
   ]);
-  totalRow.eachCell((cell, col) => {
+  totalRowA.eachCell((cell, col) => {
     cell.font = { bold: true };
-    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
-    cell.border = {
-      top: { style: 'thin' },
-      left: { style: 'thin' },
-      bottom: { style: 'medium' },
-      right: { style: 'thin' },
-    };
-    cell.alignment = { horizontal: col === 2 || col === 8 ? 'left' : 'center', vertical: 'middle' };
+    cell.fill = totalFill;
+    cell.border = { ...thinBorder, bottom: { style: 'medium' as const } };
+    cell.alignment = { horizontal: col === 2 || col === 6 ? 'left' : 'center', vertical: 'middle' };
+  });
+
+  ws.addRow([]);
+  const tbTitle = ws.addRow(['3. TABEL B: RINCIAN MINGGU TIDAK EFEKTIF']);
+  tbTitle.getCell(1).font = { bold: true, size: 11 };
+  const headerB = ws.addRow([
+    'No',
+    'Jenis Kegiatan / Agenda',
+    'Jumlah Minggu',
+    'Keterangan Bulan / Minggu ke-',
+  ]);
+  ws.mergeCells(`D${headerB.number}:F${headerB.number}`);
+  for (let c = 1; c <= 6; c++) {
+    const cell = headerB.getCell(c);
+    cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = headerFill;
+    cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+    cell.border = thinBorder;
+  }
+
+  const breakdownItems =
+    calc.ineffectiveBreakdown.length > 0
+      ? calc.ineffectiveBreakdown
+      : [{ label: 'Tidak ada agenda minggu tidak efektif', weekCount: 0, monthWeekDetails: '-' }];
+
+  breakdownItems.forEach((item, idx) => {
+    const row = ws.addRow([idx + 1, item.label, item.weekCount, item.monthWeekDetails || '-']);
+    ws.mergeCells(`D${row.number}:F${row.number}`);
+    for (let c = 1; c <= 6; c++) {
+      const cell = row.getCell(c);
+      cell.border = thinBorder;
+      cell.alignment = {
+        horizontal: c === 2 || c >= 4 ? 'left' : 'center',
+        vertical: 'middle',
+        wrapText: true,
+      };
+    }
+  });
+
+  const totalRowB = ws.addRow(['', 'TOTAL', calc.totalBreakdownWeeks, '']);
+  ws.mergeCells(`D${totalRowB.number}:F${totalRowB.number}`);
+  for (let c = 1; c <= 6; c++) {
+    const cell = totalRowB.getCell(c);
+    cell.font = { bold: true };
+    cell.fill = totalFill;
+    cell.border = { ...thinBorder, bottom: { style: 'medium' as const } };
+    cell.alignment = { horizontal: c === 2 ? 'left' : 'center', vertical: 'middle' };
+  }
+
+  ws.addRow([]);
+  const sumTitle = ws.addRow(['4. RINGKASAN PERHITUNGAN JAM PELAJARAN (JP)']);
+  sumTitle.getCell(1).font = { bold: true, size: 11 };
+  ws.addRow([
+    '',
+    `Minggu Efektif = ${calc.totalCalendarWeeks} − ${calc.totalIneffectiveWeeks} = ${calc.totalEffectiveWeeks} minggu`,
+  ]);
+  ws.addRow([
+    '',
+    `Total JP Efektif = ${calc.totalEffectiveWeeks} × ${params.jpPerWeek} JP = ${calc.expectedTotalJp} JP`,
+  ]);
+
+  ws.addRow([]);
+  const valTitle = ws.addRow(['5. VALIDASI / CATATAN PENYUSUNAN']);
+  valTitle.getCell(1).font = { bold: true, size: 11 };
+  [
+    ...calc.validationNotes,
+    ...calc.assumptions.map((a) => `Asumsi: ${a}`),
+    ...(params.notes?.trim() ? [`Catatan Guru: ${params.notes.trim()}`] : []),
+  ].forEach((txt) => {
+    const r = ws.addRow(['', txt]);
+    ws.mergeCells(`B${r.number}:F${r.number}`);
+    r.getCell(2).alignment = { wrapText: true, vertical: 'top' };
   });
 
   ws.columns = [
     { width: 6 },
-    { width: 20 },
+    { width: 28 },
     { width: 16 },
-    { width: 18 },
-    { width: 15 },
-    { width: 14 },
-    { width: 14 },
+    { width: 16 },
+    { width: 20 },
     { width: 42 },
   ];
 
@@ -494,7 +567,7 @@ export async function exportEffectiveWeeksExcel(params: {
     new Blob([buffer], {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     }),
-    `minggu_efektif_${safeSlug(params.subject)}_${safeSlug(params.semester)}.xlsx`,
+    `RPE_minggu_efektif_${safeSlug(params.subject)}_${safeSlug(params.semester)}.xlsx`,
   );
 }
 

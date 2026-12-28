@@ -3859,6 +3859,7 @@ function EduLogApp() {
             selectedClassId={selectedClassId}
             students={userStudents}
             tps={userTps}
+            materials={userMaterials}
             attendanceSheets={userAttendance}
             grades={userGrades}
             journals={userJournals}

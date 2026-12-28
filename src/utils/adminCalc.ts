@@ -1,18 +1,20 @@
-import type {
-  AdminDocStatus,
-  CalendarEvent,
-  CalendarEventCategory,
-  CurriculumPlan,
-  EffectiveWeekMonthOverride,
-  EffectiveWeekPlan,
-  LearningObjective,
-  LessonPlan,
-  ScheduleSlot,
-  SchoolCalendar,
-  StudentGrade,
-  TeachingJournal,
-  TeachingSchedule,
-  UserProfile,
+import {
+  formatDateIndo,
+  type AdminDocStatus,
+  type CalendarEvent,
+  type CalendarEventCategory,
+  type CurriculumPlan,
+  type EffectiveWeekMonthOverride,
+  type EffectiveWeekPlan,
+  type LearningObjective,
+  type LessonPlan,
+  type ScheduleSlot,
+  type SchoolCalendar,
+  type Semester,
+  type StudentGrade,
+  type TeachingJournal,
+  type TeachingSchedule,
+  type UserProfile,
 } from '../types/edulog';
 
 export const DEFAULT_SCHOOL_ID = 'school_default';
@@ -145,11 +147,28 @@ export function isDateInEvent(ymd: string, ev: Pick<CalendarEvent, 'startDate' |
   return ymd >= ev.startDate && ymd <= (ev.endDate || ev.startDate);
 }
 
+export type EffectiveWeekCalcMode = 'week_based' | 'day_based';
+
+export interface EffectiveWeekIneffectiveItem {
+  label: string;
+  weekCount: number;
+  monthWeekDetails: string;
+}
+
+export interface EffectiveWeekShortHolidayNote {
+  monthKey: string;
+  monthLabel: string;
+  weekIndex: number;
+  weekLabel: string;
+  blockedDays: number;
+  eventTitles: string[];
+}
+
 export interface EffectiveWeekMonthRow {
   monthKey: string;
   monthLabel: string;
   calendarDaysInRange: number;
-  calendarWeeks: number; // number of week buckets overlapping school days in range
+  calendarWeeks: number; // exact integer week count in week_based mode
   totalSchoolDays: number;
   holidayDays: number;
   effectiveDays: number;
@@ -161,28 +180,143 @@ export interface EffectiveWeekMonthRow {
   jp: number;
   meetings: number;
   impactedEvents: string[];
+  shortHolidayEvents: string[];
   autoExplanation: string;
   note: string;
 }
 
 export interface EffectiveWeekCalculationResult {
   rows: EffectiveWeekMonthRow[];
+  calculationMode: EffectiveWeekCalcMode;
   totalCalendarWeeks: number;
   totalIneffectiveWeeks: number;
   totalEffectiveWeeks: number;
   totalEffectiveDays: number;
   totalJp: number;
+  expectedTotalJp: number;
   totalMeetings: number;
   holidayCountInRange: number;
   assessmentEventCount: number;
+  ineffectiveBreakdown: EffectiveWeekIneffectiveItem[];
+  totalBreakdownWeeks: number;
+  shortHolidayNotes: EffectiveWeekShortHolidayNote[];
+  validationNotes: string[];
+  assumptions: string[];
+  isExactReconciled: boolean;
+}
+
+const NON_KBM_BLOCK_PATTERN =
+  /libur\s*(semester|akhir|awal|kenaikan|panjang|sekolah)|jeda\s*(semester|tengah)|mpls|matsama|asesmen\s*sumatif|sumatif\s*(tengah|akhir)|\b(sts|sas|pts|pas|ats|aas|us|usk|uan|anbk)\b|ujian\s*sekolah|penilaian\s*(tengah|akhir)|class\s*meeting|pembagian\s*rapor|\brapor\b/i;
+
+function isEventBlockingForRpe(ev: CalendarEvent): boolean {
+  if (ev.affectsEffectiveWeek) return true;
+  if (ev.category === 'libur' || ev.category === 'ujian') return true;
+  if (
+    ev.detailCategory === 'libur_nasional' ||
+    ev.detailCategory === 'libur_keagamaan' ||
+    ev.detailCategory === 'libur_daerah' ||
+    ev.detailCategory === 'libur_sekolah' ||
+    ev.detailCategory === 'pembagian_rapor' ||
+    ev.detailCategory === 'ujian'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isBlockAgendaEvent(ev: CalendarEvent): boolean {
+  if (ev.category === 'ujian') return true;
+  if (ev.detailCategory === 'libur_sekolah' || ev.detailCategory === 'pembagian_rapor' || ev.detailCategory === 'ujian') {
+    return true;
+  }
+  const text = `${ev.title || ''} ${ev.description || ''}`;
+  return NON_KBM_BLOCK_PATTERN.test(text);
+}
+
+function round1(val: number): number {
+  return Math.round(val * 10) / 10;
 }
 
 /**
- * Calculates effective weeks day-by-day from an official school calendar.
- * Crucially, ONE holiday day in a week does NOT automatically turn the entire week ineffective:
- * a week is counted ineffective only when >= 60% of its scheduled school days in that month
- * are blocked by calendar events flagged `affectsEffectiveWeek: true`.
- * Fractional ineffective/effective days are surfaced transparently and can be overridden manually.
+ * Generates clean, print-ready Indonesian Kurikulum Merdeka RPE Markdown
+ * matching all 5 required sections.
+ */
+export function buildEffectiveWeeksMarkdown(params: {
+  schoolName: string;
+  subject: string;
+  gradeLevel?: string;
+  phase?: string;
+  academicYear: string;
+  semester: Semester;
+  jpPerWeek: number;
+  calc: EffectiveWeekCalculationResult;
+  notes?: string;
+}): string {
+  const { calc } = params;
+  const kelasFase = [params.gradeLevel, params.phase ? `Fase ${params.phase}` : '']
+    .filter(Boolean)
+    .join(' / ') || '-';
+
+  const lines: string[] = [
+    `# RINCIAN PEKAN EFEKTIF (RPE) / MINGGU EFEKTIF`,
+    ``,
+    `## 1. Identitas Administrasi`,
+    `- **Satuan Pendidikan:** ${params.schoolName || '-'}`,
+    `- **Mata Pelajaran:** ${params.subject || '-'}`,
+    `- **Kelas / Fase:** ${kelasFase}`,
+    `- **Tahun Ajaran:** ${params.academicYear}`,
+    `- **Semester:** ${params.semester}`,
+    `- **Alokasi JP / Minggu:** ${params.jpPerWeek} JP`,
+    `- **Metode Hitung:** ${calc.calculationMode === 'week_based' ? 'Standar Pekan Efektif (RPE)' : 'Berbasis Hari Efektif'}`,
+    ``,
+    `## 2. Tabel A: Perhitungan Alokasi Waktu per Bulan`,
+    `| No | Bulan | Jumlah Minggu | Minggu Efektif | Minggu Tidak Efektif | Keterangan Agenda Non-KBM |`,
+    `| :-: | :-- | :-: | :-: | :-: | :-- |`,
+    ...calc.rows.map(
+      (r, i) =>
+        `| ${i + 1} | ${r.monthLabel} | ${r.calendarWeeks} | ${r.effectiveWeeks} | ${r.ineffectiveWeeks} | ${(r.note || '-').replace(/\|/g, '/')} |`,
+    ),
+    `| | **Total** | **${calc.totalCalendarWeeks}** | **${calc.totalEffectiveWeeks}** | **${calc.totalIneffectiveWeeks}** | |`,
+    ``,
+    `## 3. Tabel B: Rincian Minggu Tidak Efektif`,
+    `| No | Jenis Kegiatan/Agenda | Jumlah Minggu | Keterangan Bulan/Minggu ke- |`,
+    `| :-: | :-- | :-: | :-- |`,
+    ...(calc.ineffectiveBreakdown.length > 0
+      ? calc.ineffectiveBreakdown.map(
+          (item, i) =>
+            `| ${i + 1} | ${item.label.replace(/\|/g, '/')} | ${item.weekCount} | ${item.monthWeekDetails.replace(/\|/g, '/')} |`,
+        )
+      : [`| 1 | Tidak ada agenda minggu tidak efektif | 0 | - |`]),
+    `| | **Total** | **${calc.totalBreakdownWeeks}** | |`,
+    ``,
+    `## 4. Ringkasan Perhitungan Jam Pelajaran (JP)`,
+    `- **Minggu Efektif** = Total Minggu − Total Minggu Tidak Efektif = ${calc.totalCalendarWeeks} − ${calc.totalIneffectiveWeeks} = **${calc.totalEffectiveWeeks} minggu**`,
+    `- **Total JP Efektif** = Minggu Efektif × Alokasi JP per Minggu = ${calc.totalEffectiveWeeks} × ${params.jpPerWeek} JP = **${calc.expectedTotalJp} JP**`,
+    ``,
+    `## 5. Validasi / Catatan Penyusunan`,
+    ...calc.validationNotes.map((n) => `- ${n}`),
+    ...calc.assumptions.map((a) => `- *Asumsi:* ${a}`),
+    ...(params.notes?.trim() ? [`- **Catatan Guru:** ${params.notes.trim()}`] : []),
+  ];
+
+  return lines.join('\n');
+}
+
+/**
+ * Calculates Rincian Pekan Efektif (RPE) / Minggu Efektif per Kurikulum Merdeka rules:
+ * - Ganjil: Juli–Desember, Genap: Januari–Juni (Gregorian calendar).
+ * - Each Monday–Sunday week is assigned to the SINGLE month containing its Thursday
+ *   (ISO 8601 majority-day rule) so no week is ever double-counted across months.
+ * - In `week_based` mode (default):
+ *   - Weeks containing block non-KBM agendas (libur semester, MPLS, STS/ATS, SAS/AAS,
+ *     jeda semester, class meeting, pembagian rapor, ujian sekolah) OR >= 60% blocked days
+ *     count as 1 full Minggu Tidak Efektif.
+ *   - Weeks with only 1–2 short holiday/cuti bersama days REMAIN Minggu Efektif and are
+ *     logged as special notes for Promes adjustment.
+ * - Strict formulas:
+ *   - Minggu Efektif = Total Minggu − Total Minggu Tidak Efektif
+ *   - Total JP Efektif = Minggu Efektif × JP per Minggu
+ * - `day_based` mode counts exact proportional days blocked when explicitly requested.
  */
 export function calculateEffectiveWeeksFromCalendar(
   calendar: Pick<SchoolCalendar, 'startDate' | 'endDate' | 'schoolDays' | 'events'> | null,
@@ -190,35 +324,63 @@ export function calculateEffectiveWeeksFromCalendar(
   jpPerWeek: number,
   meetingsPerWeek: number,
   customSchoolDays?: number[],
+  options?: {
+    calculationMode?: EffectiveWeekCalcMode;
+    semester?: Semester;
+    academicYear?: string;
+  },
 ): EffectiveWeekCalculationResult {
-  if (!calendar) {
-    return {
-      rows: [],
-      totalCalendarWeeks: 0,
-      totalIneffectiveWeeks: 0,
-      totalEffectiveWeeks: 0,
-      totalEffectiveDays: 0,
-      totalJp: 0,
-      totalMeetings: 0,
-      holidayCountInRange: 0,
-      assessmentEventCount: 0,
-    };
-  }
+  const calculationMode: EffectiveWeekCalcMode = options?.calculationMode || 'week_based';
+  const emptyResult: EffectiveWeekCalculationResult = {
+    rows: [],
+    calculationMode,
+    totalCalendarWeeks: 0,
+    totalIneffectiveWeeks: 0,
+    totalEffectiveWeeks: 0,
+    totalEffectiveDays: 0,
+    totalJp: 0,
+    expectedTotalJp: 0,
+    totalMeetings: 0,
+    holidayCountInRange: 0,
+    assessmentEventCount: 0,
+    ineffectiveBreakdown: [],
+    totalBreakdownWeeks: 0,
+    shortHolidayNotes: [],
+    validationNotes: [
+      'Belum ada data Kalender Pendidikan (Kaldik) untuk semester ini. Tambahkan atau terbitkan Kaldik terlebih dahulu agar perhitungan akurat.',
+    ],
+    assumptions: [],
+    isExactReconciled: true,
+  };
 
-  const start = parseYmdUtc(calendar.startDate);
-  const end = parseYmdUtc(calendar.endDate);
-  if (!start || !end || end < start) {
-    return {
-      rows: [],
-      totalCalendarWeeks: 0,
-      totalIneffectiveWeeks: 0,
-      totalEffectiveWeeks: 0,
-      totalEffectiveDays: 0,
-      totalJp: 0,
-      totalMeetings: 0,
-      holidayCountInRange: 0,
-      assessmentEventCount: 0,
-    };
+  if (!calendar) return emptyResult;
+
+  const rawStart = parseYmdUtc(calendar.startDate);
+  const rawEnd = parseYmdUtc(calendar.endDate);
+  if (!rawStart || !rawEnd || rawEnd < rawStart) return emptyResult;
+
+  // Determine exact full semester Gregorian month list (Ganjil: Jul–Des, Genap: Jan–Jun)
+  const startMonthNum = rawStart.getUTCMonth() + 1;
+  const startYearNum = rawStart.getUTCFullYear();
+  const inferredSemester: Semester =
+    options?.semester || (startMonthNum >= 7 ? 'Ganjil' : 'Genap');
+
+  let semesterStart: Date;
+  let semesterEnd: Date;
+  const spanMonths =
+    (rawEnd.getUTCFullYear() - rawStart.getUTCFullYear()) * 12 +
+    (rawEnd.getUTCMonth() - rawStart.getUTCMonth()) +
+    1;
+
+  if (spanMonths <= 7 && inferredSemester === 'Ganjil' && startMonthNum >= 6 && startMonthNum <= 12) {
+    semesterStart = new Date(Date.UTC(startYearNum, 6, 1)); // 1 Juli
+    semesterEnd = new Date(Date.UTC(startYearNum, 11, 31)); // 31 Desember
+  } else if (spanMonths <= 7 && inferredSemester === 'Genap' && startMonthNum >= 1 && startMonthNum <= 6) {
+    semesterStart = new Date(Date.UTC(startYearNum, 0, 1)); // 1 Januari
+    semesterEnd = new Date(Date.UTC(startYearNum, 5, 30)); // 30 Juni
+  } else {
+    semesterStart = new Date(Date.UTC(rawStart.getUTCFullYear(), rawStart.getUTCMonth(), 1));
+    semesterEnd = new Date(Date.UTC(rawEnd.getUTCFullYear(), rawEnd.getUTCMonth() + 1, 0));
   }
 
   const schoolDaySet = new Set(
@@ -230,90 +392,226 @@ export function calculateEffectiveWeeksFromCalendar(
   );
   const activeDaysPerWeek = Math.max(1, schoolDaySet.size);
   const overrideMap = new Map(overrides.map((o) => [o.monthKey, o]));
+  const blockingEvents = (calendar.events || []).filter(isEventBlockingForRpe);
 
-  // Group dates by monthKey, and inside each month by Monday-based week index
+  // Build ordered month keys covering the semester
+  const monthKeys: string[] = [];
+  const mc = new Date(semesterStart.getTime());
+  while (mc <= semesterEnd) {
+    const mk = toYmdUtc(mc).slice(0, 7);
+    if (!monthKeys.includes(mk)) monthKeys.push(mk);
+    mc.setUTCMonth(mc.getUTCMonth() + 1);
+  }
+  const monthKeySet = new Set(monthKeys);
+
+  interface WeekEntry {
+    weekKey: string; // Monday YMD
+    ownerMonthKey: string; // Month containing Thursday (ISO 8601)
+    weekIndexInMonth: number;
+    schoolDays: number;
+    blockedDays: number;
+    blockedEvents: CalendarEvent[];
+    eventTitles: Set<string>;
+    hasBlockAgenda: boolean;
+    isIneffective: boolean;
+    primaryAgenda: string;
+  }
+
   interface MonthBucket {
     monthKey: string;
     calendarDays: number;
     schoolDays: number;
     blockedDays: number;
-    events: Set<string>;
-    weekBuckets: Map<string, { school: number; blocked: number }>;
+    weeks: WeekEntry[];
+    impactedEvents: Set<string>;
+    shortHolidayEvents: Set<string>;
   }
 
   const buckets = new Map<string, MonthBucket>();
-  const blockingEvents = (calendar.events || []).filter((e) => e.affectsEffectiveWeek);
+  monthKeys.forEach((mk) =>
+    buckets.set(mk, {
+      monthKey: mk,
+      calendarDays: 0,
+      schoolDays: 0,
+      blockedDays: 0,
+      weeks: [],
+      impactedEvents: new Set(),
+      shortHolidayEvents: new Set(),
+    }),
+  );
 
-  const cursor = new Date(start.getTime());
-  while (cursor <= end) {
-    const ymd = toYmdUtc(cursor);
-    const monthKey = ymd.slice(0, 7);
-    let bucket = buckets.get(monthKey);
-    if (!bucket) {
-      bucket = {
-        monthKey,
-        calendarDays: 0,
+  // Enumerate every Monday–Sunday week whose Thursday falls inside the semester months
+  const firstMonday = new Date(semesterStart.getTime());
+  const firstWd = getIsoWeekday(firstMonday);
+  firstMonday.setUTCDate(firstMonday.getUTCDate() - (firstWd - 1));
+
+  const endPlusPad = new Date(semesterEnd.getTime());
+  endPlusPad.setUTCDate(endPlusPad.getUTCDate() + 6);
+
+  const weekCursor = new Date(firstMonday.getTime());
+  while (weekCursor <= endPlusPad) {
+    const thursday = new Date(weekCursor.getTime());
+    thursday.setUTCDate(thursday.getUTCDate() + 3);
+    const ownerMonthKey = toYmdUtc(thursday).slice(0, 7);
+
+    if (monthKeySet.has(ownerMonthKey)) {
+      const bucket = buckets.get(ownerMonthKey)!;
+      const entry: WeekEntry = {
+        weekKey: toYmdUtc(weekCursor),
+        ownerMonthKey,
+        weekIndexInMonth: bucket.weeks.length + 1,
         schoolDays: 0,
         blockedDays: 0,
-        events: new Set(),
-        weekBuckets: new Map(),
+        blockedEvents: [],
+        eventTitles: new Set(),
+        hasBlockAgenda: false,
+        isIneffective: false,
+        primaryAgenda: '',
       };
-      buckets.set(monthKey, bucket);
+
+      const seenEventIds = new Set<string>();
+      for (let d = 0; d < 7; d++) {
+        const dayDate = new Date(weekCursor.getTime());
+        dayDate.setUTCDate(dayDate.getUTCDate() + d);
+        const ymd = toYmdUtc(dayDate);
+        const wd = getIsoWeekday(dayDate);
+
+        if (schoolDaySet.has(wd)) {
+          entry.schoolDays += 1;
+          const matched = blockingEvents.filter((ev) => isDateInEvent(ymd, ev));
+          if (matched.length > 0) {
+            entry.blockedDays += 1;
+            matched.forEach((ev) => {
+              entry.eventTitles.add(ev.title);
+              if (!seenEventIds.has(ev.id)) {
+                seenEventIds.add(ev.id);
+                entry.blockedEvents.push(ev);
+              }
+              if (isBlockAgendaEvent(ev)) {
+                entry.hasBlockAgenda = true;
+              }
+            });
+          }
+        }
+      }
+
+      // Apply Kurikulum Merdeka rules (Rule 2 vs Rule 3)
+      const dayThreshold = Math.min(3, Math.ceil(activeDaysPerWeek * 0.6));
+      if (entry.hasBlockAgenda || entry.blockedDays >= dayThreshold) {
+        entry.isIneffective = true;
+        // Pick the most descriptive block event as primary agenda label
+        const preferred =
+          entry.blockedEvents.find((ev) => isBlockAgendaEvent(ev)) ||
+          entry.blockedEvents[0];
+        entry.primaryAgenda = (preferred?.title || 'Agenda Non-KBM').trim();
+      }
+
+      bucket.weeks.push(entry);
     }
 
-    bucket.calendarDays += 1;
-    const weekday = getIsoWeekday(cursor);
-    // Compute ISO Monday date as week key within this month
-    const monday = new Date(cursor.getTime());
-    monday.setUTCDate(monday.getUTCDate() - (weekday - 1));
-    const weekKey = toYmdUtc(monday);
+    weekCursor.setUTCDate(weekCursor.getUTCDate() + 7);
+  }
 
-    if (schoolDaySet.has(weekday)) {
-      let wb = bucket.weekBuckets.get(weekKey);
-      if (!wb) {
-        wb = { school: 0, blocked: 0 };
-        bucket.weekBuckets.set(weekKey, wb);
-      }
-      wb.school += 1;
-      bucket.schoolDays += 1;
-
-      const matched = blockingEvents.filter((ev) => isDateInEvent(ymd, ev));
-      if (matched.length > 0) {
-        wb.blocked += 1;
-        bucket.blockedDays += 1;
-        matched.forEach((ev) => bucket!.events.add(ev.title));
+  // Also count exact calendar days & school days per month within the semester range
+  const dayCursor = new Date(semesterStart.getTime());
+  while (dayCursor <= semesterEnd) {
+    const ymd = toYmdUtc(dayCursor);
+    const mk = ymd.slice(0, 7);
+    const bucket = buckets.get(mk);
+    if (bucket) {
+      bucket.calendarDays += 1;
+      const wd = getIsoWeekday(dayCursor);
+      if (schoolDaySet.has(wd)) {
+        bucket.schoolDays += 1;
+        const matched = blockingEvents.filter((ev) => isDateInEvent(ymd, ev));
+        if (matched.length > 0) {
+          bucket.blockedDays += 1;
+        }
       }
     }
-
-    cursor.setUTCDate(cursor.getUTCDate() + 1);
+    dayCursor.setUTCDate(dayCursor.getUTCDate() + 1);
   }
 
   const rows: EffectiveWeekMonthRow[] = [];
-  for (const bucket of Array.from(buckets.values()).sort((a, b) =>
-    a.monthKey.localeCompare(b.monthKey),
-  )) {
-    const effectiveDays = Math.max(0, bucket.schoolDays - bucket.blockedDays);
-    // Calendar weeks = weighted by active school days (rounded to 1 decimal or clean integer)
-    const calendarWeeks = Math.round((bucket.schoolDays / activeDaysPerWeek) * 10) / 10;
+  const shortHolidayNotes: EffectiveWeekShortHolidayNote[] = [];
+  const agendaGroups = new Map<string, { weekCount: number; monthWeekMap: Map<string, number[]> }>();
 
-    // Smart week-level check: a week is counted as ineffective only if >=60% of its scheduled school days
-    // in this month are blocked by events marked affectsEffectiveWeek
-    let fullIneffectiveCount = 0;
-    bucket.weekBuckets.forEach((wb) => {
-      if (wb.school > 0 && wb.blocked / wb.school >= 0.6) {
-        fullIneffectiveCount += Math.round((wb.school / activeDaysPerWeek) * 10) / 10;
+  const addToBreakdown = (agendaLabel: string, monthLabel: string, weekIndex: number, count: number) => {
+    if (count <= 0) return;
+    const key = agendaLabel.trim() || 'Agenda Non-KBM';
+    let grp = agendaGroups.get(key);
+    if (!grp) {
+      grp = { weekCount: 0, monthWeekMap: new Map() };
+      agendaGroups.set(key, grp);
+    }
+    grp.weekCount = round1(grp.weekCount + count);
+    if (weekIndex > 0) {
+      const list = grp.monthWeekMap.get(monthLabel) || [];
+      if (!list.includes(weekIndex)) list.push(weekIndex);
+      grp.monthWeekMap.set(monthLabel, list);
+    } else {
+      if (!grp.monthWeekMap.has(monthLabel)) grp.monthWeekMap.set(monthLabel, []);
+    }
+  };
+
+  let manualAdjustmentTotal = 0;
+  const manualAdjustmentMonths: string[] = [];
+  let hasManualMismatch = false;
+
+  for (const mk of monthKeys) {
+    const bucket = buckets.get(mk)!;
+    const monthLabel = formatMonthKeyIndo(mk);
+    const effectiveDays = Math.max(0, bucket.schoolDays - bucket.blockedDays);
+    const calendarWeeks = bucket.weeks.length; // exact integer weeks assigned to this month
+
+    let autoIneff = 0;
+    bucket.weeks.forEach((w) => {
+      if (calculationMode === 'week_based') {
+        if (w.isIneffective) {
+          autoIneff += 1;
+          w.eventTitles.forEach((t) => bucket.impactedEvents.add(t));
+          addToBreakdown(w.primaryAgenda, monthLabel, w.weekIndexInMonth, 1);
+        } else if (w.blockedDays > 0) {
+          const titles = Array.from(w.eventTitles);
+          titles.forEach((t) => bucket.shortHolidayEvents.add(t));
+          shortHolidayNotes.push({
+            monthKey: mk,
+            monthLabel,
+            weekIndex: w.weekIndexInMonth,
+            weekLabel: `Minggu ke-${w.weekIndexInMonth}`,
+            blockedDays: w.blockedDays,
+            eventTitles: titles,
+          });
+        }
+      } else {
+        // day_based: exact proportional deduction
+        if (w.blockedDays > 0) {
+          const frac = w.isIneffective && w.blockedDays >= Math.ceil(activeDaysPerWeek * 0.6)
+            ? 1
+            : round1(w.blockedDays / activeDaysPerWeek);
+          autoIneff = round1(autoIneff + frac);
+          const titles = Array.from(w.eventTitles);
+          titles.forEach((t) => bucket.impactedEvents.add(t));
+          const lbl = w.primaryAgenda || titles[0] || 'Libur Nasional / Non-KBM';
+          addToBreakdown(lbl, monthLabel, w.weekIndexInMonth, frac);
+          if (!w.isIneffective) {
+            shortHolidayNotes.push({
+              monthKey: mk,
+              monthLabel,
+              weekIndex: w.weekIndexInMonth,
+              weekLabel: `Minggu ke-${w.weekIndexInMonth}`,
+              blockedDays: w.blockedDays,
+              eventTitles: titles,
+            });
+          }
+        }
       }
     });
-    const autoIneffectiveWeeks = Math.min(
-      calendarWeeks,
-      Math.round(fullIneffectiveCount * 10) / 10,
-    );
-    const autoEffectiveWeeks = Math.max(
-      0,
-      Math.round((calendarWeeks - autoIneffectiveWeeks) * 10) / 10,
-    );
 
-    const ov = overrideMap.get(bucket.monthKey);
+    const autoIneffectiveWeeks = Math.min(calendarWeeks, round1(autoIneff));
+    const autoEffectiveWeeks = Math.max(0, round1(calendarWeeks - autoIneffectiveWeeks));
+
+    const ov = overrideMap.get(mk);
     const hasManualIneff =
       ov?.manualIneffectiveWeeks !== null &&
       ov?.manualIneffectiveWeeks !== undefined &&
@@ -323,21 +621,46 @@ export function calculateEffectiveWeeksFromCalendar(
       ov?.manualEffectiveWeeks !== undefined &&
       Number.isFinite(ov.manualEffectiveWeeks);
 
-    const ineffectiveWeeks = hasManualIneff
-      ? Math.max(0, Number(ov!.manualIneffectiveWeeks))
-      : autoIneffectiveWeeks;
-    const effectiveWeeks = hasManualEff
-      ? Math.max(0, Number(ov!.manualEffectiveWeeks))
-      : hasManualIneff
-        ? Math.max(0, Math.round((calendarWeeks - ineffectiveWeeks) * 10) / 10)
-        : autoEffectiveWeeks;
+    let ineffectiveWeeks = autoIneffectiveWeeks;
+    let effectiveWeeks = autoEffectiveWeeks;
 
-    const impactedEvents = Array.from(bucket.events);
-    const autoExplanation = `${bucket.schoolDays} hari belajar terjadwal (${activeDaysPerWeek} hari/minggu), ${bucket.blockedDays} hari terhalang agenda tidak efektif → ${effectiveDays} hari efektif. Minggu dianggap tidak efektif bila ≥60% hari belajarnya terhalang.`;
+    if (hasManualIneff && hasManualEff) {
+      ineffectiveWeeks = Math.max(0, Number(ov!.manualIneffectiveWeeks));
+      effectiveWeeks = Math.max(0, Number(ov!.manualEffectiveWeeks));
+      if (Math.abs(effectiveWeeks + ineffectiveWeeks - calendarWeeks) > 0.05) {
+        hasManualMismatch = true;
+      }
+    } else if (hasManualIneff) {
+      ineffectiveWeeks = Math.max(0, Math.min(calendarWeeks, Number(ov!.manualIneffectiveWeeks)));
+      effectiveWeeks = Math.max(0, round1(calendarWeeks - ineffectiveWeeks));
+    } else if (hasManualEff) {
+      effectiveWeeks = Math.max(0, Math.min(calendarWeeks, Number(ov!.manualEffectiveWeeks)));
+      ineffectiveWeeks = Math.max(0, round1(calendarWeeks - effectiveWeeks));
+    }
+
+    if (Math.abs(ineffectiveWeeks - autoIneffectiveWeeks) > 0.001) {
+      const delta = round1(ineffectiveWeeks - autoIneffectiveWeeks);
+      manualAdjustmentTotal = round1(manualAdjustmentTotal + delta);
+      manualAdjustmentMonths.push(`${monthLabel} (${delta > 0 ? `+${delta}` : delta} mg)`);
+    }
+
+    const impactedList = Array.from(bucket.impactedEvents);
+    const shortList = Array.from(bucket.shortHolidayEvents);
+
+    const autoNoteParts: string[] = [];
+    if (impactedList.length > 0) autoNoteParts.push(impactedList.join('; '));
+    if (shortList.length > 0) autoNoteParts.push(`Catatan libur singkat: ${shortList.join(', ')}`);
+    const defaultNote =
+      autoNoteParts.length > 0 ? autoNoteParts.join(' · ') : 'KBM efektif penuh';
+
+    const autoExplanation =
+      calculationMode === 'week_based'
+        ? `${calendarWeeks} minggu kalender (aturan mayoritas hari ISO 8601). Minggu berisi agenda blok non-KBM (libur semester/MPLS/STS/SAS/class meeting/rapor/ujian) atau ≥${Math.min(3, Math.ceil(activeDaysPerWeek * 0.6))} hari non-KBM dihitung Minggu Tidak Efektif. Libur singkat 1–2 hari tetap efektif & dicatat.`
+        : `${bucket.schoolDays} hari belajar terjadwal (${activeDaysPerWeek} hari/minggu), ${bucket.blockedDays} hari terhalang → ${effectiveDays} hari efektif.`;
 
     rows.push({
-      monthKey: bucket.monthKey,
-      monthLabel: formatMonthKeyIndo(bucket.monthKey),
+      monthKey: mk,
+      monthLabel,
       calendarDaysInRange: bucket.calendarDays,
       calendarWeeks,
       totalSchoolDays: bucket.schoolDays,
@@ -350,46 +673,135 @@ export function calculateEffectiveWeeksFromCalendar(
       isManualOverride: hasManualIneff || hasManualEff,
       jp: Math.round(effectiveWeeks * Math.max(0, jpPerWeek)),
       meetings: Math.round(effectiveWeeks * Math.max(0, meetingsPerWeek)),
-      impactedEvents,
+      impactedEvents: impactedList,
+      shortHolidayEvents: shortList,
       autoExplanation,
-      note:
-        ov?.note ||
-        (impactedEvents.length > 0 ? impactedEvents.join('; ') : 'Minggu belajar normal'),
+      note: ov?.note !== undefined && ov.note !== '' ? ov.note : defaultNote,
     });
   }
 
-  const totalCalendarWeeks = Math.round(rows.reduce((s, r) => s + r.calendarWeeks, 0) * 10) / 10;
-  const totalIneffectiveWeeks =
-    Math.round(rows.reduce((s, r) => s + r.ineffectiveWeeks, 0) * 10) / 10;
-  const totalEffectiveWeeks =
-    Math.round(rows.reduce((s, r) => s + r.effectiveWeeks, 0) * 10) / 10;
+  // Reconcile Tabel B breakdown strictly to totalIneffectiveWeeks
+  const totalCalendarWeeks = round1(rows.reduce((s, r) => s + r.calendarWeeks, 0));
+  const totalIneffectiveWeeks = round1(rows.reduce((s, r) => s + r.ineffectiveWeeks, 0));
+  const totalEffectiveWeeks = round1(rows.reduce((s, r) => s + r.effectiveWeeks, 0));
   const totalEffectiveDays = rows.reduce((s, r) => s + r.effectiveDays, 0);
-  const totalJp = rows.reduce((s, r) => s + r.jp, 0);
-  const totalMeetings = rows.reduce((s, r) => s + r.meetings, 0);
+  const expectedTotalJp = Math.round(totalEffectiveWeeks * Math.max(0, jpPerWeek));
+  const totalJp = expectedTotalJp;
+  const totalMeetings = Math.round(totalEffectiveWeeks * Math.max(0, meetingsPerWeek));
+
+  const ineffectiveBreakdown: EffectiveWeekIneffectiveItem[] = Array.from(
+    agendaGroups.entries(),
+  ).map(([label, grp]) => {
+    const details = Array.from(grp.monthWeekMap.entries())
+      .map(([mLabel, idxs]) =>
+        idxs.length > 0
+          ? `${mLabel} (Minggu ke-${idxs.sort((a, b) => a - b).join(', ke-')})`
+          : mLabel,
+      )
+      .join('; ');
+    return {
+      label,
+      weekCount: grp.weekCount,
+      monthWeekDetails: details,
+    };
+  });
+
+  if (Math.abs(manualAdjustmentTotal) > 0.001) {
+    ineffectiveBreakdown.push({
+      label: 'Penyesuaian Manual Guru',
+      weekCount: manualAdjustmentTotal,
+      monthWeekDetails: manualAdjustmentMonths.join('; '),
+    });
+  }
+
+  const totalBreakdownWeeks = round1(
+    ineffectiveBreakdown.reduce((s, item) => s + item.weekCount, 0),
+  );
 
   const holidayCountInRange = (calendar.events || []).filter(
     (e) =>
       e.category === 'libur' &&
-      e.endDate >= calendar.startDate &&
-      e.startDate <= calendar.endDate,
+      e.endDate >= toYmdUtc(semesterStart) &&
+      e.startDate <= toYmdUtc(semesterEnd),
   ).length;
   const assessmentEventCount = (calendar.events || []).filter(
     (e) =>
       (e.category === 'asesmen' || e.category === 'ujian') &&
-      e.endDate >= calendar.startDate &&
-      e.startDate <= calendar.endDate,
+      e.endDate >= toYmdUtc(semesterStart) &&
+      e.startDate <= toYmdUtc(semesterEnd),
   ).length;
+
+  const isWeekDiffExact =
+    Math.abs(totalCalendarWeeks - totalIneffectiveWeeks - totalEffectiveWeeks) < 0.05;
+  const isBreakdownExact = Math.abs(totalBreakdownWeeks - totalIneffectiveWeeks) < 0.05;
+  const isExactReconciled = isWeekDiffExact && isBreakdownExact && !hasManualMismatch;
+
+  const validationNotes: string[] = [];
+  if (shortHolidayNotes.length > 0) {
+    const summaryList = shortHolidayNotes
+      .map(
+        (n) =>
+          `${n.monthLabel} ${n.weekLabel} (terpotong ${n.blockedDays} hari: ${n.eventTitles.join(', ')})`,
+      )
+      .join('; ');
+    validationNotes.push(
+      calculationMode === 'week_based'
+        ? `Minggu terpotong libur singkat 1–2 hari (TETAP dihitung Minggu Efektif, mohon sesuaikan saat menyusun Promes): ${summaryList}.`
+        : `Minggu terpotong libur singkat 1–2 hari (sudah dipotong proporsional dalam mode berbasis hari): ${summaryList}.`,
+    );
+  } else {
+    validationNotes.push('Tidak ditemukan minggu yang terpotong libur singkat 1–2 hari pada kalender semester ini.');
+  }
+
+  if (isExactReconciled) {
+    validationNotes.push(
+      `Validasi Penjumlahan 100% Akurat: ${totalCalendarWeeks} − ${totalIneffectiveWeeks} = ${totalEffectiveWeeks} minggu efektif; Total JP = ${totalEffectiveWeeks} × ${jpPerWeek} JP = ${expectedTotalJp} JP; Total Tabel B = ${totalBreakdownWeeks} minggu.`,
+    );
+  } else {
+    validationNotes.push(
+      `Perhatian Rekonsiliasi: Periksa kembali koreksi manual bulanan agar Total Minggu (${totalCalendarWeeks}) − Minggu Tidak Efektif (${totalIneffectiveWeeks}) = Minggu Efektif (${totalEffectiveWeeks}) dan cocok dengan Tabel B (${totalBreakdownWeeks}).`,
+    );
+  }
+
+  const assumptions: string[] = [];
+  if (jpPerWeek <= 0) {
+    assumptions.push(
+      'Alokasi JP/Minggu belum diisi (0 JP). Isi kolom JP/Minggu sesuai struktur kurikulum agar Total JP Efektif terhitung tepat.',
+    );
+  }
+  if ((calendar.events || []).length === 0) {
+    assumptions.push(
+      'Kalender Pendidikan belum memiliki agenda/libur tercatat. Seluruh minggu diasumsikan efektif sampai agenda sekolah ditambahkan.',
+    );
+  } else if (assessmentEventCount === 0) {
+    assumptions.push(
+      'Jadwal asesmen (STS/SAS/Ujian) belum terdeteksi pada Kaldik semester ini. Tambahkan di Kalender Pendidikan atau sesuaikan manual bila diperlukan.',
+    );
+  }
+  if (rawStart > semesterStart || rawEnd < semesterEnd) {
+    assumptions.push(
+      `Rentang Kaldik (${formatDateIndo(calendar.startDate)} – ${formatDateIndo(calendar.endDate)}) lebih sempit dari rentang penuh kalender masehi (${formatDateIndo(toYmdUtc(semesterStart))} – ${formatDateIndo(toYmdUtc(semesterEnd))}); jumlah minggu tetap dihitung penuh per bulan sesuai kalender masehi.`,
+    );
+  }
 
   return {
     rows,
+    calculationMode,
     totalCalendarWeeks,
     totalIneffectiveWeeks,
     totalEffectiveWeeks,
     totalEffectiveDays,
     totalJp,
+    expectedTotalJp,
     totalMeetings,
     holidayCountInRange,
     assessmentEventCount,
+    ineffectiveBreakdown,
+    totalBreakdownWeeks,
+    shortHolidayNotes,
+    validationNotes,
+    assumptions,
+    isExactReconciled,
   };
 }
 
