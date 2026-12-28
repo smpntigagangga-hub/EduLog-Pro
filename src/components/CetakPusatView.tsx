@@ -139,6 +139,7 @@ interface CetakPusatViewProps {
   teachingSchedules: TeachingSchedule[];
   officialScheduleFiles: OfficialScheduleFile[];
   adminArchives: AdminArchiveItem[];
+  allClasses?: SchoolClass[];
   activeSemester?: Semester;
   onSemesterChange?: (sem: Semester) => void;
   notify: (type: 'success' | 'error' | 'info' | 'warning', msg: string) => void;
@@ -212,6 +213,7 @@ export function CetakPusatView({
   teachingSchedules,
   officialScheduleFiles,
   adminArchives,
+  allClasses,
   activeSemester,
   onSemesterChange,
   notify,
@@ -249,38 +251,49 @@ export function CetakPusatView({
     return 0;
   });
   const [protaJpPerWeekOverride, setProtaJpPerWeekOverride] = useState<number>(6);
-  const [protaSemesterFilter, setProtaSemesterFilter] = useState<ProtaSemesterFilter>(() => {
-    try {
-      const raw = localStorage.getItem(`edulog_prota_matrix_cfg_${user.uid}_${resolveSchoolId(user)}`);
-      if (raw) {
-        const parsed = JSON.parse(raw) as { matrixSemesterFilter?: ProtaSemesterFilter };
-        if (
-          parsed?.matrixSemesterFilter === 'Ganjil' ||
-          parsed?.matrixSemesterFilter === 'Genap' ||
-          parsed?.matrixSemesterFilter === '1 Tahun'
-        ) {
-          return parsed.matrixSemesterFilter;
-        }
-      }
-    } catch {
-      // ignore
-    }
-    return activeSemester || 'Genap';
-  });
+  const currentSemester: Semester = activeSemester || 'Genap';
+
+  const [protaSemesterFilter, setProtaSemesterFilter] = useState<ProtaSemesterFilter>(
+    () => activeSemester || 'Genap',
+  );
   const prevPropSemRef = useRef<Semester | undefined>(activeSemester);
   useEffect(() => {
     if (!activeSemester || prevPropSemRef.current === activeSemester) return;
     prevPropSemRef.current = activeSemester;
     setProtaSemesterFilter(activeSemester);
     const matchingCal = schoolCalendars.find((c) => c.semester === activeSemester);
-    if (matchingCal) setSelectedCalId(matchingCal.id);
+    setSelectedCalId(matchingCal?.id || '');
     const matchingEw = effectiveWeeks.find((e) => e.semester === activeSemester);
-    if (matchingEw) setSelectedEwId(matchingEw.id);
+    setSelectedEwId(matchingEw?.id || '');
     const matchingMap = tpAtpMappings.find(
       (m) => Array.isArray(m.matrixRows) && m.semester === activeSemester,
-    );
-    if (matchingMap) setSelectedMapId(matchingMap.id);
-  }, [activeSemester, schoolCalendars, effectiveWeeks, tpAtpMappings]);
+    ) || tpAtpMappings.find((m) => m.semester === activeSemester);
+    setSelectedMapId(matchingMap?.id || '');
+    const matchingRpp = lessonPlans.find((r) => !r.isArchived && r.semester === activeSemester);
+    setSelectedRppId(matchingRpp?.id || '');
+    const matchingSch = teachingSchedules.find((s) => s.semester === activeSemester);
+    setSelectedSchId(matchingSch?.id || '');
+    setScheduleFilterValue('ALL');
+  }, [activeSemester, schoolCalendars, effectiveWeeks, tpAtpMappings, lessonPlans, teachingSchedules]);
+
+  const handleSelectSemester = (sem: Semester) => {
+    prevPropSemRef.current = sem;
+    setProtaSemesterFilter(sem);
+    const matchingCal = schoolCalendars.find((c) => c.semester === sem);
+    setSelectedCalId(matchingCal?.id || '');
+    const matchingEw = effectiveWeeks.find((e) => e.semester === sem);
+    setSelectedEwId(matchingEw?.id || '');
+    const matchingMap = tpAtpMappings.find(
+      (m) => Array.isArray(m.matrixRows) && m.semester === sem,
+    ) || tpAtpMappings.find((m) => m.semester === sem);
+    setSelectedMapId(matchingMap?.id || '');
+    const matchingRpp = lessonPlans.find((r) => !r.isArchived && r.semester === sem);
+    setSelectedRppId(matchingRpp?.id || '');
+    const matchingSch = teachingSchedules.find((s) => s.semester === sem);
+    setSelectedSchId(matchingSch?.id || '');
+    setScheduleFilterValue('ALL');
+    onSemesterChange?.(sem);
+  };
   const [generatingPdf, setGeneratingPdf] = useState(false);
   const [pageRanges, setPageRanges] = useState<
     Array<{
@@ -338,21 +351,86 @@ export function CetakPusatView({
     }
   }, [selectedClassId, printClassId]);
 
-  const activeRpps = useMemo(() => lessonPlans.filter((r) => !r.isArchived), [lessonPlans]);
-  const activeCurriculum = useMemo(() => curriculumPlans.filter((c) => !c.isArchived), [curriculumPlans]);
-  const visibleCalendars = useMemo(
+  const classesById = useMemo(
+    () => new Map([...(allClasses || []), ...userClasses].map((c) => [c.id, c])),
+    [allClasses, userClasses],
+  );
+  const resolveTpSem = (tp: LearningObjective): Semester => {
+    if (tp.semester === 'Ganjil' || tp.semester === 'Genap') return tp.semester;
+    return classesById.get(tp.classId)?.semester || 'Genap';
+  };
+  const resolveGradeSem = (g: StudentGrade): Semester => {
+    if (g.id.endsWith('_ganjil')) return 'Ganjil';
+    if (g.id.endsWith('_genap')) return 'Genap';
+    return classesById.get(g.classId)?.semester || 'Genap';
+  };
+  const resolveAttSem = (a: AttendanceSheet): Semester => {
+    if (a.id.endsWith('_ganjil')) return 'Ganjil';
+    if (a.id.endsWith('_genap')) return 'Genap';
+    return classesById.get(a.classId)?.semester || 'Genap';
+  };
+  const resolveJrnSem = (j: TeachingJournal): Semester => {
+    if (j.id.endsWith('_ganjil')) return 'Ganjil';
+    if (j.id.endsWith('_genap')) return 'Genap';
+    return classesById.get(j.classId)?.semester || 'Genap';
+  };
+  const resolveBkCaseSem = (c: BkCase): Semester => {
+    if (c.id.endsWith('_ganjil')) return 'Ganjil';
+    if (c.id.endsWith('_genap')) return 'Genap';
+    return classesById.get(c.classId)?.semester || 'Genap';
+  };
+
+  // All document pools strictly scoped to currentSemester (Ganjil vs Genap)
+  const semesterTps = useMemo(
+    () => tps.filter((t) => resolveTpSem(t) === currentSemester),
+    [tps, classesById, currentSemester],
+  );
+  const semesterAttendanceSheets = useMemo(
+    () => attendanceSheets.filter((a) => resolveAttSem(a) === currentSemester),
+    [attendanceSheets, classesById, currentSemester],
+  );
+  const semesterBkCases = useMemo(
+    () => bkCases.filter((c) => resolveBkCaseSem(c) === currentSemester),
+    [bkCases, classesById, currentSemester],
+  );
+  const activeRpps = useMemo(
+    () => lessonPlans.filter((r) => !r.isArchived && r.semester === currentSemester),
+    [lessonPlans, currentSemester],
+  );
+  const activeCurriculum = useMemo(
+    () => curriculumPlans.filter((c) => !c.isArchived && c.semester === currentSemester),
+    [curriculumPlans, currentSemester],
+  );
+  const allVisibleCalendars = useMemo(
     () =>
       user.role === 'admin'
         ? schoolCalendars
         : schoolCalendars.filter((c) => c.status === 'published'),
     [schoolCalendars, user.role],
   );
+  const visibleCalendars = useMemo(
+    () => allVisibleCalendars.filter((c) => c.semester === currentSemester),
+    [allVisibleCalendars, currentSemester],
+  );
+  const semesterEffectiveWeeks = useMemo(
+    () => effectiveWeeks.filter((e) => e.semester === currentSemester),
+    [effectiveWeeks, currentSemester],
+  );
   const visibleSchedules = useMemo(
     () =>
-      user.role === 'admin'
+      (user.role === 'admin'
         ? teachingSchedules
-        : teachingSchedules.filter((s) => s.isOfficial && s.status === 'final'),
-    [teachingSchedules, user.role],
+        : teachingSchedules.filter((s) => s.isOfficial && s.status === 'final')
+      ).filter((s) => s.semester === currentSemester),
+    [teachingSchedules, user.role, currentSemester],
+  );
+  const semesterOfficialScheduleFiles = useMemo(
+    () => officialScheduleFiles.filter((f) => f.semester === currentSemester),
+    [officialScheduleFiles, currentSemester],
+  );
+  const semesterArchives = useMemo(
+    () => adminArchives.filter((a) => a.semester === currentSemester),
+    [adminArchives, currentSemester],
   );
 
   const targetClass = useMemo(
@@ -368,21 +446,26 @@ export function CetakPusatView({
     [students, targetClass],
   );
   const classTps = useMemo(
-    () => (targetClass ? tps.filter((t) => t.classId === targetClass.id) : []),
-    [tps, targetClass],
+    () => (targetClass ? semesterTps.filter((t) => t.classId === targetClass.id) : []),
+    [semesterTps, targetClass],
   );
   const classSheets = useMemo(
     () =>
       targetClass
-        ? attendanceSheets
+        ? semesterAttendanceSheets
             .filter((a) => a.classId === targetClass.id)
             .sort((a, b) => a.date.localeCompare(b.date))
         : [],
-    [attendanceSheets, targetClass],
+    [semesterAttendanceSheets, targetClass],
   );
   const classGrades = useMemo(
-    () => (targetClass ? grades.filter((g) => g.classId === targetClass.id) : []),
-    [grades, targetClass],
+    () =>
+      targetClass
+        ? grades.filter(
+            (g) => g.classId === targetClass.id && resolveGradeSem(g) === currentSemester,
+          )
+        : [],
+    [grades, targetClass, classesById, currentSemester],
   );
   const classGradeMap = useMemo(
     () => new Map(classGrades.map((g) => [g.studentId, g])),
@@ -392,10 +475,12 @@ export function CetakPusatView({
     () =>
       targetClass
         ? journals
-            .filter((j) => j.classId === targetClass.id)
+            .filter(
+              (j) => j.classId === targetClass.id && resolveJrnSem(j) === currentSemester,
+            )
             .sort((a, b) => a.date.localeCompare(b.date))
         : [],
-    [journals, targetClass],
+    [journals, targetClass, classesById, currentSemester],
   );
   const tpMap = useMemo(() => new Map(classTps.map((t) => [t.id, t])), [classTps]);
 
@@ -404,10 +489,10 @@ export function CetakPusatView({
     [visibleCalendars, selectedCalId],
   );
   const targetEw = useMemo(
-    () => effectiveWeeks.find((e) => e.id === selectedEwId) || effectiveWeeks[0] || null,
-    [effectiveWeeks, selectedEwId],
+    () => semesterEffectiveWeeks.find((e) => e.id === selectedEwId) || semesterEffectiveWeeks[0] || null,
+    [semesterEffectiveWeeks, selectedEwId],
   );
-  const sortedTpAtpMappings = useMemo(() => {
+  const sortedAllTpAtpMappings = useMemo(() => {
     const scoreDoc = (m: TpAtpMappingDoc): number => {
       const hasFilledMatrix =
         Array.isArray(m.matrixRows) &&
@@ -437,6 +522,19 @@ export function CetakPusatView({
       return (b.updatedAt || '').localeCompare(a.updatedAt || '');
     });
   }, [tpAtpMappings]);
+
+  const sortedTpAtpMappings = useMemo(
+    () => sortedAllTpAtpMappings.filter((m) => m.semester === currentSemester),
+    [sortedAllTpAtpMappings, currentSemester],
+  );
+
+  const protaSourceMappings = useMemo(
+    () =>
+      protaSemesterFilter === '1 Tahun'
+        ? sortedAllTpAtpMappings
+        : sortedAllTpAtpMappings.filter((m) => m.semester === protaSemesterFilter),
+    [sortedAllTpAtpMappings, protaSemesterFilter],
+  );
 
   const targetMapping = useMemo(
     () =>
@@ -536,8 +634,8 @@ export function CetakPusatView({
         defaultOrientation: 'portrait',
         defaultPaper: 'A4',
         icon: Calculator,
-        countLabel: `${effectiveWeeks.length} dokumen`,
-        available: effectiveWeeks.length > 0,
+        countLabel: `${semesterEffectiveWeeks.length} dokumen`,
+        available: semesterEffectiveWeeks.length > 0,
         roles: ['admin', 'guru'],
       },
       {
@@ -548,8 +646,12 @@ export function CetakPusatView({
         defaultOrientation: 'landscape',
         defaultPaper: 'F4',
         icon: TableProperties,
-        countLabel: `${tpAtpMappings.length + activeCurriculum.length} sumber TP–ATP`,
-        available: tpAtpMappings.length > 0 || activeCurriculum.length > 0,
+        countLabel: `${protaSourceMappings.length + (protaSemesterFilter === '1 Tahun' ? curriculumPlans.filter((c) => !c.isArchived).length : activeCurriculum.length)} sumber TP–ATP`,
+        available:
+          protaSourceMappings.length > 0 ||
+          (protaSemesterFilter === '1 Tahun'
+            ? curriculumPlans.some((c) => !c.isArchived)
+            : activeCurriculum.length > 0),
         roles: ['admin', 'guru'],
       },
       {
@@ -560,8 +662,8 @@ export function CetakPusatView({
         defaultOrientation: 'landscape',
         defaultPaper: 'A4',
         icon: BookMarked,
-        countLabel: `${tpAtpMappings.length + activeCurriculum.length} dokumen`,
-        available: tpAtpMappings.length > 0 || activeCurriculum.length > 0,
+        countLabel: `${sortedTpAtpMappings.length + activeCurriculum.length} dokumen`,
+        available: sortedTpAtpMappings.length > 0 || activeCurriculum.length > 0,
         roles: ['admin', 'guru'],
       },
       {
@@ -596,7 +698,7 @@ export function CetakPusatView({
         defaultOrientation: 'portrait',
         defaultPaper: 'A4',
         icon: FolderArchive,
-        countLabel: `${adminArchives.length} arsip tersimpan`,
+        countLabel: `${semesterArchives.length} arsip tersimpan`,
         available: true,
         roles: ['admin', 'guru'],
       },
@@ -608,7 +710,7 @@ export function CetakPusatView({
         defaultOrientation: 'landscape',
         defaultPaper: 'F4',
         icon: HeartHandshake,
-        countLabel: `${bkCases.length} catatan BK`,
+        countLabel: `${semesterBkCases.length} catatan BK`,
         available: true,
         roles: ['admin', 'bk'],
       },
@@ -633,13 +735,16 @@ export function CetakPusatView({
       classJournals.length,
       userClasses.length,
       visibleCalendars.length,
-      effectiveWeeks.length,
-      tpAtpMappings.length,
+      semesterEffectiveWeeks.length,
+      protaSourceMappings.length,
+      protaSemesterFilter,
+      curriculumPlans,
+      sortedTpAtpMappings.length,
       activeCurriculum.length,
       activeRpps.length,
       visibleSchedules.length,
-      adminArchives.length,
-      bkCases.length,
+      semesterArchives.length,
+      semesterBkCases.length,
       masterStudents.length,
     ],
   );
@@ -1027,6 +1132,7 @@ export function CetakPusatView({
     protaTargetJpOverride,
     protaJpPerWeekOverride,
     protaSemesterFilter,
+    currentSemester,
     materials,
     tps,
   ]);
@@ -1292,10 +1398,10 @@ export function CetakPusatView({
 
   const getDocumentHeader = (): { title: string; subtitle: string } => {
     const classSub = targetClass
-      ? `${targetClass.name} · ${targetClass.subject} · TA ${targetClass.academicYear} · Semester ${targetClass.semester}`
-      : '';
+      ? `${targetClass.name} · ${targetClass.subject} · TA ${targetClass.academicYear} · Semester ${currentSemester}`
+      : `Semester ${currentSemester}`;
     let title = activeItemMeta?.title.toUpperCase() || 'DOKUMEN CETAK';
-    let subtitle = `${user.fullName}`;
+    let subtitle = `${user.fullName} · Semester ${currentSemester}`;
 
     switch (activeDocKey) {
       case 'grades':
@@ -1319,54 +1425,53 @@ export function CetakPusatView({
         subtitle = classSub;
         break;
       case 'kalender':
-        title = targetCalendar
-          ? `KALENDER PENDIDIKAN SEMESTER ${targetCalendar.semester.toUpperCase()}`
-          : 'KALENDER PENDIDIKAN';
+        title = `KALENDER PENDIDIKAN SEMESTER ${currentSemester.toUpperCase()}`;
         subtitle = targetCalendar
           ? `TA ${targetCalendar.academicYear} · ${formatDateIndo(targetCalendar.startDate)} – ${formatDateIndo(targetCalendar.endDate)}`
-          : '';
+          : `Belum ada kalender Semester ${currentSemester}`;
         break;
       case 'minggu_efektif':
-        title = targetEw
-          ? `RINCIAN MINGGU EFEKTIF SEMESTER ${targetEw.semester.toUpperCase()}`
-          : 'RINCIAN MINGGU EFEKTIF';
+        title = `RINCIAN MINGGU EFEKTIF SEMESTER ${currentSemester.toUpperCase()}`;
         subtitle = targetEw
           ? `Mapel: ${targetEw.subject} · TA ${targetEw.academicYear} · ${targetEw.jpPerWeek} JP/Minggu`
-          : '';
+          : `Belum ada data Minggu Efektif Semester ${currentSemester}`;
         break;
-      case 'prota':
+      case 'prota': {
+        const semLabel =
+          protaSemesterFilter === '1 Tahun' ? '1 Tahun' : `Semester ${protaSemesterFilter}`;
         title = 'PROGRAM TAHUNAN (PROTA)';
         subtitle = targetMapping
-          ? `${targetMapping.subject} · Fase ${targetMapping.phase}${targetMapping.className ? ` · Kelas ${targetMapping.className}` : ''} · TA ${targetMapping.academicYear} · Semester ${targetMapping.semester}`
-          : `${user.subject || 'Mata Pelajaran'}`;
+          ? `${targetMapping.subject} · Fase ${targetMapping.phase}${targetMapping.className ? ` · Kelas ${targetMapping.className}` : ''} · TA ${targetMapping.academicYear} · ${semLabel}`
+          : `${user.subject || 'Mata Pelajaran'} · ${semLabel}`;
         break;
+      }
       case 'cp_tp_atp':
         title = 'PEMETAAN CP, TP, DAN ALUR TUJUAN PEMBELAJARAN (ATP)';
         subtitle = targetMapping
-          ? `${targetMapping.subject} · Fase ${targetMapping.phase}${targetMapping.className ? ` · Kelas ${targetMapping.className}` : ''} · TA ${targetMapping.academicYear} · Semester ${targetMapping.semester}`
-          : `${user.subject || 'Mata Pelajaran'}`;
+          ? `${targetMapping.subject} · Fase ${targetMapping.phase}${targetMapping.className ? ` · Kelas ${targetMapping.className}` : ''} · TA ${targetMapping.academicYear} · Semester ${currentSemester}`
+          : `${user.subject || 'Mata Pelajaran'} · Semester ${currentSemester}`;
         break;
       case 'rpp':
         title = 'RENCANA PELAKSANAAN PEMBELAJARAN (RPP/RPM)';
-        subtitle = targetRpp ? targetRpp.title : '';
+        subtitle = targetRpp ? `${targetRpp.title} · Semester ${currentSemester}` : `Semester ${currentSemester}`;
         break;
       case 'jadwal':
-        title = targetSchedule ? targetSchedule.title : 'JADWAL PELAJARAN';
+        title = targetSchedule ? targetSchedule.title : `JADWAL PELAJARAN SEMESTER ${currentSemester.toUpperCase()}`;
         subtitle = targetSchedule
           ? `TA ${targetSchedule.academicYear} · Semester ${targetSchedule.semester} · Tampilan: ${scheduleMode === 'per_guru' ? 'Per Guru' : scheduleMode === 'per_kelas' ? 'Per Kelas' : 'Keseluruhan'}${scheduleFilterValue !== 'ALL' ? ` (${scheduleFilterValue})` : ''}`
-          : '';
+          : `Semester ${currentSemester}`;
         break;
       case 'arsip_indeks':
-        title = 'DAFTAR INDEKS & ARSIP ADMINISTRASI GURU';
-        subtitle = `${user.fullName}${user.subject ? ` · ${user.subject}` : ''}`;
+        title = `DAFTAR INDEKS & ARSIP ADMINISTRASI GURU (SEMESTER ${currentSemester.toUpperCase()})`;
+        subtitle = `${user.fullName}${user.subject ? ` · ${user.subject}` : ''} · Semester ${currentSemester}`;
         break;
       case 'bk_cases':
-        title = 'LAPORAN KASUS & PEMBINAAN BIMBINGAN KONSELING';
-        subtitle = `${user.schoolName} · Filter Kelas: ${bkClassFilter === 'ALL' ? 'Seluruh Kelas' : bkClassFilter}`;
+        title = `LAPORAN KASUS & PEMBINAAN BIMBINGAN KONSELING (SEMESTER ${currentSemester.toUpperCase()})`;
+        subtitle = `${user.schoolName} · Filter Kelas: ${bkClassFilter === 'ALL' ? 'Seluruh Kelas' : bkClassFilter} · Semester ${currentSemester}`;
         break;
       case 'bk_attendance':
-        title = 'REKAPITULASI KEHADIRAN SISWA (BIMBINGAN KONSELING)';
-        subtitle = `${user.schoolName} · Filter Kelas: ${bkClassFilter === 'ALL' ? 'Seluruh Kelas' : bkClassFilter}`;
+        title = `REKAPITULASI KEHADIRAN SISWA (BK · SEMESTER ${currentSemester.toUpperCase()})`;
+        subtitle = `${user.schoolName} · Filter Kelas: ${bkClassFilter === 'ALL' ? 'Seluruh Kelas' : bkClassFilter} · Semester ${currentSemester}`;
         break;
     }
 
@@ -1596,7 +1701,7 @@ export function CetakPusatView({
         {classJournals.length === 0 ? (
           <tr>
             <td colSpan={7} style={{ ...tdStyle, textAlign: 'center' }}>
-              Belum ada entri jurnal untuk kelas ini.
+              Belum ada entri jurnal Semester {currentSemester} untuk kelas ini.
             </td>
           </tr>
         ) : (
@@ -1683,7 +1788,7 @@ export function CetakPusatView({
   };
 
   const renderCalendarContent = (): ReactNode => {
-    if (!targetCalendar) return <p style={{ fontSize: '11px', color: '#64748b' }}>Belum ada kalender pendidikan.</p>;
+    if (!targetCalendar) return <p style={{ fontSize: '11px', color: '#64748b' }}>Belum ada kalender pendidikan untuk Semester {currentSemester}.</p>;
     const sorted = [...(targetCalendar.events || [])].sort((a, b) => a.startDate.localeCompare(b.startDate));
     return (
       <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
@@ -1728,10 +1833,10 @@ export function CetakPusatView({
   };
 
   const renderEffectiveWeeksContent = (): ReactNode => {
-    if (!targetEw) return <p style={{ fontSize: '11px', color: '#64748b' }}>Belum ada dokumen Minggu Efektif.</p>;
+    if (!targetEw) return <p style={{ fontSize: '11px', color: '#64748b' }}>Belum ada dokumen Minggu Efektif untuk Semester {currentSemester}.</p>;
     const cal =
-      visibleCalendars.find((c) => c.id === targetEw.calendarId) ||
-      visibleCalendars.find(
+      allVisibleCalendars.find((c) => c.id === targetEw.calendarId) ||
+      allVisibleCalendars.find(
         (c) => c.academicYear === targetEw.academicYear && c.semester === targetEw.semester,
       ) ||
       visibleCalendars[0] ||
@@ -1904,7 +2009,7 @@ export function CetakPusatView({
 
   const renderCpTpAtpContent = (): ReactNode => {
     const materialMap = new Map(materials.map((m) => [m.id, m]));
-    const tpById = new Map(tps.map((t) => [t.id, t]));
+    const tpById = new Map(semesterTps.map((t) => [t.id, t]));
 
     type NormalizedMatrixRow = {
       key: string;
@@ -1925,7 +2030,7 @@ export function CetakPusatView({
     let metaPhase = user.educationLevel === 'SD' ? 'C' : user.educationLevel === 'SMP' ? 'D' : 'E';
     let metaClassName = '';
     let metaAcademicYear = targetClass?.academicYear || '2026/2027';
-    let metaSemester = targetClass?.semester || 'Genap';
+    let metaSemester: Semester = currentSemester;
     let metaUpdatedAt = getTodayYmd();
 
     if (targetMapping) {
@@ -1946,7 +2051,7 @@ export function CetakPusatView({
 
           const excluded = new Set(row.excludedTpIds || []);
           const tpTexts: string[] = [];
-          getActiveTpsForMatrixRow(row, tps).forEach((tp) => pushUnique(tpTexts, tp.description));
+          getActiveTpsForMatrixRow(row, semesterTps).forEach((tp) => pushUnique(tpTexts, tp.description));
           (row.selectedTpIds || []).forEach((id) => {
             if (excluded.has(id)) return;
             const found = tpById.get(id);
@@ -2059,7 +2164,7 @@ export function CetakPusatView({
         const phaseLower = (c.phase || '').trim().toLowerCase();
         const elementLower = (c.element || c.title || '').trim().toLowerCase();
 
-        const matchedTps = tps.filter((tp) => {
+        const matchedTps = semesterTps.filter((tp) => {
           if (tp.cpId && tp.cpId === c.id) return true;
           const sameSubject =
             !subjectLower || !tp.subject || tp.subject.trim().toLowerCase() === subjectLower;
@@ -2125,7 +2230,7 @@ export function CetakPusatView({
     if (displayRows.length === 0) {
       return (
         <p style={{ fontSize: '11px', color: '#64748b' }}>
-          Belum ada dokumen CP–TP–ATP tersimpan.
+          Belum ada dokumen CP–TP–ATP tersimpan untuk Semester {currentSemester}.
         </p>
       );
     }
@@ -2283,10 +2388,10 @@ export function CetakPusatView({
       // ignore
     }
 
-    const sem =
+    const sem: Semester =
       protaSemesterFilter === 'Ganjil' || protaSemesterFilter === 'Genap'
         ? protaSemesterFilter
-        : targetMapping?.semester || targetEw?.semester || targetClass?.semester || 'Genap';
+        : currentSemester;
     const matchingEw =
       effectiveWeeks.find(
         (e) =>
@@ -2294,10 +2399,10 @@ export function CetakPusatView({
           (!targetMapping?.subject ||
             e.subject.trim().toLowerCase() === targetMapping.subject.trim().toLowerCase()),
       ) ||
-      targetEw ||
+      effectiveWeeks.find((e) => e.semester === sem) ||
       null;
     const matchingCal =
-      visibleCalendars.find((c) => c.semester === sem) || targetCalendar || null;
+      allVisibleCalendars.find((c) => c.semester === sem) || null;
 
     const rpeCalc =
       matchingEw && matchingCal
@@ -2331,9 +2436,15 @@ export function CetakPusatView({
 
     const matrix = buildProtaMatrixFromMapping({
       mapping: null,
-      allMappings: sortedTpAtpMappings,
-      curriculumPlans: activeCurriculum,
-      tps,
+      allMappings: sortedAllTpAtpMappings,
+      curriculumPlans:
+        protaSemesterFilter === '1 Tahun'
+          ? curriculumPlans.filter((c) => !c.isArchived)
+          : curriculumPlans.filter((c) => !c.isArchived && c.semester === protaSemesterFilter),
+      tps:
+        protaSemesterFilter === '1 Tahun'
+          ? tps
+          : tps.filter((t) => resolveTpSem(t) === protaSemesterFilter),
       materials,
       totalEffectiveJp,
       jpOverrides: protaTargetJpOverride > 0 && protaTargetJpOverride !== savedManualTarget ? {} : savedOverrides,
@@ -2596,7 +2707,7 @@ export function CetakPusatView({
   };
 
   const renderRppContent = (): ReactNode => {
-    if (!targetRpp) return <p style={{ fontSize: '11px', color: '#64748b' }}>Belum ada dokumen RPP/RPM aktif.</p>;
+    if (!targetRpp) return <p style={{ fontSize: '11px', color: '#64748b' }}>Belum ada dokumen RPP/RPM aktif untuk Semester {currentSemester}.</p>;
     const rpm = targetRpp.rpmData || {};
     const design = rpm.learningDesign;
     const exp = rpm.learningExperience;
@@ -3447,7 +3558,7 @@ export function CetakPusatView({
   };
 
   const renderScheduleContent = (): ReactNode => {
-    if (!targetSchedule) return <p style={{ fontSize: '11px', color: '#64748b' }}>Belum ada jadwal pelajaran yang diterbitkan.</p>;
+    if (!targetSchedule) return <p style={{ fontSize: '11px', color: '#64748b' }}>Belum ada jadwal pelajaran Semester {currentSemester} yang diterbitkan.</p>;
     const sorted = [...targetSchedule.slots].sort((a, b) =>
       a.dayOfWeek !== b.dayOfWeek
         ? a.dayOfWeek - b.dayOfWeek
@@ -3538,11 +3649,11 @@ export function CetakPusatView({
   const renderArchiveIndexContent = (): ReactNode => {
     const items = [
       { label: 'Kalender Pendidikan', count: visibleCalendars.length },
-      { label: 'Rincian Minggu Efektif', count: effectiveWeeks.length },
-      { label: 'CP & ATP', count: activeCurriculum.length + tpAtpMappings.length },
+      { label: 'Rincian Minggu Efektif', count: semesterEffectiveWeeks.length },
+      { label: 'CP & ATP', count: activeCurriculum.length + sortedTpAtpMappings.length },
       { label: 'RPP / RPM Modular Aktif', count: activeRpps.length },
-      { label: 'Jadwal Pelajaran & Dokumen Resmi', count: visibleSchedules.length + officialScheduleFiles.length },
-      { label: 'Arsip Tersimpan', count: adminArchives.length },
+      { label: 'Jadwal Pelajaran & Dokumen Resmi', count: visibleSchedules.length + semesterOfficialScheduleFiles.length },
+      { label: 'Arsip Tersimpan', count: semesterArchives.length },
     ];
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
@@ -3550,7 +3661,7 @@ export function CetakPusatView({
           <thead>
             <tr>
               <th style={{ ...thStyle, width: '34px', textAlign: 'center' }}>No</th>
-              <th style={{ ...thStyle, textAlign: 'left' }}>Komponen Administrasi</th>
+              <th style={{ ...thStyle, textAlign: 'left' }}>Komponen Administrasi (Semester {currentSemester})</th>
               <th style={{ ...thStyle, width: '90px', textAlign: 'center' }}>Jumlah</th>
               <th style={{ ...thStyle, width: '110px', textAlign: 'center' }}>Status</th>
             </tr>
@@ -3569,10 +3680,10 @@ export function CetakPusatView({
           </tbody>
         </table>
 
-        {adminArchives.length > 0 && (
+        {semesterArchives.length > 0 && (
           <div className="cetak-paper-section">
             <div style={{ fontWeight: 700, fontSize: densityStyle.fontSize, marginBottom: '4px' }}>
-              Daftar Dokumen Arsip Tersimpan
+              Daftar Dokumen Arsip Tersimpan (Semester {currentSemester})
             </div>
             <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
               <thead>
@@ -3585,7 +3696,7 @@ export function CetakPusatView({
                 </tr>
               </thead>
               <tbody>
-                {adminArchives.slice(0, 50).map((a, idx) => (
+                {semesterArchives.slice(0, 50).map((a, idx) => (
                   <tr key={a.id}>
                     <td style={{ ...tdStyle, textAlign: 'center' }}>{idx + 1}</td>
                     <td style={{ ...tdStyle, textAlign: 'center' }}>{a.docType.toUpperCase()}</td>
@@ -3603,7 +3714,7 @@ export function CetakPusatView({
   };
 
   const renderBkCasesContent = (): ReactNode => {
-    const filtered = bkCases.filter((c) => (bkClassFilter === 'ALL' ? true : c.className === bkClassFilter));
+    const filtered = semesterBkCases.filter((c) => (bkClassFilter === 'ALL' ? true : c.className === bkClassFilter));
     return (
       <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
         <thead>
@@ -3620,7 +3731,9 @@ export function CetakPusatView({
         <tbody>
           {filtered.length === 0 ? (
             <tr>
-              <td colSpan={7} style={{ ...tdStyle, textAlign: 'center' }}>Belum ada laporan BK.</td>
+              <td colSpan={7} style={{ ...tdStyle, textAlign: 'center' }}>
+                Belum ada laporan BK untuk Semester {currentSemester}.
+              </td>
             </tr>
           ) : (
             filtered.map((c, idx) => (
@@ -3677,7 +3790,7 @@ export function CetakPusatView({
               let S = 0;
               let I = 0;
               let A = 0;
-              for (const sh of attendanceSheets) {
+              for (const sh of semesterAttendanceSheets) {
                 for (const id of matchingIds) {
                   const code = sh.records[id];
                   if (code === 'H') H += 1;
@@ -3822,6 +3935,24 @@ export function CetakPusatView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+              {(['Ganjil', 'Genap'] as Semester[]).map((sem) => (
+                <button
+                  key={sem}
+                  type="button"
+                  onClick={() => handleSelectSemester(sem)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                    currentSemester === sem
+                      ? sem === 'Ganjil'
+                        ? 'bg-sky-600 text-white shadow-xs'
+                        : 'bg-indigo-600 text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700/70'
+                  }`}
+                >
+                  {sem}
+                </button>
+              ))}
+            </div>
             <button
               type="button"
               onClick={resetSettings}
@@ -3901,17 +4032,17 @@ export function CetakPusatView({
               </div>
             )}
 
-            {activeDocKey === 'minggu_efektif' && effectiveWeeks.length > 0 && (
+            {activeDocKey === 'minggu_efektif' && semesterEffectiveWeeks.length > 0 && (
               <div className="space-y-1">
                 <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                  Pilih Rincian Minggu Efektif
+                  Pilih Rincian Minggu Efektif (Semester {currentSemester})
                 </label>
                 <select
                   value={targetEw?.id || ''}
                   onChange={(e) => setSelectedEwId(e.target.value)}
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
                 >
-                  {effectiveWeeks.map((e) => (
+                  {semesterEffectiveWeeks.map((e) => (
                     <option key={e.id} value={e.id}>
                       {e.subject} · TA {e.academicYear} ({e.semester})
                     </option>
@@ -3920,31 +4051,33 @@ export function CetakPusatView({
               </div>
             )}
 
-            {(activeDocKey === 'cp_tp_atp' || activeDocKey === 'prota') && sortedTpAtpMappings.length > 0 && (
+            {(activeDocKey === 'cp_tp_atp' || activeDocKey === 'prota') && (
               <div className="space-y-2">
-                <div className="space-y-1">
-                  <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                    {activeDocKey === 'prota'
-                      ? 'Sumber Matriks CP–TP–ATP untuk Prota'
-                      : 'Pilih Dokumen CP–TP–ATP'}
-                  </label>
-                  <select
-                    value={targetMapping?.id || ''}
-                    onChange={(e) => setSelectedMapId(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
-                  >
-                    {sortedTpAtpMappings.map((m) => {
-                      const isMatrix = Array.isArray(m.matrixRows) && m.matrixRows.length > 0;
-                      const labelKind = isMatrix ? 'Matriks 5 Kolom' : 'Pemetaan TP–ATP';
-                      const clsSuffix = m.className ? ` · ${m.className}` : '';
-                      return (
-                        <option key={m.id} value={m.id}>
-                          [{labelKind}] {m.subject} · Fase {m.phase}{clsSuffix} ({m.academicYear} · {m.semester})
-                        </option>
-                      );
-                    })}
-                  </select>
-                </div>
+                {(activeDocKey === 'prota' ? protaSourceMappings : sortedTpAtpMappings).length > 0 && (
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                      {activeDocKey === 'prota'
+                        ? 'Sumber Matriks CP–TP–ATP untuk Prota'
+                        : `Pilih Dokumen CP–TP–ATP (Semester ${currentSemester})`}
+                    </label>
+                    <select
+                      value={targetMapping?.id || ''}
+                      onChange={(e) => setSelectedMapId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                    >
+                      {(activeDocKey === 'prota' ? protaSourceMappings : sortedTpAtpMappings).map((m) => {
+                        const isMatrix = Array.isArray(m.matrixRows) && m.matrixRows.length > 0;
+                        const labelKind = isMatrix ? 'Matriks 5 Kolom' : 'Pemetaan TP–ATP';
+                        const clsSuffix = m.className ? ` · ${m.className}` : '';
+                        return (
+                          <option key={m.id} value={m.id}>
+                            [{labelKind}] {m.subject} · Fase {m.phase}{clsSuffix} ({m.academicYear} · {m.semester})
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                )}
 
                 {activeDocKey === 'prota' && (
                   <div className="space-y-2 pt-1">
@@ -4791,14 +4924,37 @@ export function CetakPusatView({
           </p>
         </div>
 
-        <div className="relative w-full lg:w-72 shrink-0">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Cari dokumen yang akan dicetak..."
-            className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm"
-          />
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="inline-flex items-center p-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+            {(['Ganjil', 'Genap'] as Semester[]).map((sem) => {
+              const active = currentSemester === sem;
+              return (
+                <button
+                  key={sem}
+                  type="button"
+                  onClick={() => handleSelectSemester(sem)}
+                  className={`px-3 py-1.5 rounded-md text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? sem === 'Ganjil'
+                        ? 'bg-sky-600 text-white shadow-xs'
+                        : 'bg-indigo-600 text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700/70'
+                  }`}
+                >
+                  Semester {sem}
+                </button>
+              );
+            })}
+          </div>
+          <div className="relative w-full sm:w-64">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Cari dokumen yang akan dicetak..."
+              className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm"
+            />
+          </div>
         </div>
       </div>
 

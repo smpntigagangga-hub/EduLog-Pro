@@ -3993,6 +3993,7 @@ function EduLogApp() {
             teachingSchedules={visibleSchedules}
             officialScheduleFiles={visibleOfficialScheduleFiles}
             adminArchives={userArchives}
+            allClasses={snapshot.classes || []}
             activeSemester={activeSemester}
             onSemesterChange={handleSemesterChange}
             notify={notify}
@@ -4022,6 +4023,7 @@ function EduLogApp() {
             user={currentUser}
             snapshot={snapshot}
             activeSemester={activeSemester}
+            onSemesterChange={handleSemesterChange}
             onSaveAssignedClasses={(classNames) =>
               handleUpdateBkAssignedClasses(currentUser.uid, classNames)
             }

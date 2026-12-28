@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   ResponsiveContainer,
   BarChart,
@@ -60,6 +60,7 @@ interface BkViewProps {
   user: UserProfile;
   snapshot: AppDataSnapshot;
   activeSemester?: Semester;
+  onSemesterChange?: (sem: Semester) => void;
   onSaveAssignedClasses: (classNames: string[]) => Promise<void>;
   onSaveBkCase: (item: BkCase) => Promise<void>;
   onDeleteBkCase: (id: string) => Promise<void>;
@@ -77,11 +78,18 @@ export function BkView({
   user,
   snapshot,
   activeSemester,
+  onSemesterChange,
   onSaveAssignedClasses,
   onSaveBkCase,
   onDeleteBkCase,
   notify,
 }: BkViewProps) {
+  const [localSemester, setLocalSemester] = useState<Semester>(activeSemester || 'Genap');
+  const currentSemester: Semester = activeSemester || localSemester;
+  const handleSelectSemester = (sem: Semester) => {
+    setLocalSemester(sem);
+    onSemesterChange?.(sem);
+  };
   const savedAssigned = useMemo(
     () => (user.assignedClassNames || []).map((n) => n.trim()).filter(Boolean),
     [user.assignedClassNames],
@@ -117,6 +125,27 @@ export function BkView({
   const masterClasses = snapshot.masterClasses || [];
   const masterStudents = snapshot.masterStudents || [];
   const bkCases = snapshot.bkCases || [];
+
+  const classById = useMemo(
+    () => new Map(snapshot.classes.map((c) => [c.id, c])),
+    [snapshot.classes],
+  );
+  const resolveAttendanceSem = (sheet: { id: string; classId: string }): Semester => {
+    if (sheet.id.endsWith('_ganjil')) return 'Ganjil';
+    if (sheet.id.endsWith('_genap')) return 'Genap';
+    return classById.get(sheet.classId)?.semester || 'Genap';
+  };
+  const resolveBkCaseSem = (item: { id: string; classId: string }): Semester => {
+    if (item.id.endsWith('_ganjil')) return 'Ganjil';
+    if (item.id.endsWith('_genap')) return 'Genap';
+    return classById.get(item.classId)?.semester || 'Genap';
+  };
+
+  // Close open case modal when switching semester so entries never cross semesters
+  useEffect(() => {
+    setCaseModalOpen(false);
+    setEditingCase(null);
+  }, [currentSemester]);
 
   // Build unified class list from masterClasses + any extra class names created by teachers
   const classOptions = useMemo(() => {
@@ -158,9 +187,8 @@ export function BkView({
       ? classFilter
       : 'SEMUA';
 
-  // Aggregate school-wide attendance per student across all teacher classes
+  // Aggregate school-wide attendance per student across all teacher classes (strictly for currentSemester)
   const aggregatedRows = useMemo<BkAttendanceRow[]>(() => {
-    const classById = new Map(snapshot.classes.map((c) => [c.id, c]));
     const masterClassById = new Map(masterClasses.map((mc) => [mc.id, mc]));
 
     // Map unified studentKey -> row accumulator
@@ -229,8 +257,9 @@ export function BkView({
         }
       });
 
-    // Fold attendance sheets inside selected date range (deduplicating same student+date by highest severity)
+    // Fold attendance sheets strictly for currentSemester inside selected date range (deduplicating same student+date by highest severity)
     snapshot.attendance.forEach((sheet) => {
+      if (resolveAttendanceSem(sheet) !== currentSemester) return;
       if (rangeStart && sheet.date < rangeStart) return;
       if (rangeEnd && sheet.date > rangeEnd) return;
       Object.entries(sheet.records || {}).forEach(([stuId, code]) => {
@@ -295,7 +324,7 @@ export function BkView({
       if (cmpClass !== 0) return cmpClass;
       return compareStudentNames(a, b);
     });
-  }, [snapshot.classes, snapshot.students, snapshot.attendance, masterClasses, masterStudents, rangeStart, rangeEnd]);
+  }, [snapshot.classes, snapshot.students, snapshot.attendance, masterClasses, masterStudents, rangeStart, rangeEnd, currentSemester, classById]);
 
   // Rows within active BK scope (assigned classes vs all school classes)
   const scopedRows = useMemo(() => {
@@ -337,13 +366,14 @@ export function BkView({
     [classScopedRows],
   );
 
-  // Cases filtered by active scope (assigned classes vs all)
+  // Cases filtered strictly by currentSemester and active scope (assigned classes vs all)
   const scopedCases = useMemo(() => {
+    const semCases = bkCases.filter((c) => resolveBkCaseSem(c) === currentSemester);
     if (effectiveScopeMode === 'assigned') {
-      return bkCases.filter((c) => assignedSet.has(c.className.trim().toLowerCase()));
+      return semCases.filter((c) => assignedSet.has(c.className.trim().toLowerCase()));
     }
-    return bkCases;
-  }, [bkCases, effectiveScopeMode, assignedSet]);
+    return semCases;
+  }, [bkCases, effectiveScopeMode, assignedSet, currentSemester, classById]);
 
   const filteredCases = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -482,7 +512,7 @@ export function BkView({
           ? 'kelas_binaan'
           : 'semua_kelas';
     downloadCsvFile(
-      `rekap_kehadiran_bk_${suffix}.csv`,
+      `rekap_kehadiran_bk_${currentSemester}_${suffix}.csv`,
       ['Kelas', 'NIS', 'Nama Siswa', 'L/P', 'Hadir', 'Sakit', 'Izin', 'Alpa', 'Persentase (%)', 'Catatan Terakhir'],
       filteredRows.map((r) => [
         r.className,
@@ -497,7 +527,7 @@ export function BkView({
         r.lastNote,
       ]),
     );
-    notify('success', 'Rekap kehadiran BK berhasil diekspor ke CSV.');
+    notify('success', `Rekap kehadiran BK Semester ${currentSemester} berhasil diekspor ke CSV.`);
   };
 
   const openNewCase = (row?: BkAttendanceRow) => {
@@ -563,7 +593,7 @@ export function BkView({
           updatedAt: now,
         }
       : {
-          id: createSafeId('bkcase'),
+          id: `${createSafeId('bkcase')}_${currentSemester.toLowerCase()}`,
           studentId: stu!.studentId,
           studentName: stu!.name,
           studentNis: stu!.nis,
@@ -596,6 +626,22 @@ export function BkView({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="inline-flex items-center p-1 rounded-xl bg-white/15 border border-white/25">
+            {(['Ganjil', 'Genap'] as Semester[]).map((sem) => (
+              <button
+                key={sem}
+                type="button"
+                onClick={() => handleSelectSemester(sem)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                  currentSemester === sem
+                    ? 'bg-white text-indigo-700 shadow-sm'
+                    : 'text-white/90 hover:bg-white/15'
+                }`}
+              >
+                Semester {sem}
+              </button>
+            ))}
+          </div>
           <button
             onClick={handleExportCsv}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 text-white text-xs font-semibold cursor-pointer"
@@ -624,17 +670,15 @@ export function BkView({
               <span className="font-display text-sm font-bold text-slate-900 dark:text-white">
                 {user.role === 'admin' ? 'Cakupan Kelas BK' : 'Kelas Binaan Saya'}
               </span>
-              {activeSemester && (
-                <span
-                  className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
-                    activeSemester === 'Ganjil'
-                      ? 'bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300'
-                      : 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                  }`}
-                >
-                  Semester {activeSemester}
-                </span>
-              )}
+              <span
+                className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                  currentSemester === 'Ganjil'
+                    ? 'bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300'
+                    : 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                }`}
+              >
+                Semester {currentSemester}
+              </span>
               {savedAssigned.length > 0 ? (
                 <span className="text-xs font-semibold text-indigo-700 dark:text-indigo-300 tabular-nums">
                   {savedAssigned.length} dari {classOptions.length} kelas dipilih
@@ -1157,7 +1201,7 @@ export function BkView({
 
           {filteredCases.length === 0 ? (
             <div className="p-10 text-center text-sm text-slate-500">
-              Belum ada catatan konseling BK pada filter ini.
+              Belum ada catatan konseling BK untuk Semester {currentSemester} pada filter ini.
             </div>
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
