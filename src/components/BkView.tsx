@@ -34,6 +34,7 @@ import {
   type BkCase,
   type BkCaseCategory,
   type BkCaseStatus,
+  type Semester,
   type UserProfile,
 } from '../types/edulog';
 
@@ -58,6 +59,7 @@ export interface BkAttendanceRow {
 interface BkViewProps {
   user: UserProfile;
   snapshot: AppDataSnapshot;
+  activeSemester?: Semester;
   onSaveAssignedClasses: (classNames: string[]) => Promise<void>;
   onSaveBkCase: (item: BkCase) => Promise<void>;
   onDeleteBkCase: (id: string) => Promise<void>;
@@ -74,6 +76,7 @@ const SEVERITY: Record<AttendanceCode, number> = {
 export function BkView({
   user,
   snapshot,
+  activeSemester,
   onSaveAssignedClasses,
   onSaveBkCase,
   onDeleteBkCase,
@@ -621,6 +624,17 @@ export function BkView({
               <span className="font-display text-sm font-bold text-slate-900 dark:text-white">
                 {user.role === 'admin' ? 'Cakupan Kelas BK' : 'Kelas Binaan Saya'}
               </span>
+              {activeSemester && (
+                <span
+                  className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                    activeSemester === 'Ganjil'
+                      ? 'bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300'
+                      : 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                  }`}
+                >
+                  Semester {activeSemester}
+                </span>
+              )}
               {savedAssigned.length > 0 ? (
                 <span className="text-xs font-semibold text-indigo-700 dark:text-indigo-300 tabular-nums">
                   {savedAssigned.length} dari {classOptions.length} kelas dipilih

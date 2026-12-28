@@ -19,6 +19,7 @@ import {
 import type {
   LearningObjective,
   SchoolClass,
+  Semester,
   Student,
   StudentGrade,
   UserProfile,
@@ -27,6 +28,7 @@ import type {
 interface RapotViewProps {
   user: UserProfile;
   activeClass: SchoolClass | null;
+  activeSemester?: Semester;
   students: Student[];
   tps: LearningObjective[];
   grades: StudentGrade[];
@@ -83,6 +85,7 @@ function saveRapotPrefs(classId: string, prefs: RapotPrefs): void {
 export function RapotView({
   user,
   activeClass,
+  activeSemester,
   students,
   tps,
   grades,
@@ -384,7 +387,7 @@ export function RapotView({
             Nilai Rapot · {activeClass.name}
           </h2>
           <p className="text-xs sm:text-sm text-emerald-50/90 max-w-2xl">
-            {activeClass.subject} · Semester {activeClass.semester} {activeClass.academicYear} · Rumus Nilai Akhir:{' '}
+            {activeClass.subject} · Semester {activeSemester || activeClass.semester} {activeClass.academicYear} · Rumus Nilai Akhir:{' '}
             <strong>(Rata-rata TP + Rata-rata UH + STS + SAS) ÷ 4</strong>
           </p>
         </div>

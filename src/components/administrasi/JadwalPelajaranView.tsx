@@ -60,6 +60,8 @@ interface JadwalPelajaranViewProps {
   officialScheduleFiles?: OfficialScheduleFile[];
   activeCalendar: SchoolCalendar | null;
   defaultSubject: string;
+  activeSemester?: Semester;
+  onSemesterChange?: (sem: Semester) => void;
   onSaveSchedule: (schedule: TeachingSchedule, summary: string) => Promise<void>;
   onDeleteSchedule: (id: string) => Promise<void>;
   onUploadOfficialFile?: (params: {
@@ -87,6 +89,8 @@ export function JadwalPelajaranView({
   officialScheduleFiles = [],
   activeCalendar,
   defaultSubject,
+  activeSemester,
+  onSemesterChange,
   onSaveSchedule,
   onDeleteSchedule,
   onUploadOfficialFile,
@@ -98,9 +102,13 @@ export function JadwalPelajaranView({
   const schoolId = resolveSchoolId(user);
   const fileRef = useRef<HTMLInputElement>(null);
   const officialFileInputRef = useRef<HTMLInputElement>(null);
+  const [localSemester, setLocalSemester] = useState<Semester>(
+    activeCalendar?.semester || 'Ganjil',
+  );
+  const currentSemester: Semester = activeSemester || localSemester;
 
   // Non-admins (Guru Mapel & BK) can only view published official schedules
-  const sortedSchedules = useMemo(() => {
+  const allVisibleSchedules = useMemo(() => {
     const visible = isAdmin
       ? schedules
       : schedules.filter((s) => s.isOfficial && s.status === 'final');
@@ -109,6 +117,20 @@ export function JadwalPelajaranView({
       return b.updatedAt.localeCompare(a.updatedAt);
     });
   }, [schedules, isAdmin]);
+
+  const sortedSchedules = useMemo(
+    () => allVisibleSchedules.filter((s) => s.semester === currentSemester),
+    [allVisibleSchedules, currentSemester],
+  );
+
+  const ganjilSchedCount = useMemo(
+    () => allVisibleSchedules.filter((s) => s.semester === 'Ganjil').length,
+    [allVisibleSchedules],
+  );
+  const genapSchedCount = useMemo(
+    () => allVisibleSchedules.filter((s) => s.semester === 'Genap').length,
+    [allVisibleSchedules],
+  );
 
   const [selectedId, setSelectedId] = useState<string>(sortedSchedules[0]?.id || '');
   const activeSchedule =
@@ -127,7 +149,7 @@ export function JadwalPelajaranView({
   const [upFile, setUpFile] = useState<File | null>(null);
   const [upTitle, setUpTitle] = useState('');
   const [upYear, setUpYear] = useState(activeCalendar?.academicYear || '2026/2027');
-  const [upSemester, setUpSemester] = useState<Semester>(activeCalendar?.semester || 'Ganjil');
+  const [upSemester, setUpSemester] = useState<Semester>(currentSemester);
   const [upPublish, setUpPublish] = useState(true);
   const [upSaving, setUpSaving] = useState(false);
   const [confirmDeleteFileId, setConfirmDeleteFileId] = useState<string | null>(null);
@@ -141,11 +163,21 @@ export function JadwalPelajaranView({
 
   const visibleOfficialFiles = useMemo(() => {
     const scoped = officialScheduleFiles.filter(
-      (f) => (f.schoolId || schoolId) === schoolId,
+      (f) => (f.schoolId || schoolId) === schoolId && f.semester === currentSemester,
     );
     const list = isAdmin ? scoped : scoped.filter((f) => f.isPublished);
     return [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  }, [officialScheduleFiles, isAdmin, schoolId]);
+  }, [officialScheduleFiles, isAdmin, schoolId, currentSemester]);
+
+  const handleSelectSemester = (sem: Semester) => {
+    setLocalSemester(sem);
+    onSemesterChange?.(sem);
+    setUpSemester(sem);
+    setSelectedClass('ALL');
+    setSelectedTeacher('ALL');
+    const first = allVisibleSchedules.find((s) => s.semester === sem);
+    setSelectedId(first?.id || '');
+  };
 
   const resolveOfficialFileUrl = async (
     fileDoc: OfficialScheduleFile,
@@ -221,9 +253,9 @@ export function JadwalPelajaranView({
 
   const openOfficialUploadModal = () => {
     setUpFile(null);
-    setUpTitle(`Jadwal Resmi Sekolah ${activeCalendar?.academicYear || '2026/2027'}`);
+    setUpTitle(`Jadwal Resmi Sekolah ${activeCalendar?.academicYear || '2026/2027'} (${currentSemester})`);
     setUpYear(activeCalendar?.academicYear || '2026/2027');
-    setUpSemester(activeCalendar?.semester || 'Ganjil');
+    setUpSemester(currentSemester);
     setUpPublish(true);
     setUploadModalOpen(true);
   };
@@ -442,9 +474,9 @@ export function JadwalPelajaranView({
   const openNewSchedule = () => {
     if (!isAdmin) return;
     setEditingMeta(false);
-    setSTitle(`Jadwal Resmi Sekolah ${activeCalendar?.academicYear || '2026/2027'}`);
+    setSTitle(`Jadwal Resmi Sekolah ${activeCalendar?.academicYear || '2026/2027'} (${currentSemester})`);
     setSYear(activeCalendar?.academicYear || '2026/2027');
-    setSSemester(activeCalendar?.semester || 'Ganjil');
+    setSSemester(currentSemester);
     setSBreaks('09:30–09:45, 12:00–12:30');
     setSStatus('draft');
     setSchedModalOpen(true);
@@ -831,6 +863,44 @@ export function JadwalPelajaranView({
               ? 'Buat jadwal otomatis dengan Prompt AI (dibagi menjadi Keseluruhan, Per Guru, Per Kelas) atau unggah file Jadwal Resmi Sekolah untuk diunduh Guru & BK.'
               : 'Lihat dan unduh jadwal pelajaran resmi sekolah (dokumen resmi maupun jadwal per guru / per kelas) yang diterbitkan oleh Admin.'}
           </p>
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+              {([
+                { sem: 'Ganjil' as Semester, count: ganjilSchedCount },
+                { sem: 'Genap' as Semester, count: genapSchedCount },
+              ]).map(({ sem, count }) => {
+                const active = currentSemester === sem;
+                return (
+                  <button
+                    key={sem}
+                    type="button"
+                    onClick={() => handleSelectSemester(sem)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700/70'
+                    }`}
+                  >
+                    <span>Semester {sem}</span>
+                    <span
+                      className={`text-[10px] px-1.5 py-0.5 rounded-full font-semibold ${
+                        active
+                          ? 'bg-white/20 text-white'
+                          : 'bg-slate-200/80 dark:bg-slate-700 text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {(currentSemester === 'Ganjil' ? ganjilSchedCount : genapSchedCount) === 0 && (
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
+                Belum ada jadwal untuk Semester {currentSemester}.
+              </span>
+            )}
+          </div>
         </div>
 
         {isAdmin ? (
@@ -1060,13 +1130,13 @@ export function JadwalPelajaranView({
           <Clock className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
           <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
             {isAdmin
-              ? 'Belum ada jadwal pelajaran resmi sekolah'
-              : 'Belum ada jadwal pelajaran yang diterbitkan Admin'}
+              ? `Belum ada jadwal pelajaran resmi untuk Semester ${currentSemester}`
+              : `Belum ada jadwal pelajaran Semester ${currentSemester} yang diterbitkan Admin`}
           </p>
           <p className="text-xs text-slate-500 max-w-md mx-auto">
             {isAdmin
-              ? 'Klik "Unggah Prompt Jadwal AI" untuk membuat jadwal otomatis (dibagi menjadi Keseluruhan, Per Guru, dan Per Kelas), atau klik "Unggah Jadwal Resmi Sekolah" untuk membagikan file asli.'
-              : 'Admin sekolah belum menerbitkan jadwal interaktif. Anda tetap dapat mengunduh file pada bagian Dokumen Jadwal Resmi Sekolah di atas jika sudah tersedia.'}
+              ? `Klik "Unggah Prompt Jadwal AI" untuk membuat jadwal otomatis Semester ${currentSemester}, atau klik "Unggah Jadwal Resmi Sekolah" untuk membagikan file asli.`
+              : `Admin sekolah belum menerbitkan jadwal interaktif untuk Semester ${currentSemester}. Anda tetap dapat mengunduh file pada bagian Dokumen Jadwal Resmi Sekolah di atas jika sudah tersedia.`}
           </p>
         </div>
       ) : (

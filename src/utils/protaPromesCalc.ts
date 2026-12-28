@@ -1407,6 +1407,12 @@ export async function exportProtaPromesExcel(params: {
 
 export type ProtaSemesterFilter = 'Ganjil' | 'Genap' | '1 Tahun';
 
+export interface ProtaAtpMergeGroup {
+  id: string;
+  memberKeys: string[]; // >= 2 ATP step keys merged into one shared JP allocation
+  label?: string;
+}
+
 export interface ProtaMatrixAtpStep {
   key: string;
   number: number;
@@ -1415,6 +1421,22 @@ export interface ProtaMatrixAtpStep {
   tierLabel: 'Pengenalan / Awal' | 'Pemahaman / Klasifikasi' | 'Analisis / Evaluasi' | 'Praktik / Produk';
   jp: number;
   semester: Semester;
+  mergeGroupId?: string;
+  isMergePrimary?: boolean;
+  mergedCount?: number;
+  mergedNumbers?: number[];
+  mergedMemberKeys?: string[];
+  mergedTexts?: string[];
+  mergedLabel?: string;
+}
+
+export function formatMergedAtpNumbers(nums: number[]): string {
+  const unique = Array.from(new Set(nums)).sort((a, b) => a - b);
+  if (unique.length === 0) return '';
+  if (unique.length === 1) return String(unique[0]);
+  const isContiguous = unique.every((n, i) => i === 0 || n === unique[i - 1] + 1);
+  if (isContiguous) return `${unique[0]}–${unique[unique.length - 1]}`;
+  return unique.join(', ');
 }
 
 export interface ProtaMatrixRow {
@@ -1538,6 +1560,7 @@ export function buildProtaMatrixFromMapping(params: {
   totalEffectiveJp: number;
   jpOverrides?: Record<string, number>;
   semesterOverrides?: Record<string, Semester>;
+  atpMergeGroups?: ProtaAtpMergeGroup[];
   semesterFilter?: ProtaSemesterFilter;
   fallbackSubject?: string;
   fallbackPhase?: string;
@@ -1554,6 +1577,7 @@ export function buildProtaMatrixFromMapping(params: {
     totalEffectiveJp,
     jpOverrides = {},
     semesterOverrides = {},
+    atpMergeGroups = [],
     semesterFilter = '1 Tahun',
   } = params;
 
@@ -1802,8 +1826,57 @@ export function buildProtaMatrixFromMapping(params: {
     });
   });
 
+  // Resolve valid ATP merge groups (each step key can belong to at most one group with >= 2 valid members).
+  const flatByKey = new Map(flatMeta.map((f) => [f.key, f]));
+  const flatOrderMap = new Map(flatMeta.map((f, idx) => [f.key, idx]));
+  const keyToGroupId = new Map<string, string>();
+  const resolvedGroups = new Map<
+    string,
+    {
+      id: string;
+      memberKeys: string[];
+      primaryKey: string;
+      members: typeof flatMeta;
+      mergedNumbers: number[];
+      mergedTexts: string[];
+      mergedLabel: string;
+      semester: Semester;
+      weight: number;
+    }
+  >();
+
+  atpMergeGroups.forEach((g) => {
+    if (!g?.id || !Array.isArray(g.memberKeys)) return;
+    const validKeys = Array.from(new Set(g.memberKeys))
+      .filter((k) => flatByKey.has(k) && !keyToGroupId.has(k))
+      .sort((a, b) => (flatOrderMap.get(a) ?? 0) - (flatOrderMap.get(b) ?? 0));
+    if (validKeys.length < 2) return;
+    const members = validKeys.map((k) => flatByKey.get(k)!);
+    const primary = members[0];
+    const groupSem: Semester = semesterOverrides[g.id] || primary.semester;
+    // Sync semester across all members of the group so they always move together
+    members.forEach((m) => {
+      m.semester = groupSem;
+      keyToGroupId.set(m.key, g.id);
+    });
+    const mergedNumbers = members.map((m) => m.stepIdx + 1);
+    const mergedLabel = g.label?.trim() || formatMergedAtpNumbers(mergedNumbers);
+    const maxWeight = Math.max(...members.map((m) => m.weight));
+    resolvedGroups.set(g.id, {
+      id: g.id,
+      memberKeys: validKeys,
+      primaryKey: primary.key,
+      members,
+      mergedNumbers,
+      mergedTexts: members.map((m) => m.text),
+      mergedLabel,
+      semester: groupSem,
+      weight: maxWeight,
+    });
+  });
+
   // Allocate proportional JP separately per semester pool when targetTotalJp applies,
-  // or across the active pool so sums match 100% accurately.
+  // treating each merged ATP group as ONE single allocation unit (never double-counted).
   const activePool =
     semesterFilter === '1 Tahun'
       ? flatMeta
@@ -1814,11 +1887,24 @@ export function buildProtaMatrixFromMapping(params: {
 
   const autoAllocMap = new Map<string, number>();
   const allocPool = (pool: typeof flatMeta, quota: number) => {
+    const seenGroups = new Set<string>();
+    const units: Array<{ unitKey: string; weight: number }> = [];
+    pool.forEach((f) => {
+      const gid = keyToGroupId.get(f.key);
+      if (gid) {
+        if (seenGroups.has(gid)) return;
+        seenGroups.add(gid);
+        const grp = resolvedGroups.get(gid);
+        if (grp) units.push({ unitKey: grp.id, weight: grp.weight });
+      } else {
+        units.push({ unitKey: f.key, weight: f.weight });
+      }
+    });
     const vals = allocateJpProportionally(
-      pool.map((f) => f.weight),
+      units.map((u) => u.weight),
       Math.max(0, Math.round(quota)),
     );
-    pool.forEach((f, i) => autoAllocMap.set(f.key, vals[i] ?? 0));
+    units.forEach((u, i) => autoAllocMap.set(u.unitKey, vals[i] ?? 0));
   };
 
   if (semesterFilter === '1 Tahun') {
@@ -1830,21 +1916,50 @@ export function buildProtaMatrixFromMapping(params: {
   const stepsByRow = new Map<number, ProtaMatrixAtpStep[]>();
   flatMeta.forEach((f) => {
     if (semesterFilter !== '1 Tahun' && f.semester !== semesterFilter) return;
-    const override = jpOverrides[f.key];
-    const jpVal =
-      typeof override === 'number' && Number.isFinite(override) && override >= 0
-        ? Math.round(override)
-        : autoAllocMap.get(f.key) ?? 0;
+    const gid = keyToGroupId.get(f.key);
+    const grp = gid ? resolvedGroups.get(gid) : undefined;
     const list = stepsByRow.get(f.rowIdx) || [];
-    list.push({
-      key: f.key,
-      number: f.stepIdx + 1,
-      text: f.text,
-      weight: f.weight,
-      tierLabel: f.tierLabel,
-      jp: jpVal,
-      semester: f.semester,
-    });
+
+    if (grp) {
+      const isPrimary = f.key === grp.primaryKey;
+      const override = jpOverrides[grp.id] ?? jpOverrides[grp.primaryKey];
+      const groupJp =
+        typeof override === 'number' && Number.isFinite(override) && override >= 0
+          ? Math.round(override)
+          : autoAllocMap.get(grp.id) ?? 0;
+      list.push({
+        key: f.key,
+        number: f.stepIdx + 1,
+        text: f.text,
+        weight: f.weight,
+        tierLabel: f.tierLabel,
+        jp: isPrimary ? groupJp : 0,
+        semester: grp.semester,
+        mergeGroupId: grp.id,
+        isMergePrimary: isPrimary,
+        mergedCount: grp.members.length,
+        mergedNumbers: grp.mergedNumbers,
+        mergedMemberKeys: grp.memberKeys,
+        mergedTexts: isPrimary ? grp.mergedTexts : undefined,
+        mergedLabel: grp.mergedLabel,
+      });
+    } else {
+      const override = jpOverrides[f.key];
+      const jpVal =
+        typeof override === 'number' && Number.isFinite(override) && override >= 0
+          ? Math.round(override)
+          : autoAllocMap.get(f.key) ?? 0;
+      list.push({
+        key: f.key,
+        number: f.stepIdx + 1,
+        text: f.text,
+        weight: f.weight,
+        tierLabel: f.tierLabel,
+        jp: jpVal,
+        semester: f.semester,
+        isMergePrimary: true,
+      });
+    }
     stepsByRow.set(f.rowIdx, list);
   });
 
@@ -1858,7 +1973,11 @@ export function buildProtaMatrixFromMapping(params: {
     const includeEmptyRow =
       hasNoSourceAtp && (semesterFilter === '1 Tahun' || r.sourceSemester === semesterFilter);
     if (atpSteps.length === 0 && !includeEmptyRow) return;
-    const rowTotalJp = atpSteps.reduce((s, st) => s + st.jp, 0);
+    // Sum strictly over primary steps so merged ATP groups are never double-counted
+    const rowTotalJp = atpSteps.reduce(
+      (s, st) => s + (st.isMergePrimary === false ? 0 : st.jp),
+      0,
+    );
     const materialGroupLabel =
       r.materialNames.length > 0 ? r.materialNames.join(', ').toUpperCase() : 'UMUM';
     rows.push({
@@ -1896,11 +2015,19 @@ export function buildProtaMatrixFromMapping(params: {
   const targetTotalJp = Math.max(0, Math.round(totalEffectiveJp));
 
   const ganjilTotalJp = rows.reduce(
-    (s, r) => s + r.atpSteps.filter((st) => st.semester === 'Ganjil').reduce((a, b) => a + b.jp, 0),
+    (s, r) =>
+      s +
+      r.atpSteps
+        .filter((st) => st.semester === 'Ganjil' && st.isMergePrimary !== false)
+        .reduce((a, b) => a + b.jp, 0),
     0,
   );
   const genapTotalJp = rows.reduce(
-    (s, r) => s + r.atpSteps.filter((st) => st.semester === 'Genap').reduce((a, b) => a + b.jp, 0),
+    (s, r) =>
+      s +
+      r.atpSteps
+        .filter((st) => st.semester === 'Genap' && st.isMergePrimary !== false)
+        .reduce((a, b) => a + b.jp, 0),
     0,
   );
 
@@ -1925,8 +2052,8 @@ export function buildProtaMatrixFromMapping(params: {
 }
 
 /**
- * Converts every single ATP point from Matriks Prota into its own full row
- * for Promes (1 ATP point = 1 complete row), filtered by semester.
+ * Converts every single ATP point (or merged ATP group = 1 combined row)
+ * from Matriks Prota into its own full row for Promes, filtered by semester.
  */
 export function buildPromesItemsFromProtaMatrix(
   matrix: ProtaMatrixResult,
@@ -1937,6 +2064,31 @@ export function buildPromesItemsFromProtaMatrix(
     const matLabel = row.materialNames.join(', ');
     row.atpSteps.forEach((st) => {
       if (st.semester !== semester) return;
+      if (st.isMergePrimary === false) return;
+      const isMerged = Boolean(st.mergeGroupId && (st.mergedCount || 0) > 1);
+      if (isMerged && st.mergedTexts && st.mergedNumbers) {
+        const combinedText = st.mergedTexts
+          .map((t, i) => `${st.mergedNumbers![i]}. ${(t || '').trim()}`)
+          .join(' | ');
+        const labelRange = st.mergedLabel || formatMergedAtpNumbers(st.mergedNumbers);
+        const headerCode = [
+          row.element,
+          matLabel ? `· ${matLabel}` : '',
+          `(Gabung ATP ${labelRange})`,
+        ]
+          .filter(Boolean)
+          .join(' ');
+        out.push({
+          id: st.mergeGroupId!,
+          semester,
+          code: headerCode,
+          materialScope: combinedText,
+          atpDescription: combinedText,
+          jp: st.jp,
+          note: `Gabung ${st.mergedCount} ATP`,
+        });
+        return;
+      }
       const cleanText = (st.text || '').trim();
       if (!cleanText || cleanText === '-') return;
       const headerCode = [row.element, matLabel ? `· ${matLabel}` : '', `(ATP ${st.number})`]
@@ -2006,12 +2158,29 @@ export function buildProtaMatrixMarkdown(params: {
         : '-';
     const jpMd =
       row.atpSteps.length > 0
-        ? row.atpSteps.map((st) => `${st.number}. **${st.jp} JP**`).join('<br>') +
-          `<br>*(Subtotal: ${row.rowTotalJp} JP)*`
+        ? row.atpSteps
+            .map((st) => {
+              if (st.mergeGroupId && st.isMergePrimary === false) {
+                return `${st.number}. *ikut ATP ${st.mergedNumbers?.[0] ?? ''}*`;
+              }
+              if (st.mergeGroupId && (st.mergedCount || 0) > 1) {
+                return `ATP ${st.mergedLabel || st.number}. **${st.jp} JP** *(Gabung)*`;
+              }
+              return `${st.number}. **${st.jp} JP**`;
+            })
+            .join('<br>') + `<br>*(Subtotal: ${row.rowTotalJp} JP)*`
         : '-';
     const semMd =
       row.atpSteps.length > 0
-        ? row.atpSteps.map((st) => `${st.number}. ${st.semester}`).join('<br>')
+        ? row.atpSteps
+            .map((st) =>
+              st.mergeGroupId && st.isMergePrimary === false
+                ? `${st.number}. *ikut ATP ${st.mergedNumbers?.[0] ?? ''}*`
+                : st.mergeGroupId && (st.mergedCount || 0) > 1
+                  ? `ATP ${st.mergedLabel || st.number}. ${st.semester}`
+                  : `${st.number}. ${st.semester}`,
+            )
+            .join('<br>')
         : '-';
     const matMd = row.materialNames.length > 0 ? row.materialNames.map(esc).join('<br>') : '-';
 

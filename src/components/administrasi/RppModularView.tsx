@@ -106,6 +106,8 @@ interface RppModularViewProps {
   effectiveWeeks: EffectiveWeekPlan[];
   lessonPlans: LessonPlan[];
   activeCalendar: SchoolCalendar | null;
+  activeSemester?: Semester;
+  onSemesterChange?: (sem: Semester) => void;
   onSaveRpp: (
     rpp: LessonPlan,
     summary: string,
@@ -148,6 +150,8 @@ export function RppModularView({
   effectiveWeeks,
   lessonPlans,
   activeCalendar,
+  activeSemester,
+  onSemesterChange,
   onSaveRpp,
   onDeleteRpp,
   onArchiveRpp,
@@ -158,6 +162,15 @@ export function RppModularView({
   notify,
 }: RppModularViewProps) {
   const [viewMode, setViewMode] = useState<'dashboard' | 'editor'>('dashboard');
+  const [semesterFilter, setSemesterFilter] = useState<'Ganjil' | 'Genap' | 'ALL'>(
+    activeSemester || 'ALL',
+  );
+  const prevPropSemRef = useRef<Semester | undefined>(activeSemester);
+  useEffect(() => {
+    if (!activeSemester || prevPropSemRef.current === activeSemester) return;
+    prevPropSemRef.current = activeSemester;
+    setSemesterFilter(activeSemester);
+  }, [activeSemester]);
   const [activeStage, setActiveStage] = useState<StageKey>('source');
   const [draft, setDraft] = useState<LessonPlan | null>(null);
   const [isEditingMap, setIsEditingMap] = useState<Record<string, boolean>>({});
@@ -278,6 +291,21 @@ export function RppModularView({
     );
   }, [lessonPlans, localDraftPlans]);
 
+  const semesterCounts = useMemo(() => {
+    let ganjil = 0;
+    let genap = 0;
+    for (const p of dashboardLessonPlans) {
+      if (p.semester === 'Genap') genap += 1;
+      else ganjil += 1;
+    }
+    return { ganjil, genap, total: dashboardLessonPlans.length };
+  }, [dashboardLessonPlans]);
+
+  const filteredDashboardLessonPlans = useMemo(() => {
+    if (semesterFilter === 'ALL') return dashboardLessonPlans;
+    return dashboardLessonPlans.filter((p) => (p.semester || 'Ganjil') === semesterFilter);
+  }, [dashboardLessonPlans, semesterFilter]);
+
   // Keep open draft's Google Drive metadata synchronized when parent updates lessonPlans
   useEffect(() => {
     if (!draft) return;
@@ -327,7 +355,12 @@ export function RppModularView({
     const now = new Date().toISOString();
     const initialGrade: GradeLevel = extractGradeLevel(activeClass?.name) || 'VII';
     const academicYear = activeCalendar?.academicYear || activeClass?.academicYear || '2025/2026';
-    const semester: Semester = activeCalendar?.semester || activeClass?.semester || 'Ganjil';
+    const semester: Semester =
+      (semesterFilter === 'Ganjil' || semesterFilter === 'Genap' ? semesterFilter : undefined) ||
+      activeSemester ||
+      activeCalendar?.semester ||
+      activeClass?.semester ||
+      'Ganjil';
     const phase = resolvePhaseFromGradeLevel(initialGrade);
     const defaultSubject = user.subject || activeClass?.subject || 'Belum Dipilih';
     const jpCount = 2;
@@ -366,7 +399,7 @@ export function RppModularView({
         totalMinutes,
       }),
     };
-  }, [activeCalendar, activeClass, defaultMinutesPerJp, user]);
+  }, [activeCalendar, activeClass, activeSemester, defaultMinutesPerJp, semesterFilter, user]);
 
   const openEditor = useCallback(
     (plan: LessonPlan, initialStage: StageKey = 'source') => {
@@ -1222,16 +1255,69 @@ export function RppModularView({
 
   if (viewMode === 'dashboard' || !draft) {
     return (
-      <RppDashboard
-        lessonPlans={dashboardLessonPlans}
-        onCreateNew={() => openEditor(createNewDraft(), 'source')}
-        onEdit={(plan) => openEditor(plan, 'source')}
-        onPreview={(plan) => openEditor(plan, 'preview')}
-        onDuplicateNextMeeting={(plan) => void handleDuplicateNextMeeting(plan)}
-        onArchive={(plan) => void onArchiveRpp(plan)}
-        onSaveTemplate={(plan) => void onSaveTemplateFromRpp(plan)}
-        onDelete={(id) => void onDeleteRpp(id)}
-      />
+      <div className="space-y-4">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              Filter Semester RPP:
+            </span>
+            <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+              {([
+                { key: 'Ganjil' as const, label: 'Ganjil', count: semesterCounts.ganjil },
+                { key: 'Genap' as const, label: 'Genap', count: semesterCounts.genap },
+                { key: 'ALL' as const, label: 'Semua', count: semesterCounts.total },
+              ]).map((opt) => {
+                const active = semesterFilter === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => {
+                      setSemesterFilter(opt.key);
+                      if (opt.key === 'Ganjil' || opt.key === 'Genap') {
+                        prevPropSemRef.current = opt.key;
+                        onSemesterChange?.(opt.key);
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700/70'
+                    }`}
+                  >
+                    <span>{opt.label}</span>
+                    <span
+                      className={`text-[10px] px-1.5 py-0.5 rounded-full font-semibold ${
+                        active
+                          ? 'bg-white/20 text-white'
+                          : 'bg-slate-200/80 dark:bg-slate-700 text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {opt.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          {semesterFilter !== 'ALL' && (
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              Menampilkan {filteredDashboardLessonPlans.length} dari {semesterCounts.total} RPP/RPM · Draf baru otomatis Semester <strong>{semesterFilter}</strong>
+            </span>
+          )}
+        </div>
+
+        <RppDashboard
+          lessonPlans={filteredDashboardLessonPlans}
+          onCreateNew={() => openEditor(createNewDraft(), 'source')}
+          onEdit={(plan) => openEditor(plan, 'source')}
+          onPreview={(plan) => openEditor(plan, 'preview')}
+          onDuplicateNextMeeting={(plan) => void handleDuplicateNextMeeting(plan)}
+          onArchive={(plan) => void onArchiveRpp(plan)}
+          onSaveTemplate={(plan) => void onSaveTemplateFromRpp(plan)}
+          onDelete={(id) => void onDeleteRpp(id)}
+        />
+      </div>
     );
   }
 

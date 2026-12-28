@@ -27,7 +27,7 @@ import {
   Activity,
   RotateCcw,
 } from 'lucide-react';
-import type { NavTab, SchoolClass, UserProfile } from '../types/edulog';
+import type { NavTab, SchoolClass, Semester, UserProfile } from '../types/edulog';
 
 interface LayoutShellProps {
   user: UserProfile;
@@ -35,6 +35,8 @@ interface LayoutShellProps {
   online: boolean;
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
+  activeSemester: Semester;
+  onSemesterChange: (sem: Semester) => void;
   classes: SchoolClass[];
   selectedClassId: string;
   onSelectClassId: (id: string) => void;
@@ -193,6 +195,8 @@ export function LayoutShell({
   online,
   activeTab,
   onSelectTab,
+  activeSemester,
+  onSemesterChange,
   classes,
   selectedClassId,
   onSelectClassId,
@@ -205,6 +209,12 @@ export function LayoutShell({
   const [collapsed, setCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [fabOpen, setFabOpen] = useState(false);
+
+  const orderedClasses = [...classes].sort((a, b) => {
+    const aMatch = a.semester === activeSemester ? 0 : 1;
+    const bMatch = b.semester === activeSemester ? 0 : 1;
+    return aMatch - bMatch || a.name.localeCompare(b.name, 'id');
+  });
 
   const visibleItems = NAV_ITEMS.filter(
     (item) => !item.roles || item.roles.includes(user.role),
@@ -432,8 +442,37 @@ export function LayoutShell({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-            {classes.length > 0 &&
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            {/* Persistent Global Semester Switcher (Ganjil / Genap) */}
+            <div
+              className="inline-flex items-center p-0.5 sm:p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700"
+              role="group"
+              aria-label="Pilih semester aktif"
+            >
+              {(['Ganjil', 'Genap'] as Semester[]).map((sem) => {
+                const isActive = activeSemester === sem;
+                return (
+                  <button
+                    key={sem}
+                    type="button"
+                    onClick={() => onSemesterChange(sem)}
+                    className={`px-2 sm:px-3 py-1 rounded-lg text-[11px] sm:text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                      isActive
+                        ? sem === 'Ganjil'
+                          ? 'bg-sky-600 text-white shadow-xs'
+                          : 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700/70'
+                    }`}
+                    title={`Fokus ke Semester ${sem}`}
+                  >
+                    <span className="hidden lg:inline">Semester </span>
+                    {sem}
+                  </button>
+                );
+              })}
+            </div>
+
+            {orderedClasses.length > 0 &&
               user.role !== 'bk' &&
               activeTab !== 'admin' &&
               activeTab !== 'settings' &&
@@ -442,11 +481,11 @@ export function LayoutShell({
                   value={selectedClassId}
                   onChange={(e) => onSelectClassId(e.target.value)}
                   aria-label="Pilih kelas aktif"
-                  className="max-w-[140px] sm:max-w-[200px] px-2.5 sm:px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 truncate"
+                  className="max-w-[125px] sm:max-w-[205px] px-2 sm:px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 truncate"
                 >
-                  {classes.map((c) => (
+                  {orderedClasses.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.name} · {c.subject}
+                      {c.name} · {c.subject} ({c.semester})
                     </option>
                   ))}
                 </select>

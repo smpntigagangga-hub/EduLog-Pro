@@ -1,11 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   ClipboardCopy,
   FileSpreadsheet,
+  Link2,
   RotateCcw,
   Save,
+  Unlink,
+  X,
 } from 'lucide-react';
 import {
   DEFAULT_LETTERHEAD,
@@ -33,6 +36,7 @@ import {
   type PromesAgendaCode,
   type PromesDistributionResult,
   type PromesWeekGridResult,
+  type ProtaAtpMergeGroup,
   type ProtaItem,
   type ProtaPromesPlan,
   type ProtaSemesterFilter,
@@ -47,6 +51,8 @@ interface ProtaPromesViewProps {
   tpAtpMappings: TpAtpMappingDoc[];
   tps: LearningObjective[];
   materials: LearningMaterial[];
+  activeSemester?: Semester;
+  onSemesterChange?: (sem: Semester) => void;
   notify: (type: 'success' | 'error' | 'info' | 'warning', msg: string) => void;
 }
 
@@ -104,6 +110,8 @@ export function ProtaPromesView({
   tpAtpMappings,
   tps,
   materials,
+  activeSemester,
+  onSemesterChange,
   notify,
 }: ProtaPromesViewProps) {
   const schoolId = resolveSchoolId(user);
@@ -238,10 +246,42 @@ export function ProtaPromesView({
     }
     return {};
   });
+  const [matrixAtpMergeGroups, setMatrixAtpMergeGroups] = useState<ProtaAtpMergeGroup[]>(() => {
+    try {
+      const raw = localStorage.getItem(matrixCfgKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { atpMergeGroups?: ProtaAtpMergeGroup[] };
+        if (Array.isArray(parsed?.atpMergeGroups)) {
+          return parsed.atpMergeGroups.filter(
+            (g) => g && typeof g.id === 'string' && Array.isArray(g.memberKeys) && g.memberKeys.length >= 2,
+          );
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+  const [mergeMode, setMergeMode] = useState(false);
+  const [selectedAtpForMerge, setSelectedAtpForMerge] = useState<string[]>([]);
+  const [mergeTargetJpInput, setMergeTargetJpInput] = useState<string>('');
+
+  const prevPropSemRef = useRef<Semester | undefined>(activeSemester);
+  useEffect(() => {
+    if (!activeSemester) return;
+    if (prevPropSemRef.current === activeSemester) return;
+    prevPropSemRef.current = activeSemester;
+    setMatrixSemesterFilter(activeSemester);
+    setSemesterScope(activeSemester);
+  }, [activeSemester]);
 
   const handleSelectSemesterFilter = (next: ProtaSemesterFilter) => {
     setMatrixSemesterFilter(next);
     setSemesterScope(next === '1 Tahun' ? 'Keduanya' : next);
+    if (next === 'Ganjil' || next === 'Genap') {
+      prevPropSemRef.current = next;
+      onSemesterChange?.(next);
+    }
   };
 
   useEffect(() => {
@@ -253,6 +293,7 @@ export function ProtaPromesView({
           manualTargetJp: matrixManualTargetJp,
           jpOverrides: matrixJpOverrides,
           semesterOverrides: matrixSemesterOverrides,
+          atpMergeGroups: matrixAtpMergeGroups,
           matrixSemesterFilter,
         }),
       );
@@ -265,6 +306,7 @@ export function ProtaPromesView({
     matrixManualTargetJp,
     matrixJpOverrides,
     matrixSemesterOverrides,
+    matrixAtpMergeGroups,
     matrixSemesterFilter,
   ]);
 
@@ -364,6 +406,7 @@ export function ProtaPromesView({
         totalEffectiveJp: ganjilTargetJp,
         jpOverrides: matrixJpOverrides,
         semesterOverrides: matrixSemesterOverrides,
+        atpMergeGroups: matrixAtpMergeGroups,
         semesterFilter: 'Ganjil',
         fallbackSubject: plan.subject,
         fallbackPhase: plan.phase,
@@ -379,6 +422,7 @@ export function ProtaPromesView({
       ganjilTargetJp,
       matrixJpOverrides,
       matrixSemesterOverrides,
+      matrixAtpMergeGroups,
       plan.subject,
       plan.phase,
       plan.gradeLevel,
@@ -397,6 +441,7 @@ export function ProtaPromesView({
         totalEffectiveJp: genapTargetJp,
         jpOverrides: matrixJpOverrides,
         semesterOverrides: matrixSemesterOverrides,
+        atpMergeGroups: matrixAtpMergeGroups,
         semesterFilter: 'Genap',
         fallbackSubject: plan.subject,
         fallbackPhase: plan.phase,
@@ -412,6 +457,7 @@ export function ProtaPromesView({
       genapTargetJp,
       matrixJpOverrides,
       matrixSemesterOverrides,
+      matrixAtpMergeGroups,
       plan.subject,
       plan.phase,
       plan.gradeLevel,
@@ -439,6 +485,7 @@ export function ProtaPromesView({
       totalEffectiveJp: yearEffectiveTargetForMatrix,
       jpOverrides: matrixJpOverrides,
       semesterOverrides: matrixSemesterOverrides,
+      atpMergeGroups: matrixAtpMergeGroups,
       semesterFilter: '1 Tahun',
       fallbackSubject: plan.subject,
       fallbackPhase: plan.phase,
@@ -457,6 +504,7 @@ export function ProtaPromesView({
     yearEffectiveTargetForMatrix,
     matrixJpOverrides,
     matrixSemesterOverrides,
+    matrixAtpMergeGroups,
     plan.subject,
     plan.phase,
     plan.gradeLevel,
@@ -553,6 +601,7 @@ export function ProtaPromesView({
           manualTargetJp: matrixManualTargetJp,
           jpOverrides: matrixJpOverrides,
           semesterOverrides: matrixSemesterOverrides,
+          atpMergeGroups: matrixAtpMergeGroups,
           matrixSemesterFilter,
         }),
       );
@@ -564,15 +613,96 @@ export function ProtaPromesView({
     }
   };
 
-  const handleAtpSemesterChange = (stepKey: string, nextSem: Semester) => {
-    setMatrixSemesterOverrides((prev) => ({ ...prev, [stepKey]: nextSem }));
-    // Clear manual Promes placement override for that ATP so it auto-distributes cleanly in its new semester
-    if (plan.promesOverrides[stepKey]) {
+  const handleAtpSemesterChange = (overrideKey: string, nextSem: Semester, isGroup = false) => {
+    setMatrixSemesterOverrides((prev) => ({ ...prev, [overrideKey]: nextSem }));
+    // Clear manual Promes placement override so it auto-distributes cleanly in its new semester
+    if (plan.promesOverrides[overrideKey]) {
       const nextPromesOverrides = { ...plan.promesOverrides };
-      delete nextPromesOverrides[stepKey];
+      delete nextPromesOverrides[overrideKey];
       updatePlan({ promesOverrides: nextPromesOverrides });
     }
-    notify('info', `Poin ATP dipindahkan ke Semester ${nextSem} dan otomatis masuk ke Promes ${nextSem}.`);
+    notify(
+      'info',
+      isGroup
+        ? `Kelompok ATP gabungan dipindahkan ke Semester ${nextSem} dan otomatis masuk ke Promes ${nextSem}.`
+        : `Poin ATP dipindahkan ke Semester ${nextSem} dan otomatis masuk ke Promes ${nextSem}.`,
+    );
+  };
+
+  const handleToggleAtpForMerge = (stepKey: string) => {
+    setSelectedAtpForMerge((prev) =>
+      prev.includes(stepKey) ? prev.filter((k) => k !== stepKey) : [...prev, stepKey],
+    );
+  };
+
+  const handleConfirmMergeAtp = () => {
+    if (selectedAtpForMerge.length < 2) {
+      notify('warning', 'Pilih minimal 2 poin ATP yang akan digabung.');
+      return;
+    }
+    const groupId = createSafeId('atpgrp');
+    const chosenKeys = Array.from(new Set(selectedAtpForMerge));
+    // Remove chosen keys from any existing merge group before creating the new group
+    const cleanedGroups = matrixAtpMergeGroups
+      .map((g) => ({
+        ...g,
+        memberKeys: g.memberKeys.filter((k) => !chosenKeys.includes(k)),
+      }))
+      .filter((g) => g.memberKeys.length >= 2);
+    const nextGroups: ProtaAtpMergeGroup[] = [
+      ...cleanedGroups,
+      { id: groupId, memberKeys: chosenKeys },
+    ];
+    setMatrixAtpMergeGroups(nextGroups);
+
+    const parsedJp =
+      mergeTargetJpInput.trim() === ''
+        ? chosenKeys.length
+        : Math.max(0, Math.round(Number(mergeTargetJpInput) || 0));
+    setMatrixJpOverrides((prev) => ({ ...prev, [groupId]: parsedJp }));
+
+    // Clear stale Promes overrides for merged member keys
+    const nextPromesOverrides = { ...plan.promesOverrides };
+    let changedPromes = false;
+    chosenKeys.forEach((k) => {
+      if (nextPromesOverrides[k]) {
+        delete nextPromesOverrides[k];
+        changedPromes = true;
+      }
+    });
+    if (changedPromes) updatePlan({ promesOverrides: nextPromesOverrides });
+
+    setSelectedAtpForMerge([]);
+    setMergeTargetJpInput('');
+    setMergeMode(false);
+    notify(
+      'success',
+      `${chosenKeys.length} poin ATP berhasil digabung menjadi 1 alokasi (${parsedJp} JP).`,
+    );
+  };
+
+  const handleUnmergeAtpGroup = (groupId: string) => {
+    const target = matrixAtpMergeGroups.find((g) => g.id === groupId);
+    setMatrixAtpMergeGroups((prev) => prev.filter((g) => g.id !== groupId));
+    setMatrixJpOverrides((prev) => {
+      const next = { ...prev };
+      delete next[groupId];
+      return next;
+    });
+    setMatrixSemesterOverrides((prev) => {
+      const next = { ...prev };
+      delete next[groupId];
+      return next;
+    });
+    if (plan.promesOverrides[groupId]) {
+      const nextPromes = { ...plan.promesOverrides };
+      delete nextPromes[groupId];
+      updatePlan({ promesOverrides: nextPromes });
+    }
+    notify(
+      'info',
+      `Gabungan ${target?.memberKeys.length || ''} ATP berhasil dipisahkan kembali menjadi alokasi masing-masing.`.replace(/\s+/g, ' '),
+    );
   };
 
   const handlePromesCellChange = (
@@ -1294,15 +1424,35 @@ export function ProtaPromesView({
                 className="w-14 px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-center font-bold tabular-nums"
               />
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                setMergeMode((v) => !v);
+                setSelectedAtpForMerge([]);
+                setMergeTargetJpInput('');
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
+                mergeMode
+                  ? 'border-indigo-600 bg-indigo-600 text-white shadow-xs'
+                  : 'border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50'
+              }`}
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              {mergeMode ? 'Mode Gabung Aktif' : 'Gabung ATP'}
+            </button>
             {(Object.keys(matrixJpOverrides).length > 0 ||
-              Object.keys(matrixSemesterOverrides).length > 0) && (
+              Object.keys(matrixSemesterOverrides).length > 0 ||
+              matrixAtpMergeGroups.length > 0) && (
               <button
                 type="button"
                 onClick={() => {
                   setMatrixJpOverrides({});
                   setMatrixSemesterOverrides({});
+                  setMatrixAtpMergeGroups([]);
                   setMatrixManualTargetJp(0);
-                  notify('info', 'Alokasi JP dan pembagian semester ATP direset ke pengaturan awal.');
+                  setMergeMode(false);
+                  setSelectedAtpForMerge([]);
+                  notify('info', 'Alokasi JP, gabungan ATP, dan pembagian semester direset ke pengaturan awal.');
                 }}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 cursor-pointer"
               >
@@ -1320,6 +1470,57 @@ export function ProtaPromesView({
             </button>
           </div>
         </div>
+
+        {/* Merge Mode Action Bar */}
+        {mergeMode && (
+          <div className="px-4 sm:px-5 py-3 bg-indigo-50/90 dark:bg-indigo-950/40 border-b border-indigo-200 dark:border-indigo-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-indigo-900 dark:text-indigo-200">
+              <Link2 className="w-4 h-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+              <span>
+                Centang <strong>2 atau lebih poin ATP</strong> pada tabel di bawah untuk digabung dalam 1 alokasi waktu yang sama.
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-indigo-600 text-white font-bold tabular-nums text-[11px]">
+                {selectedAtpForMerge.length} dipilih
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 text-xs">
+                <span className="text-slate-600 dark:text-slate-300 font-medium">Total JP Gabungan:</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={60}
+                  placeholder={selectedAtpForMerge.length >= 2 ? String(selectedAtpForMerge.length) : '3'}
+                  value={mergeTargetJpInput}
+                  onChange={(e) => setMergeTargetJpInput(e.target.value)}
+                  className="w-12 px-1 py-0.5 rounded border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 text-center font-bold tabular-nums"
+                />
+                <span className="text-slate-500">JP</span>
+              </div>
+              <button
+                type="button"
+                disabled={selectedAtpForMerge.length < 2}
+                onClick={handleConfirmMergeAtp}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer shadow-xs"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                Gabungkan ({selectedAtpForMerge.length} ATP)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMergeMode(false);
+                  setSelectedAtpForMerge([]);
+                  setMergeTargetJpInput('');
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                Batal
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-xs">
@@ -1371,13 +1572,46 @@ export function ProtaPromesView({
                     </td>
                     <td className="border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-slate-700 dark:text-slate-300">
                       {row.atpSteps.length > 0 ? (
-                        <ol className="list-decimal pl-4 space-y-2">
-                          {row.atpSteps.map((st) => (
-                            <li key={st.key} className="leading-snug">
-                              {st.text}
-                            </li>
-                          ))}
-                        </ol>
+                        <div className="space-y-2">
+                          {row.atpSteps.map((st) => {
+                            const isChecked = selectedAtpForMerge.includes(st.key);
+                            const isMerged = Boolean(st.mergeGroupId && (st.mergedCount || 0) > 1);
+                            return (
+                              <div
+                                key={st.key}
+                                className={`flex items-start gap-2 rounded-lg px-1.5 py-1 transition-colors ${
+                                  isChecked
+                                    ? 'bg-indigo-100/80 dark:bg-indigo-900/50 ring-1 ring-indigo-400'
+                                    : isMerged
+                                      ? 'bg-indigo-50/70 dark:bg-indigo-950/30 border-l-2 border-indigo-500'
+                                      : ''
+                                }`}
+                              >
+                                {mergeMode && !isMerged ? (
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked}
+                                    onChange={() => handleToggleAtpForMerge(st.key)}
+                                    aria-label={`Pilih ATP ${row.element} nomor ${st.number} untuk digabung`}
+                                    className="mt-0.5 h-3.5 w-3.5 accent-indigo-600 rounded cursor-pointer shrink-0"
+                                  />
+                                ) : null}
+                                <div className="flex-1 leading-snug">
+                                  <span className="font-semibold text-slate-600 dark:text-slate-300 mr-1">
+                                    {st.number}.
+                                  </span>
+                                  <span>{st.text}</span>
+                                  {isMerged && st.isMergePrimary && (
+                                    <span className="ml-1.5 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-200 text-[10px] font-bold align-middle">
+                                      <Link2 className="w-2.5 h-2.5" />
+                                      Gabung ATP {st.mergedLabel}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
                       ) : (
                         <span className="text-slate-400">-</span>
                       )}
@@ -1385,24 +1619,68 @@ export function ProtaPromesView({
                     <td className="border border-slate-200 dark:border-slate-700 px-2 py-2 bg-indigo-50/30 dark:bg-indigo-950/15">
                       {row.atpSteps.length > 0 ? (
                         <div className="space-y-1.5">
-                          {row.atpSteps.map((st) => (
-                            <div key={st.key} className="flex items-center justify-between gap-1 text-[11px] h-6">
-                              <span className="text-slate-500 font-medium">{st.number}.</span>
-                              <input
-                                type="number"
-                                min={0}
-                                max={40}
-                                value={st.jp}
-                                onChange={(e) => {
-                                  const v = Math.max(0, Math.round(Number(e.target.value) || 0));
-                                  setMatrixJpOverrides((prev) => ({ ...prev, [st.key]: v }));
-                                }}
-                                title={`${st.tierLabel} (bobot ${st.weight})`}
-                                className="w-12 px-1 py-0.5 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-center font-bold tabular-nums text-indigo-700 dark:text-indigo-300"
-                              />
-                              <span className="text-slate-500">JP</span>
-                            </div>
-                          ))}
+                          {row.atpSteps.map((st) => {
+                            const isMerged = Boolean(st.mergeGroupId && (st.mergedCount || 0) > 1);
+                            if (isMerged && st.isMergePrimary === false) {
+                              return (
+                                <div
+                                  key={st.key}
+                                  className="flex items-center justify-center text-[10px] italic text-indigo-600/80 dark:text-indigo-300/80 h-6"
+                                >
+                                  ↳ ikut ATP {st.mergedNumbers?.[0]}
+                                </div>
+                              );
+                            }
+                            const overrideKey = isMerged ? st.mergeGroupId! : st.key;
+                            return (
+                              <div key={st.key} className="space-y-1">
+                                <div className="flex items-center justify-between gap-1 text-[11px] min-h-6">
+                                  <span
+                                    className={`font-semibold ${
+                                      isMerged
+                                        ? 'text-indigo-700 dark:text-indigo-300 text-[10px]'
+                                        : 'text-slate-500'
+                                    }`}
+                                    title={isMerged ? `Gabungan ATP ${st.mergedLabel}` : undefined}
+                                  >
+                                    {isMerged ? `${st.mergedLabel}:` : `${st.number}.`}
+                                  </span>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={60}
+                                    value={st.jp}
+                                    onChange={(e) => {
+                                      const v = Math.max(0, Math.round(Number(e.target.value) || 0));
+                                      setMatrixJpOverrides((prev) => ({ ...prev, [overrideKey]: v }));
+                                    }}
+                                    title={
+                                      isMerged
+                                        ? `Alokasi gabungan untuk ATP ${st.mergedLabel} (${st.mergedCount} ATP)`
+                                        : `${st.tierLabel} (bobot ${st.weight})`
+                                    }
+                                    className={`w-12 px-1 py-0.5 rounded border text-center font-bold tabular-nums ${
+                                      isMerged
+                                        ? 'border-indigo-400 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-200'
+                                        : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-indigo-700 dark:text-indigo-300'
+                                    }`}
+                                  />
+                                  <span className="text-slate-500">JP</span>
+                                </div>
+                                {isMerged && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUnmergeAtpGroup(st.mergeGroupId!)}
+                                    className="w-full inline-flex items-center justify-center gap-1 px-1.5 py-0.5 rounded border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-rose-50 hover:border-rose-200 hover:text-rose-700 cursor-pointer"
+                                    title="Pisahkan gabungan ATP ini"
+                                  >
+                                    <Unlink className="w-2.5 h-2.5" />
+                                    Pisahkan
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
                           <div className="pt-1 border-t border-slate-200 dark:border-slate-700 text-center font-bold text-slate-800 dark:text-slate-100 tabular-nums text-[11px]">
                             Subtotal: {row.rowTotalJp} JP
                           </div>
@@ -1414,26 +1692,46 @@ export function ProtaPromesView({
                     <td className="border border-slate-200 dark:border-slate-700 px-1.5 py-2 bg-emerald-50/20 dark:bg-emerald-950/10">
                       {row.atpSteps.length > 0 ? (
                         <div className="space-y-1.5">
-                          {row.atpSteps.map((st) => (
-                            <div key={st.key} className="flex items-center gap-1 h-6">
-                              <span className="text-[10px] text-slate-500 font-medium">{st.number}.</span>
-                              <select
-                                value={st.semester}
-                                onChange={(e) =>
-                                  handleAtpSemesterChange(st.key, e.target.value as Semester)
-                                }
-                                aria-label={`Semester ATP ${row.element} ${st.number}`}
-                                className={`w-full px-1 py-0.5 rounded border text-[11px] font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-500 ${
-                                  st.semester === 'Ganjil'
-                                    ? 'border-indigo-300 bg-indigo-50 text-indigo-800 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-200'
-                                    : 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-200'
-                                }`}
-                              >
-                                <option value="Ganjil">Ganjil</option>
-                                <option value="Genap">Genap</option>
-                              </select>
-                            </div>
-                          ))}
+                          {row.atpSteps.map((st) => {
+                            const isMerged = Boolean(st.mergeGroupId && (st.mergedCount || 0) > 1);
+                            if (isMerged && st.isMergePrimary === false) {
+                              return (
+                                <div
+                                  key={st.key}
+                                  className="flex items-center justify-center text-[10px] italic text-emerald-700/75 dark:text-emerald-300/75 h-6"
+                                >
+                                  ↳ ikut ATP {st.mergedNumbers?.[0]}
+                                </div>
+                              );
+                            }
+                            const overrideKey = isMerged ? st.mergeGroupId! : st.key;
+                            return (
+                              <div key={st.key} className="flex items-center gap-1 min-h-6">
+                                <span className="text-[10px] text-slate-500 font-medium whitespace-nowrap">
+                                  {isMerged ? `${st.mergedLabel}:` : `${st.number}.`}
+                                </span>
+                                <select
+                                  value={st.semester}
+                                  onChange={(e) =>
+                                    handleAtpSemesterChange(
+                                      overrideKey,
+                                      e.target.value as Semester,
+                                      isMerged,
+                                    )
+                                  }
+                                  aria-label={`Semester ATP ${row.element} ${isMerged ? st.mergedLabel : st.number}`}
+                                  className={`w-full px-1 py-0.5 rounded border text-[11px] font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-500 ${
+                                    st.semester === 'Ganjil'
+                                      ? 'border-indigo-300 bg-indigo-50 text-indigo-800 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-200'
+                                      : 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-200'
+                                  }`}
+                                >
+                                  <option value="Ganjil">Ganjil</option>
+                                  <option value="Genap">Genap</option>
+                                </select>
+                              </div>
+                            );
+                          })}
                         </div>
                       ) : (
                         <div className="text-center text-slate-400">-</div>

@@ -40,6 +40,8 @@ interface MingguEfektifViewProps {
   calendars: SchoolCalendar[];
   plans: EffectiveWeekPlan[];
   defaultSubject: string;
+  activeSemester?: Semester;
+  onSemesterChange?: (sem: Semester) => void;
   onSavePlan: (
     plan: EffectiveWeekPlan,
     summary: string,
@@ -53,14 +55,19 @@ export function MingguEfektifView({
   calendars,
   plans,
   defaultSubject,
+  activeSemester,
+  onSemesterChange,
   onSavePlan,
   notify,
 }: MingguEfektifViewProps) {
   const schoolId = resolveSchoolId(user);
   const initialCalendar =
-    calendars.find((c) => c.status === 'published') || calendars[0] || null;
+    (activeSemester ? calendars.find((c) => c.semester === activeSemester && c.status === 'published') || calendars.find((c) => c.semester === activeSemester) : null) ||
+    calendars.find((c) => c.status === 'published') ||
+    calendars[0] ||
+    null;
   const [selectedSemester, setSelectedSemester] = useState<Semester>(
-    initialCalendar?.semester || plans[0]?.semester || 'Ganjil',
+    activeSemester || initialCalendar?.semester || plans[0]?.semester || 'Ganjil',
   );
   const [selectedCalendarId, setSelectedCalendarId] = useState<string>(
     initialCalendar?.id || '',
@@ -154,7 +161,15 @@ export function MingguEfektifView({
     setSelectedSemester(sem);
     const list = sem === 'Ganjil' ? ganjilCalendars : genapCalendars;
     setSelectedCalendarId(list[0]?.id || '');
+    onSemesterChange?.(sem);
   };
+
+  useEffect(() => {
+    if (!activeSemester || activeSemester === selectedSemester) return;
+    setSelectedSemester(activeSemester);
+    const list = activeSemester === 'Ganjil' ? ganjilCalendars : genapCalendars;
+    setSelectedCalendarId(list[0]?.id || '');
+  }, [activeSemester, selectedSemester, ganjilCalendars, genapCalendars]);
 
   useEffect(() => {
     if (timerRef.current) {

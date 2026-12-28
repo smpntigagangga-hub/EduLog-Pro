@@ -66,6 +66,8 @@ interface AdministrasiGuruHubProps {
   mode: 'cloud' | 'demo';
   activeClass: SchoolClass | null;
   userClasses: SchoolClass[];
+  activeSemester?: Semester;
+  onSemesterChange?: (sem: Semester) => void;
   tps: LearningObjective[];
   allTps?: LearningObjective[];
   materials?: LearningMaterial[];
@@ -167,6 +169,8 @@ export function AdministrasiGuruHub({
   mode,
   activeClass,
   userClasses,
+  activeSemester: controlledSemester,
+  onSemesterChange: onControlledSemesterChange,
   tps,
   allTps,
   materials = [],
@@ -224,8 +228,39 @@ export function AdministrasiGuruHub({
     () => [...schoolCalendars].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
     [schoolCalendars],
   );
+  const semesterStorageKey = `edulog_admin_active_semester_${user.uid}`;
+  const [localActiveSemester, setLocalActiveSemester] = useState<Semester>(() => {
+    try {
+      const saved = localStorage.getItem(semesterStorageKey);
+      if (saved === 'Ganjil' || saved === 'Genap') return saved;
+    } catch {
+      // ignore
+    }
+    const pub = sortedCalendars.find((c) => c.status === 'published') || sortedCalendars[0];
+    return pub?.semester || activeClass?.semester || 'Genap';
+  });
+  const activeSemester: Semester = controlledSemester || localActiveSemester;
+
+  const handleSemesterChange = (sem: Semester) => {
+    setLocalActiveSemester(sem);
+    onControlledSemesterChange?.(sem);
+    try {
+      localStorage.setItem(semesterStorageKey, sem);
+    } catch {
+      // ignore
+    }
+  };
+
   const activeCalendar =
-    sortedCalendars.find((c) => c.status === 'published') || sortedCalendars[0] || null;
+    sortedCalendars.find((c) => c.semester === activeSemester && c.status === 'published') ||
+    sortedCalendars.find((c) => c.semester === activeSemester) ||
+    sortedCalendars.find((c) => c.status === 'published') ||
+    sortedCalendars[0] ||
+    null;
+  const activeCalendarForSemester =
+    sortedCalendars.find((c) => c.semester === activeSemester && c.status === 'published') ||
+    sortedCalendars.find((c) => c.semester === activeSemester) ||
+    null;
 
   const cps = useMemo(
     () => curriculumPlans.filter((p) => p.planType === 'cp' && !p.isArchived),
@@ -415,32 +450,62 @@ export function AdministrasiGuruHub({
 
   const subjectLabel = activeClass?.subject || user.subject || '-';
   const academicYearLabel =
-    activeCalendar?.academicYear || activeClass?.academicYear || '2026/2027';
-  const semesterLabel = activeCalendar?.semester || activeClass?.semester || 'Ganjil';
+    activeCalendarForSemester?.academicYear ||
+    activeCalendar?.academicYear ||
+    activeClass?.academicYear ||
+    '2026/2027';
+  const semesterLabel = activeSemester;
 
   return (
     <div className="space-y-6">
-      {/* Sub-navigation bar */}
-      <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1">
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          const active = subTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setSubTab(item.id)}
-              className={`shrink-0 inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
-                active
-                  ? 'bg-indigo-600 border-indigo-600 text-white shadow-xs'
-                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              {item.label}
-            </button>
-          );
-        })}
+      {/* Sub-navigation bar + persistent Semester Ganjil/Genap switcher */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = subTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setSubTab(item.id)}
+                className={`shrink-0 inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-indigo-600 border-indigo-600 text-white shadow-xs'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="shrink-0 inline-flex items-center gap-2 self-start lg:self-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-1 shadow-xs">
+          <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 pl-2 pr-0.5 uppercase tracking-wide">
+            Semester
+          </span>
+          {(['Ganjil', 'Genap'] as Semester[]).map((sem) => {
+            const isSelected = activeSemester === sem;
+            return (
+              <button
+                key={sem}
+                type="button"
+                onClick={() => handleSemesterChange(sem)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                  isSelected
+                    ? sem === 'Ganjil'
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'bg-emerald-600 text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                {sem}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* DASHBOARD */}
@@ -722,6 +787,8 @@ export function AdministrasiGuruHub({
           analyses={calendarAnalyses}
           personalEvents={teacherCalendarEvents}
           revisions={documentRevisions.filter((r) => r.docType === 'kalender')}
+          activeSemester={activeSemester}
+          onSemesterChange={handleSemesterChange}
           onSaveCalendar={onSaveCalendar}
           onDeleteCalendar={onDeleteCalendar}
           onSaveAnalysis={onSaveAnalysis}
@@ -739,6 +806,8 @@ export function AdministrasiGuruHub({
           calendars={schoolCalendars}
           plans={effectiveWeeks}
           defaultSubject={activeClass?.subject || user.subject || 'Matematika'}
+          activeSemester={activeSemester}
+          onSemesterChange={handleSemesterChange}
           onSavePlan={onSaveEffectiveWeekPlan}
           notify={notify}
         />
@@ -754,6 +823,8 @@ export function AdministrasiGuruHub({
           tpAtpMappings={tpAtpMappings}
           tps={allTps ?? tps}
           materials={materials}
+          activeSemester={activeSemester}
+          onSemesterChange={handleSemesterChange}
           notify={notify}
         />
       )}
@@ -769,9 +840,11 @@ export function AdministrasiGuruHub({
           grades={grades}
           lessonPlans={lessonPlans}
           journals={journals}
-          activeCalendar={activeCalendar}
+          activeCalendar={activeCalendarForSemester}
           totalEffectiveJp={totalEffectiveJp}
           tpAtpMappings={tpAtpMappings}
+          activeSemester={activeSemester}
+          onSemesterChange={handleSemesterChange}
           onSaveCurriculumPlan={onSaveCurriculumPlan}
           onDeleteCurriculumPlan={onDeleteCurriculumPlan}
           onSaveTpAtpMapping={onSaveTpAtpMapping}
@@ -795,7 +868,9 @@ export function AdministrasiGuruHub({
           tpAtpMappings={tpAtpMappings}
           effectiveWeeks={effectiveWeeks}
           lessonPlans={lessonPlans}
-          activeCalendar={activeCalendar}
+          activeCalendar={activeCalendarForSemester || activeCalendar}
+          activeSemester={activeSemester}
+          onSemesterChange={handleSemesterChange}
           onSaveRpp={onSaveRpp}
           onDeleteRpp={onDeleteRpp}
           onArchiveRpp={onArchiveRpp}
@@ -812,7 +887,9 @@ export function AdministrasiGuruHub({
           user={user}
           schedules={teachingSchedules}
           officialScheduleFiles={officialScheduleFiles}
-          activeCalendar={activeCalendar}
+          activeCalendar={activeCalendarForSemester || activeCalendar}
+          activeSemester={activeSemester}
+          onSemesterChange={handleSemesterChange}
           defaultSubject={activeClass?.subject || user.subject || 'Matematika'}
           onSaveSchedule={onSaveSchedule}
           onDeleteSchedule={onDeleteSchedule}

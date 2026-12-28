@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Plus,
   Pencil,
@@ -35,6 +35,8 @@ interface ClassesStudentsViewProps {
   masterStudents: MasterStudent[];
   selectedClassId: string;
   onSelectClassId: (id: string) => void;
+  activeSemester?: Semester;
+  onSemesterChange?: (sem: Semester) => void;
   students: Student[];
   allTps: LearningObjective[];
   onSaveClass: (cls: SchoolClass, masterClassIdToPopulate?: string) => Promise<void>;
@@ -56,6 +58,8 @@ export function ClassesStudentsView({
   masterStudents,
   selectedClassId,
   onSelectClassId,
+  activeSemester,
+  onSemesterChange,
   students,
   allTps,
   onSaveClass,
@@ -70,6 +74,15 @@ export function ClassesStudentsView({
 }: ClassesStudentsViewProps) {
   const [search, setSearch] = useState('');
   const [genderFilter, setGenderFilter] = useState<'ALL' | 'L' | 'P'>('ALL');
+  const [semesterFilter, setSemesterFilter] = useState<'Ganjil' | 'Genap' | 'ALL'>(
+    activeSemester || 'ALL',
+  );
+  const prevPropSemRef = useRef<Semester | undefined>(activeSemester);
+  useEffect(() => {
+    if (!activeSemester || prevPropSemRef.current === activeSemester) return;
+    prevPropSemRef.current = activeSemester;
+    setSemesterFilter(activeSemester);
+  }, [activeSemester]);
   const [classModalOpen, setClassModalOpen] = useState(false);
   const [editingClass, setEditingClass] = useState<SchoolClass | null>(null);
   const [studentModalOpen, setStudentModalOpen] = useState(false);
@@ -80,7 +93,7 @@ export function ClassesStudentsView({
   const [cMasterId, setCMasterId] = useState('');
   const [cName, setCName] = useState('');
   const [cYear, setCYear] = useState('2026/2027');
-  const [cSemester, setCSemester] = useState<Semester>('Ganjil');
+  const [cSemester, setCSemester] = useState<Semester>(activeSemester || 'Ganjil');
   const [cLevel, setCLevel] = useState<EducationLevel>(user.educationLevel || 'SMP');
   const [cSubject, setCSubject] = useState(user.subject || 'Matematika');
   const [cKktp, setCKktp] = useState(settings.defaultKktp || 75);
@@ -107,7 +120,11 @@ export function ClassesStudentsView({
     setCMasterId('');
     setCName('');
     setCYear('2026/2027');
-    setCSemester('Ganjil');
+    setCSemester(
+      semesterFilter === 'Ganjil' || semesterFilter === 'Genap'
+        ? semesterFilter
+        : activeSemester || 'Ganjil',
+    );
     setCLevel(user.educationLevel || 'SMP');
     setCSubject(user.subject || 'Matematika');
     setCKktp(settings.defaultKktp || 75);
@@ -303,6 +320,21 @@ export function ClassesStudentsView({
     return unique.size;
   }, [allTps]);
 
+  const semesterCounts = useMemo(() => {
+    let ganjil = 0;
+    let genap = 0;
+    for (const c of classes) {
+      if (c.semester === 'Genap') genap += 1;
+      else ganjil += 1;
+    }
+    return { ganjil, genap, total: classes.length };
+  }, [classes]);
+
+  const visibleClasses = useMemo(() => {
+    if (semesterFilter === 'ALL') return classes;
+    return classes.filter((c) => c.semester === semesterFilter);
+  }, [classes, semesterFilter]);
+
   return (
     <div className="space-y-6">
       {/* Classes Grid */}
@@ -316,7 +348,45 @@ export function ClassesStudentsView({
               Kelola kelas aktif dan daftar siswa. Bank TP ({sharedTpCount} TP) otomatis terbaca di seluruh kelas Anda.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+              {([
+                { key: 'Ganjil' as const, label: 'Ganjil', count: semesterCounts.ganjil },
+                { key: 'Genap' as const, label: 'Genap', count: semesterCounts.genap },
+                { key: 'ALL' as const, label: 'Semua', count: semesterCounts.total },
+              ]).map((opt) => {
+                const active = semesterFilter === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => {
+                      setSemesterFilter(opt.key);
+                      if (opt.key === 'Ganjil' || opt.key === 'Genap') {
+                        prevPropSemRef.current = opt.key;
+                        onSemesterChange?.(opt.key);
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-sky-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700/70'
+                    }`}
+                  >
+                    <span>{opt.label}</span>
+                    <span
+                      className={`text-[10px] px-1.5 py-0.5 rounded-full font-semibold ${
+                        active
+                          ? 'bg-white/20 text-white'
+                          : 'bg-slate-200/80 dark:bg-slate-700 text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {opt.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
             <button
               onClick={openAddClass}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition-colors cursor-pointer"
@@ -327,16 +397,27 @@ export function ClassesStudentsView({
           </div>
         </div>
 
-        {classes.length === 0 ? (
-          <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-8 text-center">
-            <Users className="w-8 h-8 text-slate-400 mx-auto mb-2" />
+        {visibleClasses.length === 0 ? (
+          <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-8 text-center space-y-2">
+            <Users className="w-8 h-8 text-slate-400 mx-auto" />
             <p className="text-sm font-medium text-slate-600 dark:text-slate-400">
-              Belum ada kelas. Klik &quot;Tambah Kelas&quot; untuk memulai.
+              {semesterFilter === 'ALL'
+                ? 'Belum ada kelas. Klik "Tambah Kelas" untuk memulai.'
+                : `Belum ada kelas untuk Semester ${semesterFilter}.`}
             </p>
+            {semesterFilter !== 'ALL' && classes.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSemesterFilter('ALL')}
+                className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+              >
+                Tampilkan semua kelas ({classes.length})
+              </button>
+            )}
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {classes.map((cls) => {
+            {visibleClasses.map((cls) => {
               const isSelected = cls.id === selectedClassId;
               const stuCount = students.filter((s) => s.classId === cls.id).length;
               const tpCount = sharedTpCount;

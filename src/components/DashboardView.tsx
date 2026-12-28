@@ -33,6 +33,7 @@ import {
   type LearningObjective,
   type NavTab,
   type SchoolClass,
+  type Semester,
   type Student,
   type StudentGrade,
   type TeachingJournal,
@@ -43,6 +44,7 @@ interface DashboardViewProps {
   user: UserProfile;
   settings: GlobalSettings;
   activeClass: SchoolClass | null;
+  activeSemester?: Semester;
   students: Student[];
   tps: LearningObjective[];
   attendanceSheets: AttendanceSheet[];
@@ -58,6 +60,7 @@ export function DashboardView({
   user,
   settings,
   activeClass,
+  activeSemester,
   students,
   tps,
   attendanceSheets,
@@ -194,7 +197,7 @@ export function DashboardView({
       <div className="rounded-2xl p-5 sm:p-6 bg-gradient-to-r from-indigo-600 via-violet-600 to-sky-600 text-white shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="min-w-0">
           <p className="text-xs font-medium text-indigo-100">
-            Kelas {activeClass.name} · {activeClass.subject} · Semester {activeClass.semester}{' '}
+            Kelas {activeClass.name} · {activeClass.subject} · Semester {activeSemester || activeClass.semester}{' '}
             {activeClass.academicYear}
           </p>
           <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white mt-0.5 tracking-tight">

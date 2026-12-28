@@ -18,6 +18,7 @@ import {
   type LessonPlan,
   type SchoolCalendar,
   type SchoolClass,
+  type Semester,
   type StudentGrade,
   type TeachingJournal,
   type TpAtpMappingDoc,
@@ -41,6 +42,8 @@ interface CpTpAtpViewProps {
   activeCalendar: SchoolCalendar | null;
   totalEffectiveJp: number | null;
   tpAtpMappings: TpAtpMappingDoc[];
+  activeSemester?: Semester;
+  onSemesterChange?: (sem: Semester) => void;
   onSaveCurriculumPlan: (plan: CurriculumPlan, summary: string) => Promise<void>;
   onDeleteCurriculumPlan: (id: string) => Promise<void>;
   onSaveTpAtpMapping: (
@@ -72,6 +75,8 @@ export function CpTpAtpView({
   journals,
   activeCalendar,
   tpAtpMappings,
+  activeSemester: propSemester,
+  onSemesterChange,
   onSaveTpAtpMapping,
   onDeleteTpAtpMapping,
   onSaveTp,
@@ -83,35 +88,75 @@ export function CpTpAtpView({
   const [subTab, setSubTab] = useState<'matrix' | 'sisa' | 'tp'>('matrix');
   const [tpMaterialFilter, setTpMaterialFilter] = useState<string>('all');
   const [selectedMatrixDocId, setSelectedMatrixDocId] = useState<string>('');
+  const [localSemester, setLocalSemester] = useState<Semester>(
+    activeCalendar?.semester || activeClass?.semester || 'Genap',
+  );
+  const activeSemester: Semester = propSemester || localSemester;
+  const handleSelectSemester = (sem: Semester) => {
+    setLocalSemester(sem);
+    setSelectedMatrixDocId('');
+    setTpMaterialFilter('all');
+    onSemesterChange?.(sem);
+  };
 
-  const matrixDocs = useMemo(
+  const allMatrixDocs = useMemo(
     () =>
       tpAtpMappings
         .filter((m) => Array.isArray(m.matrixRows))
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
     [tpAtpMappings],
   );
+  const ganjilDocRowCount = useMemo(
+    () => allMatrixDocs.find((m) => m.semester === 'Ganjil')?.matrixRows?.length || 0,
+    [allMatrixDocs],
+  );
+  const genapDocRowCount = useMemo(
+    () => allMatrixDocs.find((m) => m.semester === 'Genap')?.matrixRows?.length || 0,
+    [allMatrixDocs],
+  );
+  const matrixDocs = useMemo(
+    () => allMatrixDocs.filter((m) => m.semester === activeSemester),
+    [allMatrixDocs, activeSemester],
+  );
+
+  // Strict semester separation for TP & Material analysis in CP-TP-ATP.
+  // Keep records without an explicit semester tag visible so legacy items are never lost.
+  const semesterMaterials = useMemo(
+    () => materials.filter((m) => !m.semester || m.semester === activeSemester),
+    [materials, activeSemester],
+  );
+  const semesterTps = useMemo(
+    () => tps.filter((t) => !t.semester || t.semester === activeSemester),
+    [tps, activeSemester],
+  );
+
   const activeMatrixDoc =
     matrixDocs.find((d) => d.id === selectedMatrixDocId) || matrixDocs[0] || null;
   const sisaTpCount = useMemo(
-    () => computeLeftoverTps(activeMatrixDoc, tps, materials).length,
-    [activeMatrixDoc, tps, materials],
+    () => computeLeftoverTps(activeMatrixDoc, semesterTps, semesterMaterials).length,
+    [activeMatrixDoc, semesterTps, semesterMaterials],
   );
 
-  const materialMap = useMemo(() => new Map(materials.map((m) => [m.id, m])), [materials]);
+  const materialMap = useMemo(
+    () => new Map(semesterMaterials.map((m) => [m.id, m])),
+    [semesterMaterials],
+  );
   const filteredTps = useMemo(() => {
-    if (tpMaterialFilter === 'all') return tps;
+    if (tpMaterialFilter === 'all') return semesterTps;
     if (tpMaterialFilter === 'unlinked') {
-      return tps.filter((t) => !t.materialIds || t.materialIds.length === 0);
+      return semesterTps.filter((t) => !t.materialIds || t.materialIds.length === 0);
     }
-    return tps.filter(
+    return semesterTps.filter(
       (t) => Array.isArray(t.materialIds) && t.materialIds.includes(tpMaterialFilter),
     );
-  }, [tps, tpMaterialFilter]);
+  }, [semesterTps, tpMaterialFilter]);
 
   const cps = useMemo(
-    () => curriculumPlans.filter((p) => p.planType === 'cp' && !p.isArchived),
-    [curriculumPlans],
+    () =>
+      curriculumPlans.filter(
+        (p) => p.planType === 'cp' && !p.isArchived && (!p.semester || p.semester === activeSemester),
+      ),
+    [curriculumPlans, activeSemester],
   );
 
   // TP modal (writes directly to existing LearningObjective!)
@@ -189,7 +234,7 @@ export function CpTpAtpView({
           ...(tpCpId ? { cpId: tpCpId } : {}),
           subject: activeClass?.subject || user.subject || editingTp.subject,
           academicYear: activeCalendar?.academicYear || editingTp.academicYear,
-          semester: activeCalendar?.semester || editingTp.semester,
+          semester: activeSemester,
           materialIds: cleanedMatIds,
           material: matLabel,
           indicators: tpIndicators.trim().slice(0, 1000),
@@ -208,7 +253,7 @@ export function CpTpAtpView({
           ...(tpCpId ? { cpId: tpCpId } : {}),
           subject: activeClass?.subject || user.subject || 'Matematika',
           academicYear: activeCalendar?.academicYear || '2026/2027',
-          semester: activeCalendar?.semester || 'Ganjil',
+          semester: activeSemester,
           materialIds: cleanedMatIds,
           material: matLabel,
           indicators: tpIndicators.trim().slice(0, 1000),
@@ -274,9 +319,46 @@ export function CpTpAtpView({
             </span>
           </button>
         </div>
-        <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-3 py-1.5 rounded-full">
-          <Link2 className="w-3.5 h-3.5" />
-          TP terhubung langsung ke Nilai, Jurnal &amp; Rapot
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1">
+            {([
+              { sem: 'Ganjil' as Semester, count: ganjilDocRowCount },
+              { sem: 'Genap' as Semester, count: genapDocRowCount },
+            ]).map(({ sem, count }) => {
+              const isSelected = activeSemester === sem;
+              return (
+                <button
+                  key={sem}
+                  type="button"
+                  onClick={() => handleSelectSemester(sem)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                    isSelected
+                      ? sem === 'Ganjil'
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'bg-emerald-600 text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <span>{sem}</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                      isSelected
+                        ? 'bg-white/20 text-white'
+                        : count > 0
+                          ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                          : 'bg-slate-100/70 dark:bg-slate-800/60 text-slate-400'
+                    }`}
+                  >
+                    {count > 0 ? `${count} brs` : 'Kosong'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-3 py-1.5 rounded-full">
+            <Link2 className="w-3.5 h-3.5" />
+            Terpisah per semester · terhubung ke Nilai &amp; Rapot
+          </div>
         </div>
       </div>
 
@@ -286,10 +368,12 @@ export function CpTpAtpView({
           user={user}
           activeClass={activeClass}
           userClasses={userClasses}
-          tps={tps}
-          materials={materials}
+          tps={semesterTps}
+          materials={semesterMaterials}
           activeCalendar={activeCalendar}
-          mappings={tpAtpMappings}
+          activeSemester={activeSemester}
+          onSemesterChange={handleSelectSemester}
+          mappings={matrixDocs}
           onSaveMapping={onSaveTpAtpMapping}
           onDeleteMapping={onDeleteTpAtpMapping}
           onSaveTp={onSaveTp}
@@ -302,9 +386,9 @@ export function CpTpAtpView({
       {subTab === 'sisa' && (
         <SisaTpView
           user={user}
-          tps={tps}
-          materials={materials}
-          mappings={tpAtpMappings}
+          tps={semesterTps}
+          materials={semesterMaterials}
+          mappings={matrixDocs}
           selectedDocId={activeMatrixDoc?.id || ''}
           onSelectDocId={setSelectedMatrixDocId}
           onSaveMapping={onSaveTpAtpMapping}
@@ -328,7 +412,7 @@ export function CpTpAtpView({
                 <ArrowLeft className="w-3.5 h-3.5" /> Kembali ke Tabel CP–TP–ATP
               </button>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Kelola TP &amp; materi yang terhubung langsung ke Buku Nilai, Jurnal, dan Nilai Rapot.
+                Menampilkan TP &amp; materi <strong>Semester {activeSemester}</strong> yang terhubung ke Buku Nilai, Jurnal, dan Rapot.
               </p>
             </div>
             <button
@@ -336,16 +420,16 @@ export function CpTpAtpView({
               onClick={openNewTp}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
             >
-              <Plus className="w-4 h-4" /> Tambah TP
+              <Plus className="w-4 h-4" /> Tambah TP ({activeSemester})
             </button>
           </div>
           <MaterialManagerPanel
             user={user}
             activeClass={activeClass}
-            materials={materials}
-            tps={tps}
+            materials={semesterMaterials}
+            tps={semesterTps}
             academicYear={activeCalendar?.academicYear || activeClass?.academicYear}
-            semester={activeCalendar?.semester || activeClass?.semester}
+            semester={activeSemester}
             selectedMaterialFilter={tpMaterialFilter}
             onSelectMaterialFilter={setTpMaterialFilter}
             onSaveMaterial={onSaveMaterial}
@@ -563,7 +647,7 @@ export function CpTpAtpView({
                 </p>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-32 overflow-y-auto p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40">
-                  {materials.map((m) => {
+                  {semesterMaterials.map((m) => {
                     const checked = tpMaterialIds.includes(m.id);
                     return (
                       <label

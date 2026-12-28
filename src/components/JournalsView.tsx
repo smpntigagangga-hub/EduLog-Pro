@@ -18,6 +18,7 @@ import {
   type JournalStatus,
   type LearningObjective,
   type SchoolClass,
+  type Semester,
   type TeachingJournal,
   type UserProfile,
 } from '../types/edulog';
@@ -25,6 +26,7 @@ import {
 interface JournalsViewProps {
   user: UserProfile;
   activeClass: SchoolClass | null;
+  activeSemester?: Semester;
   tps: LearningObjective[];
   journals: TeachingJournal[];
   autoOpenNew?: boolean;
@@ -34,11 +36,12 @@ interface JournalsViewProps {
   notify: (type: 'success' | 'error' | 'info' | 'warning', msg: string) => void;
 }
 
-const DRAFT_KEY = 'journal_form';
+const DRAFT_KEY_BASE = 'journal_form';
 
 export function JournalsView({
   user,
   activeClass,
+  activeSemester,
   tps,
   journals,
   autoOpenNew,
@@ -69,6 +72,16 @@ export function JournalsView({
   const [resourceLink, setResourceLink] = useState('');
   const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
 
+  const effectiveSemester: Semester = activeSemester || activeClass?.semester || 'Ganjil';
+  const draftKey = `${DRAFT_KEY_BASE}_${effectiveSemester.toLowerCase()}`;
+
+  // Close form modal cleanly when switching semester so drafts never cross semesters
+  useEffect(() => {
+    setModalOpen(false);
+    setEditing(null);
+    setDraftSavedAt(null);
+  }, [effectiveSemester, activeClass?.id]);
+
   const openNew = () => {
     setEditing(null);
     const saved = loadDraft<{
@@ -85,7 +98,7 @@ export function JournalsView({
       followUp: string;
       status: JournalStatus;
       resourceLink: string;
-    }>(DRAFT_KEY);
+    }>(draftKey);
     if (saved?.payload && saved.payload.topic) {
       setDate(saved.payload.date || getTodayYmd());
       setPeriod(saved.payload.period || 'Jam 1–2 (2 JP)');
@@ -132,7 +145,7 @@ export function JournalsView({
     if (!modalOpen || editing) return;
     if (!topic.trim() && !summary.trim()) return;
     const handle = window.setTimeout(() => {
-      saveDraft(DRAFT_KEY, {
+      saveDraft(draftKey, {
         date,
         period,
         topic,
@@ -151,6 +164,7 @@ export function JournalsView({
     }, 600);
     return () => window.clearTimeout(handle);
   }, [
+    draftKey,
     modalOpen,
     editing,
     date,
@@ -217,7 +231,7 @@ export function JournalsView({
           updatedAt: now,
         }
       : {
-          id: createSafeId('jrn'),
+          id: `${createSafeId('jrn')}_${effectiveSemester.toLowerCase()}`,
           ownerId: user.uid,
           classId: activeClass.id,
           date,
@@ -237,7 +251,7 @@ export function JournalsView({
           updatedAt: now,
         };
     await onSaveJournal(payload);
-    if (!editing) clearDraft(DRAFT_KEY);
+    if (!editing) clearDraft(draftKey);
     setModalOpen(false);
   };
 
@@ -297,6 +311,15 @@ export function JournalsView({
             <option value="Sebagian">Sebagian</option>
             <option value="Tertunda">Tertunda</option>
           </select>
+          <span
+            className={`text-[11px] font-bold px-2.5 py-1 rounded-full ${
+              (activeSemester || activeClass.semester) === 'Ganjil'
+                ? 'bg-sky-50 text-sky-700 border border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800'
+                : 'bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800'
+            }`}
+          >
+            Semester {activeSemester || activeClass.semester}
+          </span>
         </div>
 
         <div className="flex items-center gap-2">
@@ -315,7 +338,8 @@ export function JournalsView({
         <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-10 text-center space-y-2">
           <BookOpenText className="w-8 h-8 text-slate-400 mx-auto" />
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Belum ada jurnal mengajar yang sesuai filter.
+            Belum ada jurnal mengajar untuk Semester {effectiveSemester}
+            {search || monthFilter || statusFilter !== 'ALL' ? ' yang sesuai filter.' : '.'}
           </p>
         </div>
       ) : (

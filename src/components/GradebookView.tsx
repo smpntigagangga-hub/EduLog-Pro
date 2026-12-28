@@ -38,6 +38,7 @@ import {
   type LearningMaterial,
   type LearningObjective,
   type SchoolClass,
+  type Semester,
   type Student,
   type StudentGrade,
   type UserProfile,
@@ -47,6 +48,7 @@ import { MaterialManagerPanel } from './MaterialManagerPanel';
 interface GradebookViewProps {
   user: UserProfile;
   activeClass: SchoolClass | null;
+  activeSemester?: Semester;
   students: Student[];
   tps: LearningObjective[];
   grades: StudentGrade[];
@@ -63,6 +65,7 @@ interface GradebookViewProps {
 export function GradebookView({
   user,
   activeClass,
+  activeSemester,
   students,
   tps,
   grades,
@@ -75,6 +78,7 @@ export function GradebookView({
   onSaveGrade,
   notify,
 }: GradebookViewProps) {
+  const effectiveSemester: Semester = activeSemester || activeClass?.semester || 'Ganjil';
   const [viewMode, setViewMode] = useState<'formative' | 'summative' | 'summary' | 'tp'>(
     'formative',
   );
@@ -108,14 +112,35 @@ export function GradebookView({
 
   const gradeMap = useMemo(() => new Map(grades.map((g) => [g.studentId, g])), [grades]);
 
-  // Synchronous latest-grade cache prevents rapid Tab/switch edits from overwriting earlier scores
+  const buildGradeDocId = (classId: string, studentId: string): string => {
+    if (activeClass && effectiveSemester === activeClass.semester) {
+      return `${classId}_${studentId}`;
+    }
+    return `${classId}_${studentId}_${effectiveSemester.toLowerCase()}`;
+  };
+
+  // Synchronous latest-grade cache prevents rapid Tab/switch edits from overwriting earlier scores.
+  // Strictly scoped to (activeClass.id, effectiveSemester) so switching semester NEVER leaks scores.
   const latestGradesRef = useRef<Map<string, StudentGrade>>(new Map());
+  const cacheScopeRef = useRef<string>('');
+  const currentScopeKey = `${activeClass?.id || ''}__${effectiveSemester}`;
+  if (cacheScopeRef.current !== currentScopeKey) {
+    cacheScopeRef.current = currentScopeKey;
+    latestGradesRef.current = new Map();
+  }
+
+  useEffect(() => {
+    setActiveTpId('');
+    setMaterialFilter('all');
+  }, [activeClass?.id, effectiveSemester]);
+
   useEffect(() => {
     const next = new Map<string, StudentGrade>();
     grades.forEach((g) => {
       const local = latestGradesRef.current.get(g.studentId);
       if (
         local &&
+        local.id === g.id &&
         local.classId === g.classId &&
         (local.updatedAt || '').localeCompare(g.updatedAt || '') > 0
       ) {
@@ -125,19 +150,35 @@ export function GradebookView({
       }
     });
     latestGradesRef.current.forEach((local, studentId) => {
-      if (!next.has(studentId) && activeClass && local.classId === activeClass.id) {
+      if (
+        !next.has(studentId) &&
+        activeClass &&
+        local.classId === activeClass.id &&
+        local.id === buildGradeDocId(activeClass.id, studentId)
+      ) {
         next.set(studentId, local);
       }
     });
     latestGradesRef.current = next;
-  }, [grades, activeClass]);
+  }, [grades, activeClass, effectiveSemester]);
 
   const currentTp = useMemo(
     () => tps.find((t) => t.id === activeTpId) || tps[0] || null,
     [tps, activeTpId],
   );
 
-  const materialMap = useMemo(() => new Map(materials.map((m) => [m.id, m])), [materials]);
+  const semesterMaterials = useMemo(
+    () =>
+      materials.filter(
+        (m) => (m.semester || activeClass?.semester || 'Genap') === effectiveSemester,
+      ),
+    [materials, activeClass?.semester, effectiveSemester],
+  );
+
+  const materialMap = useMemo(
+    () => new Map(semesterMaterials.map((m) => [m.id, m])),
+    [semesterMaterials],
+  );
 
   const filteredTpsForTab = useMemo(() => {
     if (materialFilter === 'all') return tps;
@@ -346,6 +387,7 @@ export function GradebookView({
           weight: Math.max(1, Math.min(100, Number(tpWeight) || 25)),
           formativeColumns: formativeColumns.length ? formativeColumns : ['Tugas 1'],
           summativeColumns: [],
+          semester: effectiveSemester,
           materialIds: cleanedMaterialIds,
           ...(materialSummary ? { material: materialSummary } : {}),
           createdAt: now,
@@ -366,10 +408,12 @@ export function GradebookView({
     const parsed = rawVal.trim() === '' ? null : Math.max(0, Math.min(100, Number(rawVal)));
     if (rawVal.trim() !== '' && Number.isNaN(parsed)) return;
 
+    const expectedId = buildGradeDocId(activeClass.id, student.id);
+    const cached = latestGradesRef.current.get(student.id);
     const existing: StudentGrade =
-      latestGradesRef.current.get(student.id) ||
+      (cached && cached.id === expectedId ? cached : null) ||
       gradeMap.get(student.id) || {
-        id: `${activeClass.id}_${student.id}`,
+        id: expectedId,
         ownerId: user.uid,
         classId: activeClass.id,
         studentId: student.id,
@@ -408,10 +452,12 @@ export function GradebookView({
   const updateExamScore = async (student: Student, field: 'sts' | 'sas', rawVal: string) => {
     const parsed = rawVal.trim() === '' ? null : Math.max(0, Math.min(100, Number(rawVal)));
     if (rawVal.trim() !== '' && Number.isNaN(parsed)) return;
+    const expectedId = buildGradeDocId(activeClass.id, student.id);
+    const cached = latestGradesRef.current.get(student.id);
     const existing: StudentGrade =
-      latestGradesRef.current.get(student.id) ||
+      (cached && cached.id === expectedId ? cached : null) ||
       gradeMap.get(student.id) || {
-        id: `${activeClass.id}_${student.id}`,
+        id: expectedId,
         ownerId: user.uid,
         classId: activeClass.id,
         studentId: student.id,
@@ -510,6 +556,15 @@ export function GradebookView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`inline-flex items-center px-3 py-1.5 rounded-xl text-xs font-bold border ${
+              effectiveSemester === 'Ganjil'
+                ? 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800'
+                : 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800'
+            }`}
+          >
+            Semester {effectiveSemester}
+          </span>
           <button
             onClick={openWeightsModal}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold cursor-pointer"
@@ -527,19 +582,24 @@ export function GradebookView({
         </div>
       </div>
 
+      {/* Mode content keyed by class+semester so ScoreInputCell drafts never bleed across semesters */}
+      <div key={`${activeClass.id}__${effectiveSemester}`} className="space-y-5">
       {/* Mode 1: Focused Formative Assessment per TP */}
       {viewMode === 'formative' && (
         <div className="space-y-4">
           {tps.length === 0 ? (
             <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-8 text-center space-y-3">
-              <p className="text-sm text-slate-600 dark:text-slate-400">
-                Belum ada Tujuan Pembelajaran (TP) pada Bank TP Anda.
+              <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+                Belum ada Tujuan Pembelajaran (TP) untuk Semester {effectiveSemester}.
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                Data nilai dan TP Semester Ganjil dan Genap dipisahkan secara ketat agar pengisian nilai tetap fokus dan tidak tercampur.
               </p>
               <button
                 onClick={openAddTp}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold cursor-pointer"
               >
-                <Plus className="w-4 h-4" /> Tambah TP Pertama
+                <Plus className="w-4 h-4" /> Tambah TP Semester {effectiveSemester}
               </button>
             </div>
           ) : (
@@ -1239,10 +1299,10 @@ export function GradebookView({
           <MaterialManagerPanel
             user={user}
             activeClass={activeClass}
-            materials={materials}
+            materials={semesterMaterials}
             tps={tps}
             academicYear={activeClass.academicYear}
-            semester={activeClass.semester}
+            semester={effectiveSemester}
             selectedMaterialFilter={materialFilter}
             onSelectMaterialFilter={setMaterialFilter}
             onSaveMaterial={onSaveMaterial}
@@ -1252,14 +1312,14 @@ export function GradebookView({
 
           {tps.length === 0 ? (
             <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-8 text-center space-y-3">
-              <p className="text-sm text-slate-600 dark:text-slate-400">
-                Belum ada Tujuan Pembelajaran (TP) pada Bank TP Anda.
+              <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+                Belum ada Tujuan Pembelajaran (TP) untuk Semester {effectiveSemester}.
               </p>
               <button
                 onClick={openAddTp}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold cursor-pointer"
               >
-                <Plus className="w-4 h-4" /> Tambah TP Pertama
+                <Plus className="w-4 h-4" /> Tambah TP Semester {effectiveSemester}
               </button>
             </div>
           ) : filteredTpsForTab.length === 0 ? (
@@ -1348,6 +1408,7 @@ export function GradebookView({
           )}
         </div>
       )}
+      </div>
 
       {/* Add Ulangan Harian Modal */}
       {uhModalOpen && (
@@ -1510,13 +1571,13 @@ export function GradebookView({
               <label className="block text-xs font-semibold mb-1.5">
                 Hubungkan ke Materi Pembelajaran (bisa pilih lebih dari satu)
               </label>
-              {materials.length === 0 ? (
+              {semesterMaterials.length === 0 ? (
                 <p className="text-[11px] text-slate-500 bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2">
-                  Belum ada materi terdaftar. Tambahkan materi terlebih dahulu di panel <strong>Kelola Materi Pembelajaran</strong> pada tab Kelola TP.
+                  Belum ada materi terdaftar untuk Semester {effectiveSemester}. Tambahkan materi terlebih dahulu di panel <strong>Kelola Materi Pembelajaran</strong> pada tab Kelola TP.
                 </p>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40">
-                  {materials.map((m) => {
+                  {semesterMaterials.map((m) => {
                     const checked = tpMaterialIds.includes(m.id);
                     return (
                       <label

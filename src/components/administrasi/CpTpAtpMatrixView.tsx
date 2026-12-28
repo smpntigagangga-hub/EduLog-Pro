@@ -50,6 +50,8 @@ interface CpTpAtpMatrixViewProps {
   tps: LearningObjective[];
   materials: LearningMaterial[];
   activeCalendar: SchoolCalendar | null;
+  activeSemester?: Semester;
+  onSemesterChange?: (sem: Semester) => void;
   mappings: TpAtpMappingDoc[];
   onSaveMapping: (
     doc: TpAtpMappingDoc,
@@ -111,6 +113,8 @@ export function CpTpAtpMatrixView({
   tps,
   materials,
   activeCalendar,
+  activeSemester,
+  onSemesterChange,
   mappings,
   onSaveMapping,
   onDeleteMapping,
@@ -120,30 +124,35 @@ export function CpTpAtpMatrixView({
 }: CpTpAtpMatrixViewProps) {
   const schoolId = resolveSchoolId(user);
   const materialMap = useMemo(() => new Map(materials.map((m) => [m.id, m])), [materials]);
+  const effectiveSemester: Semester =
+    activeSemester || activeCalendar?.semester || activeClass?.semester || 'Genap';
 
-  // Matrix documents are TpAtpMappingDoc records storing `matrixRows` (no single-material collision).
+  // Strictly isolate matrix documents to the active semester (Ganjil vs Genap).
   const matrixDocs = useMemo(
     () =>
       mappings
-        .filter((m) => Array.isArray(m.matrixRows))
+        .filter((m) => Array.isArray(m.matrixRows) && m.semester === effectiveSemester)
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
-    [mappings],
+    [mappings, effectiveSemester],
   );
 
-  const buildFreshDoc = (): TpAtpMappingDoc =>
-    createEmptyMatrixDoc({
-      ownerId: user.uid,
-      schoolId,
-      subject: activeClass?.subject || user.subject || 'Bahasa Indonesia',
-      phase: user.educationLevel === 'SD' ? 'C' : user.educationLevel === 'SMP' ? 'D' : 'E',
-      classId: activeClass?.id,
-      className: activeClass?.name,
-      academicYear: activeCalendar?.academicYear || activeClass?.academicYear || '2026/2027',
-      semester: activeCalendar?.semester || activeClass?.semester || 'Ganjil',
-    });
+  const buildFreshDoc = useCallback(
+    (sem: Semester = effectiveSemester): TpAtpMappingDoc =>
+      createEmptyMatrixDoc({
+        ownerId: user.uid,
+        schoolId,
+        subject: activeClass?.subject || user.subject || 'Bahasa Indonesia',
+        phase: user.educationLevel === 'SD' ? 'C' : user.educationLevel === 'SMP' ? 'D' : 'E',
+        classId: activeClass?.id,
+        className: activeClass?.name,
+        academicYear: activeCalendar?.academicYear || activeClass?.academicYear || '2026/2027',
+        semester: sem,
+      }),
+    [effectiveSemester, user.uid, schoolId, activeClass?.subject, activeClass?.id, activeClass?.name, activeClass?.academicYear, user.subject, user.educationLevel, activeCalendar?.academicYear],
+  );
 
   const [doc, setDoc] = useState<TpAtpMappingDoc>(() =>
-    matrixDocs[0] ? normalizeDocForMatrix(matrixDocs[0]) : buildFreshDoc(),
+    matrixDocs[0] ? normalizeDocForMatrix(matrixDocs[0]) : buildFreshDoc(effectiveSemester),
   );
   const [editSeq, setEditSeq] = useState(0);
   const [saveStatus, setSaveStatus] = useState<AutoSaveStatus>('idle');
@@ -206,6 +215,38 @@ export function CpTpAtpMatrixView({
     }
   }, [matrixDocs]);
 
+  // Track semester switches: abort any in-flight AI job, cancel pending auto-save timer
+  // for the old semester (flushing it under its OWN semester), and swap to the new semester's doc.
+  const prevSemesterRef = useRef<Semester>(effectiveSemester);
+  useEffect(() => {
+    if (prevSemesterRef.current === effectiveSemester) return;
+    prevSemesterRef.current = effectiveSemester;
+
+    abortRef.current?.abort();
+    filterAbortRef.current?.abort();
+    createTpAbortRef.current?.abort();
+    setGeneratingRowId(null);
+    setFilteringRowId(null);
+    setCreatingTpRowId(null);
+    setGeneratingAll(false);
+    setOpenTpFilterRowId(null);
+    setAiErrorBanner(null);
+
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+
+    const nextDoc = matrixDocs[0]
+      ? normalizeDocForMatrix(matrixDocs[0])
+      : buildFreshDoc(effectiveSemester);
+    setDoc(nextDoc);
+    savedSeqRef.current = editSeqRef.current;
+    setSaveStatus('idle');
+    setLastSavedAt(matrixDocs[0]?.updatedAt || null);
+    hydratedOnceRef.current = matrixDocs.length > 0;
+  }, [effectiveSemester, matrixDocs, buildFreshDoc]);
+
   const rows = doc.matrixRows || [];
   const docExistsSaved = matrixDocs.some((d) => d.id === doc.id);
 
@@ -221,6 +262,13 @@ export function CpTpAtpMatrixView({
   }, [materials, doc.subject]);
 
   const updateMeta = (patch: Partial<Pick<TpAtpMappingDoc, 'subject' | 'phase' | 'className' | 'academicYear' | 'semester'>>) => {
+    if (patch.semester && patch.semester !== effectiveSemester && onSemesterChange) {
+      if (editSeqRef.current > savedSeqRef.current) {
+        void flushAutoSave();
+      }
+      onSemesterChange(patch.semester);
+      return;
+    }
     setDoc((prev) => ({
       ...prev,
       ...patch,
@@ -1095,10 +1143,19 @@ export function CpTpAtpMatrixView({
             <h3 className="font-display text-base font-bold text-slate-900 dark:text-white flex flex-wrap items-center gap-2">
               <BookOpen className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
               Tabel CP–TP–ATP (Per Baris Elemen)
+              <span
+                className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                  effectiveSemester === 'Ganjil'
+                    ? 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800'
+                    : 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800'
+                }`}
+              >
+                Semester {effectiveSemester}
+              </span>
               <AutoSaveIndicator status={saveStatus} lastSavedAt={lastSavedAt} />
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Elemen & CP diisi manual → Materi Esensial dipilih dari Kelola Materi Pembelajaran → TP otomatis disaring AI sesuai elemen → ATP disusun mendalam mengacu TP secara urut (mudah ke sulit).
+              Pengisian &amp; analisis AI terpisah khusus <strong>Semester {effectiveSemester}</strong>. Elemen &amp; CP diisi manual → Materi Esensial dipilih → TP disaring AI → ATP disusun urut (mudah ke sulit).
             </p>
           </div>
 
@@ -1195,15 +1252,26 @@ export function CpTpAtpMatrixView({
           <div>
             <label className="block text-[11px] font-semibold text-slate-500 mb-1">Semester</label>
             <select
-              value={doc.semester}
+              value={effectiveSemester}
               onChange={(e) => updateMeta({ semester: e.target.value as Semester })}
-              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium"
+              className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-bold ${
+                effectiveSemester === 'Ganjil'
+                  ? 'border-indigo-300 bg-indigo-50 text-indigo-800 dark:border-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-200'
+                  : 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-200'
+              }`}
             >
               <option value="Ganjil">Ganjil</option>
               <option value="Genap">Genap</option>
             </select>
           </div>
         </div>
+
+        {!docExistsSaved && (
+          <div className="rounded-xl border border-dashed border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/25 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200">
+            Lembar <strong>Semester {effectiveSemester}</strong> masih baru dan terpisah dari{' '}
+            <strong>Semester {effectiveSemester === 'Ganjil' ? 'Genap' : 'Ganjil'}</strong>. Isi baris &amp; lakukan analisis AI di sini tanpa mengubah data semester lainnya.
+          </div>
+        )}
       </div>
 
       {/* Warning banner when real-time Gemini AI returns an error */}

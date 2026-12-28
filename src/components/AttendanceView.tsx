@@ -17,6 +17,7 @@ import {
   type AttendanceCode,
   type AttendanceSheet,
   type SchoolClass,
+  type Semester,
   type Student,
   type UserProfile,
 } from '../types/edulog';
@@ -26,6 +27,7 @@ import { AutoSaveIndicator, type AutoSaveStatus } from './AutoSaveIndicator';
 interface AttendanceViewProps {
   user: UserProfile;
   activeClass: SchoolClass | null;
+  activeSemester?: Semester;
   students: Student[];
   attendanceSheets: AttendanceSheet[];
   onSaveAttendance: (
@@ -45,6 +47,7 @@ const CODE_OPTIONS: Array<{ code: AttendanceCode; label: string; short: string; 
 export function AttendanceView({
   user,
   activeClass,
+  activeSemester,
   students,
   attendanceSheets,
   onSaveAttendance,
@@ -62,6 +65,14 @@ export function AttendanceView({
   const [editTick, setEditTick] = useState(0);
   const userTouchedRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const effectiveSemester: Semester = activeSemester || activeClass?.semester || 'Ganjil';
+
+  const getSheetId = useCallback(
+    (cls: SchoolClass, d: string, sem: Semester) =>
+      sem === cls.semester ? `${cls.id}_${d}` : `${cls.id}_${d}_${sem.toLowerCase()}`,
+    [],
+  );
+
   const classSheets = useMemo(
     () =>
       attendanceSheets
@@ -70,12 +81,12 @@ export function AttendanceView({
     [attendanceSheets, activeClass?.id],
   );
 
-  const latestRef = useRef({ activeClass, date, records, notes, classSheets, user });
-  latestRef.current = { activeClass, date, records, notes, classSheets, user };
+  const latestRef = useRef({ activeClass, date, records, notes, classSheets, user, effectiveSemester });
+  latestRef.current = { activeClass, date, records, notes, classSheets, user, effectiveSemester };
   const onSaveRef = useRef(onSaveAttendance);
   onSaveRef.current = onSaveAttendance;
 
-  // Sync draft state when class or date changes
+  // Sync draft state when class, date, or semester changes
   useEffect(() => {
     if (!activeClass) return;
     if (timerRef.current) {
@@ -84,7 +95,8 @@ export function AttendanceView({
     }
     userTouchedRef.current = false;
     setSaveStatus('idle');
-    const existing = classSheets.find((a) => a.date === date);
+    const targetId = getSheetId(activeClass, date, effectiveSemester);
+    const existing = classSheets.find((a) => a.id === targetId) || classSheets.find((a) => a.date === date);
     if (existing) {
       setRecords({ ...existing.records });
       setNotes({ ...existing.notes });
@@ -98,7 +110,7 @@ export function AttendanceView({
       setNotes({});
       setLastSavedAt(null);
     }
-  }, [activeClass?.id, date]);
+  }, [activeClass?.id, date, effectiveSemester, classSheets.length, getSheetId]);
 
   const markAttendanceEdited = () => {
     userTouchedRef.current = true;
@@ -107,10 +119,17 @@ export function AttendanceView({
   };
 
   const commitSheet = useCallback(async (silent: boolean) => {
-    const { activeClass: cls, date: d, records: recs, notes: nts, classSheets: sheets, user: u } =
-      latestRef.current;
+    const {
+      activeClass: cls,
+      date: d,
+      records: recs,
+      notes: nts,
+      classSheets: sheets,
+      user: u,
+      effectiveSemester: sem,
+    } = latestRef.current;
     if (!cls) return false;
-    const id = `${cls.id}_${d}`;
+    const id = getSheetId(cls, d, sem);
     const existing = sheets.find((a) => a.id === id);
     const now = new Date().toISOString();
     const res = await onSaveRef.current(
@@ -135,7 +154,7 @@ export function AttendanceView({
       setSaveStatus('error');
     }
     return ok;
-  }, []);
+  }, [getSheetId]);
 
   useEffect(() => {
     if (!userTouchedRef.current || editTick === 0 || !activeClass) return;
@@ -187,14 +206,14 @@ export function AttendanceView({
   const handleExportRecap = () => {
     if (!activeClass) return;
     downloadCsvFile(
-      `kehadiran_${activeClass.name}_${rangeStart}_${rangeEnd}.csv`,
+      `kehadiran_${activeClass.name}_${effectiveSemester}_${rangeStart}_${rangeEnd}.csv`,
       ['NIS', 'Nama Siswa', 'Hadir', 'Sakit', 'Izin', 'Alpa', 'Total Hari', 'Persentase (%)'],
       sortedStudents.map((s) => {
         const sum = calculateAttendanceSummary(s.id, filteredSheets);
         return [s.nis, s.name, sum.H, sum.S, sum.I, sum.A, sum.totalDays, sum.percentage];
       }),
     );
-    notify('success', 'Rekap kehadiran berhasil diunduh (CSV).');
+    notify('success', `Rekap kehadiran Semester ${effectiveSemester} berhasil diunduh (CSV).`);
   };
 
   if (!activeClass) {
@@ -265,6 +284,15 @@ export function AttendanceView({
                   className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
+              <span
+                className={`text-[11px] font-bold px-2.5 py-1 rounded-full ${
+                  (activeSemester || activeClass.semester) === 'Ganjil'
+                    ? 'bg-sky-50 text-sky-700 border border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800'
+                    : 'bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800'
+                }`}
+              >
+                Semester {activeSemester || activeClass.semester}
+              </span>
               <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2 tabular-nums">
                 <span className="text-emerald-600 dark:text-emerald-400 font-semibold">H: {dailyCounts.H}</span>
                 <span>·</span>

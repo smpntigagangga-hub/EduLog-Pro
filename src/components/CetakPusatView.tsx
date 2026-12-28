@@ -43,6 +43,7 @@ import {
   type RpmRubricCriterion,
   type SchoolCalendar,
   type SchoolClass,
+  type Semester,
   type Student,
   type StudentGrade,
   type TeachingJournal,
@@ -138,6 +139,8 @@ interface CetakPusatViewProps {
   teachingSchedules: TeachingSchedule[];
   officialScheduleFiles: OfficialScheduleFile[];
   adminArchives: AdminArchiveItem[];
+  activeSemester?: Semester;
+  onSemesterChange?: (sem: Semester) => void;
   notify: (type: 'success' | 'error' | 'info' | 'warning', msg: string) => void;
 }
 
@@ -209,6 +212,8 @@ export function CetakPusatView({
   teachingSchedules,
   officialScheduleFiles,
   adminArchives,
+  activeSemester,
+  onSemesterChange,
   notify,
 }: CetakPusatViewProps) {
   const isBk = user.role === 'bk';
@@ -260,8 +265,22 @@ export function CetakPusatView({
     } catch {
       // ignore
     }
-    return 'Genap';
+    return activeSemester || 'Genap';
   });
+  const prevPropSemRef = useRef<Semester | undefined>(activeSemester);
+  useEffect(() => {
+    if (!activeSemester || prevPropSemRef.current === activeSemester) return;
+    prevPropSemRef.current = activeSemester;
+    setProtaSemesterFilter(activeSemester);
+    const matchingCal = schoolCalendars.find((c) => c.semester === activeSemester);
+    if (matchingCal) setSelectedCalId(matchingCal.id);
+    const matchingEw = effectiveWeeks.find((e) => e.semester === activeSemester);
+    if (matchingEw) setSelectedEwId(matchingEw.id);
+    const matchingMap = tpAtpMappings.find(
+      (m) => Array.isArray(m.matrixRows) && m.semester === activeSemester,
+    );
+    if (matchingMap) setSelectedMapId(matchingMap.id);
+  }, [activeSemester, schoolCalendars, effectiveWeeks, tpAtpMappings]);
   const [generatingPdf, setGeneratingPdf] = useState(false);
   const [pageRanges, setPageRanges] = useState<
     Array<{
@@ -2236,6 +2255,7 @@ export function CetakPusatView({
     const schoolId = resolveSchoolId(user);
     let savedOverrides: Record<string, number> = {};
     let savedSemesterOverrides: Record<string, 'Ganjil' | 'Genap'> = {};
+    let savedAtpMergeGroups: Array<{ id: string; memberKeys: string[]; label?: string }> = [];
     let savedManualTarget = 0;
     try {
       const raw = localStorage.getItem(`edulog_prota_matrix_cfg_${user.uid}_${schoolId}`);
@@ -2244,12 +2264,16 @@ export function CetakPusatView({
           manualTargetJp?: number;
           jpOverrides?: Record<string, number>;
           semesterOverrides?: Record<string, 'Ganjil' | 'Genap'>;
+          atpMergeGroups?: Array<{ id: string; memberKeys: string[]; label?: string }>;
         };
         if (parsed?.jpOverrides && typeof parsed.jpOverrides === 'object') {
           savedOverrides = parsed.jpOverrides;
         }
         if (parsed?.semesterOverrides && typeof parsed.semesterOverrides === 'object') {
           savedSemesterOverrides = parsed.semesterOverrides;
+        }
+        if (Array.isArray(parsed?.atpMergeGroups)) {
+          savedAtpMergeGroups = parsed.atpMergeGroups;
         }
         if (typeof parsed?.manualTargetJp === 'number' && parsed.manualTargetJp > 0) {
           savedManualTarget = parsed.manualTargetJp;
@@ -2314,6 +2338,7 @@ export function CetakPusatView({
       totalEffectiveJp,
       jpOverrides: protaTargetJpOverride > 0 && protaTargetJpOverride !== savedManualTarget ? {} : savedOverrides,
       semesterOverrides: savedSemesterOverrides,
+      atpMergeGroups: savedAtpMergeGroups,
       semesterFilter: protaSemesterFilter,
       fallbackSubject: user.subject || 'Bahasa Indonesia',
       fallbackPhase: user.educationLevel === 'SD' ? 'C' : user.educationLevel === 'SMP' ? 'D' : 'E',
@@ -2467,7 +2492,20 @@ export function CetakPusatView({
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
                       {row.atpSteps.map((st) => (
                         <div key={st.key} style={{ whiteSpace: 'nowrap' }}>
-                          {st.number}. <strong>{st.jp} JP</strong>
+                          {st.mergeGroupId && st.isMergePrimary === false ? (
+                            <span style={{ color: '#64748b', fontSize: '9.5px' }}>
+                              {st.number}. <em>ikut {st.mergedNumbers?.[0]}</em>
+                            </span>
+                          ) : st.mergeGroupId && (st.mergedCount || 0) > 1 ? (
+                            <span>
+                              <strong>{st.mergedLabel || st.number}:</strong> <strong>{st.jp} JP</strong>{' '}
+                              <span style={{ fontSize: '9px', color: '#475569' }}>(Gabung)</span>
+                            </span>
+                          ) : (
+                            <span>
+                              {st.number}. <strong>{st.jp} JP</strong>
+                            </span>
+                          )}
                         </div>
                       ))}
                       <div
@@ -2491,7 +2529,19 @@ export function CetakPusatView({
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
                       {row.atpSteps.map((st) => (
                         <div key={st.key} style={{ whiteSpace: 'nowrap' }}>
-                          {st.number}. {st.semester}
+                          {st.mergeGroupId && st.isMergePrimary === false ? (
+                            <span style={{ color: '#64748b', fontSize: '9.5px' }}>
+                              {st.number}. <em>ikut {st.mergedNumbers?.[0]}</em>
+                            </span>
+                          ) : st.mergeGroupId && (st.mergedCount || 0) > 1 ? (
+                            <span>
+                              {st.mergedLabel || st.number}: {st.semester}
+                            </span>
+                          ) : (
+                            <span>
+                              {st.number}. {st.semester}
+                            </span>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -3904,7 +3954,14 @@ export function CetakPusatView({
                       </label>
                       <select
                         value={protaSemesterFilter}
-                        onChange={(e) => setProtaSemesterFilter(e.target.value as ProtaSemesterFilter)}
+                        onChange={(e) => {
+                          const next = e.target.value as ProtaSemesterFilter;
+                          setProtaSemesterFilter(next);
+                          if (next === 'Ganjil' || next === 'Genap') {
+                            prevPropSemRef.current = next;
+                            onSemesterChange?.(next);
+                          }
+                        }}
                         className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold"
                       >
                         <option value="Ganjil">Ganjil</option>

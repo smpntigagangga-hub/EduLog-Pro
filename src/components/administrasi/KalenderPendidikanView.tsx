@@ -54,6 +54,8 @@ interface KalenderPendidikanViewProps {
   analyses: CalendarAnalysisRecord[];
   personalEvents: TeacherCalendarEvent[];
   revisions: DocumentRevision[];
+  activeSemester?: Semester;
+  onSemesterChange?: (sem: Semester) => void;
   onSaveCalendar: (cal: SchoolCalendar, revisionSummary: string) => Promise<void>;
   onDeleteCalendar: (cal: SchoolCalendar) => Promise<void>;
   onSaveAnalysis: (record: CalendarAnalysisRecord) => Promise<void>;
@@ -77,6 +79,8 @@ export function KalenderPendidikanView({
   analyses,
   personalEvents,
   revisions,
+  activeSemester,
+  onSemesterChange,
   onSaveCalendar,
   onDeleteCalendar,
   onSaveAnalysis,
@@ -97,9 +101,10 @@ export function KalenderPendidikanView({
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
     [calendars, isAdmin],
   );
-  const [selectedCalId, setSelectedCalId] = useState<string>(sortedCalendars[0]?.id || '');
-  const activeCalendar =
-    sortedCalendars.find((c) => c.id === selectedCalId) || sortedCalendars[0] || null;
+  const [localSemester, setLocalSemester] = useState<Semester>(
+    sortedCalendars[0]?.semester || 'Ganjil',
+  );
+  const currentSemester: Semester = activeSemester || localSemester;
   const ganjilCalendars = useMemo(
     () => sortedCalendars.filter((c) => c.semester === 'Ganjil'),
     [sortedCalendars],
@@ -108,6 +113,17 @@ export function KalenderPendidikanView({
     () => sortedCalendars.filter((c) => c.semester === 'Genap'),
     [sortedCalendars],
   );
+  const semesterCalendars = currentSemester === 'Ganjil' ? ganjilCalendars : genapCalendars;
+  const [selectedCalId, setSelectedCalId] = useState<string>(sortedCalendars[0]?.id || '');
+  const activeCalendar =
+    semesterCalendars.find((c) => c.id === selectedCalId) || semesterCalendars[0] || null;
+
+  const handleSelectSemester = (sem: Semester) => {
+    setLocalSemester(sem);
+    onSemesterChange?.(sem);
+    const list = sem === 'Ganjil' ? ganjilCalendars : genapCalendars;
+    setSelectedCalId(list[0]?.id || '');
+  };
 
   const sortedAnalyses = useMemo(
     () => [...analyses].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
@@ -155,11 +171,11 @@ export function KalenderPendidikanView({
   const openNewCalendar = () => {
     setEditingCalMeta(false);
     setCalAcademicYear('2026/2027');
-    setCalSemester('Ganjil');
-    setCalStart('2026-07-13');
-    setCalEnd('2026-12-18');
+    setCalSemester(currentSemester);
+    setCalStart(currentSemester === 'Genap' ? '2027-01-04' : '2026-07-13');
+    setCalEnd(currentSemester === 'Genap' ? '2027-06-18' : '2026-12-18');
     setCalSchoolDays([1, 2, 3, 4, 5]);
-    setCalChangeSummary('Pembuatan kalender pendidikan baru');
+    setCalChangeSummary(`Pembuatan kalender pendidikan Semester ${currentSemester}`);
     setCalModalOpen(true);
   };
 
@@ -488,13 +504,44 @@ export function KalenderPendidikanView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {sortedCalendars.length > 1 && (
+            <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+              {([
+                { sem: 'Ganjil' as Semester, count: ganjilCalendars.length },
+                { sem: 'Genap' as Semester, count: genapCalendars.length },
+              ]).map(({ sem, count }) => {
+                const isActive = currentSemester === sem;
+                return (
+                  <button
+                    key={sem}
+                    type="button"
+                    onClick={() => handleSelectSemester(sem)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                      isActive
+                        ? 'bg-sky-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700/70'
+                    }`}
+                  >
+                    <span>{sem}</span>
+                    <span
+                      className={`text-[10px] px-1.5 py-0.5 rounded-full font-semibold ${
+                        isActive
+                          ? 'bg-white/20 text-white'
+                          : 'bg-slate-200/80 dark:bg-slate-700 text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {semesterCalendars.length > 1 && (
               <select
                 value={activeCalendar?.id || ''}
                 onChange={(e) => setSelectedCalId(e.target.value)}
                 className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold"
               >
-                {sortedCalendars.map((c) => (
+                {semesterCalendars.map((c) => (
                   <option key={c.id} value={c.id}>
                     TA {c.academicYear} · {c.semester} (v{c.version})
                   </option>
@@ -566,7 +613,11 @@ export function KalenderPendidikanView({
                         >
                           <button
                             type="button"
-                            onClick={() => setSelectedCalId(c.id)}
+                            onClick={() => {
+                              setLocalSemester(sem);
+                              onSemesterChange?.(sem);
+                              setSelectedCalId(c.id);
+                            }}
                             className="flex-1 min-w-0 text-left cursor-pointer"
                           >
                             <div className="flex flex-wrap items-center gap-1.5">

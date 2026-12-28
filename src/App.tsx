@@ -188,6 +188,7 @@ function EduLogApp() {
   >('teachers');
   const [schoolBackupConfig, setSchoolBackupConfig] = useState<SchoolBackupConfig | null>(null);
   const [selectedClassId, setSelectedClassId] = useState<string>('');
+  const [activeSemester, setActiveSemesterState] = useState<Semester>('Genap');
   const [autoOpenJournal, setAutoOpenJournal] = useState(false);
   const [seedingCloud, setSeedingCloud] = useState(false);
   const gradeWriteQueuesRef = useRef<Map<string, Promise<void>>>(new Map());
@@ -440,6 +441,84 @@ function EduLogApp() {
     [userClasses, selectedClassId],
   );
 
+  useEffect(() => {
+    if (!currentUser) return;
+    try {
+      const saved = localStorage.getItem(`edulog_admin_active_semester_${currentUser.uid}`);
+      if (saved === 'Ganjil' || saved === 'Genap') {
+        setActiveSemesterState(saved);
+        return;
+      }
+    } catch {
+      // ignore
+    }
+    const pubCal = (snapshot.schoolCalendars || []).find((c) => c.status === 'published');
+    if (pubCal?.semester) {
+      setActiveSemesterState(pubCal.semester);
+    } else if (userClasses[0]?.semester) {
+      setActiveSemesterState(userClasses[0].semester);
+    }
+  }, [currentUser?.uid]);
+
+  const handleSemesterChange = useCallback(
+    (sem: Semester) => {
+      setActiveSemesterState(sem);
+      if (currentUser) {
+        try {
+          localStorage.setItem(`edulog_admin_active_semester_${currentUser.uid}`, sem);
+        } catch {
+          // ignore
+        }
+      }
+      const curClass = userClasses.find((c) => c.id === selectedClassId);
+      if (curClass && curClass.semester !== sem) {
+        const match = userClasses.find((c) => c.semester === sem);
+        if (match) setSelectedClassId(match.id);
+      }
+    },
+    [currentUser, userClasses, selectedClassId],
+  );
+
+  const classesById = useMemo(
+    () => new Map(userClasses.map((c) => [c.id, c])),
+    [userClasses],
+  );
+
+  const resolveTpSemester = useCallback(
+    (tp: LearningObjective): Semester => {
+      if (tp.semester === 'Ganjil' || tp.semester === 'Genap') return tp.semester;
+      return classesById.get(tp.classId)?.semester || 'Genap';
+    },
+    [classesById],
+  );
+
+  const resolveGradeSemester = useCallback(
+    (grade: StudentGrade): Semester => {
+      if (grade.id.endsWith('_ganjil')) return 'Ganjil';
+      if (grade.id.endsWith('_genap')) return 'Genap';
+      return classesById.get(grade.classId)?.semester || 'Genap';
+    },
+    [classesById],
+  );
+
+  const resolveAttendanceSemester = useCallback(
+    (sheet: AttendanceSheet): Semester => {
+      if (sheet.id.endsWith('_ganjil')) return 'Ganjil';
+      if (sheet.id.endsWith('_genap')) return 'Genap';
+      return classesById.get(sheet.classId)?.semester || 'Genap';
+    },
+    [classesById],
+  );
+
+  const resolveJournalSemester = useCallback(
+    (journal: TeachingJournal): Semester => {
+      if (journal.id.endsWith('_ganjil')) return 'Ganjil';
+      if (journal.id.endsWith('_genap')) return 'Genap';
+      return classesById.get(journal.classId)?.semester || 'Genap';
+    },
+    [classesById],
+  );
+
   const userStudents = useMemo(
     () => (currentUser ? snapshot.students.filter((s) => s.ownerId === currentUser.uid) : []),
     [snapshot.students, currentUser],
@@ -455,35 +534,50 @@ function EduLogApp() {
     () => (currentUser ? snapshot.learningObjectives.filter((t) => t.ownerId === currentUser.uid) : []),
     [snapshot.learningObjectives, currentUser],
   );
-  const classTps = useMemo(
-    () => resolveUnifiedTeacherTps(userTps, selectedClassId),
-    [userTps, selectedClassId],
-  );
+  // Filter STRICTLY by activeSemester BEFORE unifying by code so Ganjil & Genap never collide or leak
+  const classTps = useMemo(() => {
+    const semesterTps = userTps.filter((t) => resolveTpSemester(t) === activeSemester);
+    return resolveUnifiedTeacherTps(semesterTps, selectedClassId);
+  }, [userTps, selectedClassId, activeSemester, resolveTpSemester]);
   const userAttendance = useMemo(
     () => (currentUser ? snapshot.attendance.filter((a) => a.ownerId === currentUser.uid) : []),
     [snapshot.attendance, currentUser],
   );
+  // Filter STRICTLY by activeSemester so attendance records never leak across semesters
   const classAttendance = useMemo(
-    () => userAttendance.filter((a) => a.classId === selectedClassId),
-    [userAttendance, selectedClassId],
+    () =>
+      userAttendance.filter(
+        (a) =>
+          a.classId === selectedClassId &&
+          resolveAttendanceSemester(a) === activeSemester,
+      ),
+    [userAttendance, selectedClassId, activeSemester, resolveAttendanceSemester],
   );
+  // Filter STRICTLY by activeSemester so UH, STS, SAS, and formative grades never leak across semesters
   const classGrades = useMemo(
     () =>
       currentUser
         ? snapshot.grades.filter(
-            (g) => g.ownerId === currentUser.uid && g.classId === selectedClassId,
+            (g) =>
+              g.ownerId === currentUser.uid &&
+              g.classId === selectedClassId &&
+              resolveGradeSemester(g) === activeSemester,
           )
         : [],
-    [snapshot.grades, currentUser, selectedClassId],
+    [snapshot.grades, currentUser, selectedClassId, activeSemester, resolveGradeSemester],
   );
+  // Filter STRICTLY by activeSemester so teaching journals never leak across semesters
   const classJournals = useMemo(
     () =>
       currentUser
         ? snapshot.journals.filter(
-            (j) => j.ownerId === currentUser.uid && j.classId === selectedClassId,
+            (j) =>
+              j.ownerId === currentUser.uid &&
+              j.classId === selectedClassId &&
+              resolveJournalSemester(j) === activeSemester,
           )
         : [],
-    [snapshot.journals, currentUser, selectedClassId],
+    [snapshot.journals, currentUser, selectedClassId, activeSemester, resolveJournalSemester],
   );
   const userGrades = useMemo(
     () => (currentUser ? snapshot.grades.filter((g) => g.ownerId === currentUser.uid) : []),
@@ -1148,9 +1242,15 @@ function EduLogApp() {
   ): Promise<boolean> => {
     try {
       const matchKey = normalizeTpCode(previousCode || tp.code);
+      const targetSem = resolveTpSemester(tp);
       const syncedLegacyTps: LearningObjective[] = previousCode
         ? userTps
-            .filter((t) => t.id !== tp.id && normalizeTpCode(t.code) === matchKey)
+            .filter(
+              (t) =>
+                t.id !== tp.id &&
+                normalizeTpCode(t.code) === matchKey &&
+                resolveTpSemester(t) === targetSem,
+            )
             .map((t) => ({
               ...t,
               code: tp.code,
@@ -1158,6 +1258,7 @@ function EduLogApp() {
               weight: tp.weight,
               formativeColumns: tp.formativeColumns,
               summativeColumns: tp.summativeColumns,
+              semester: targetSem,
               ...(tp.indicators !== undefined ? { indicators: tp.indicators } : {}),
               updatedAt: tp.updatedAt,
             }))
@@ -1197,8 +1298,15 @@ function EduLogApp() {
   const handleDeleteTp = (tpId: string) => {
     const target = userTps.find((t) => t.id === tpId);
     const matchKey = target ? normalizeTpCode(target.code) : '';
+    const targetSem = target ? resolveTpSemester(target) : activeSemester;
     const idsToDelete = target
-      ? userTps.filter((t) => t.id === tpId || normalizeTpCode(t.code) === matchKey).map((t) => t.id)
+      ? userTps
+          .filter(
+            (t) =>
+              t.id === tpId ||
+              (normalizeTpCode(t.code) === matchKey && resolveTpSemester(t) === targetSem),
+          )
+          .map((t) => t.id)
       : [tpId];
     const idSet = new Set(idsToDelete);
 
@@ -3668,6 +3776,8 @@ function EduLogApp() {
         online={online}
         activeTab={activeTab}
         onSelectTab={setActiveTab}
+        activeSemester={activeSemester}
+        onSemesterChange={handleSemesterChange}
         classes={userClasses}
         selectedClassId={selectedClassId}
         onSelectClassId={setSelectedClassId}
@@ -3688,6 +3798,7 @@ function EduLogApp() {
             user={currentUser}
             settings={snapshot.settings}
             activeClass={activeClass}
+            activeSemester={activeSemester}
             students={classStudents}
             tps={classTps}
             attendanceSheets={classAttendance}
@@ -3715,6 +3826,8 @@ function EduLogApp() {
             masterStudents={snapshot.masterStudents || []}
             selectedClassId={selectedClassId}
             onSelectClassId={setSelectedClassId}
+            activeSemester={activeSemester}
+            onSemesterChange={handleSemesterChange}
             students={userStudents}
             allTps={userTps}
             onSaveClass={handleSaveClass}
@@ -3733,6 +3846,7 @@ function EduLogApp() {
           <AttendanceView
             user={currentUser}
             activeClass={activeClass}
+            activeSemester={activeSemester}
             students={classStudents}
             attendanceSheets={classAttendance}
             onSaveAttendance={handleSaveAttendance}
@@ -3744,6 +3858,7 @@ function EduLogApp() {
           <GradebookView
             user={currentUser}
             activeClass={activeClass}
+            activeSemester={activeSemester}
             students={classStudents}
             tps={classTps}
             grades={classGrades}
@@ -3762,6 +3877,7 @@ function EduLogApp() {
           <JournalsView
             user={currentUser}
             activeClass={activeClass}
+            activeSemester={activeSemester}
             tps={classTps}
             journals={classJournals}
             autoOpenNew={autoOpenJournal}
@@ -3789,6 +3905,8 @@ function EduLogApp() {
             mode={mode === 'cloud' ? 'cloud' : 'demo'}
             activeClass={activeClass}
             userClasses={userClasses}
+            activeSemester={activeSemester}
+            onSemesterChange={handleSemesterChange}
             tps={classTps}
             allTps={userTps}
             materials={userMaterials}
@@ -3845,6 +3963,7 @@ function EduLogApp() {
           <RapotView
             user={currentUser}
             activeClass={activeClass}
+            activeSemester={activeSemester}
             students={classStudents}
             tps={classTps}
             grades={classGrades}
@@ -3874,6 +3993,8 @@ function EduLogApp() {
             teachingSchedules={visibleSchedules}
             officialScheduleFiles={visibleOfficialScheduleFiles}
             adminArchives={userArchives}
+            activeSemester={activeSemester}
+            onSemesterChange={handleSemesterChange}
             notify={notify}
           />
         )}
@@ -3900,6 +4021,7 @@ function EduLogApp() {
           <BkView
             user={currentUser}
             snapshot={snapshot}
+            activeSemester={activeSemester}
             onSaveAssignedClasses={(classNames) =>
               handleUpdateBkAssignedClasses(currentUser.uid, classNames)
             }
