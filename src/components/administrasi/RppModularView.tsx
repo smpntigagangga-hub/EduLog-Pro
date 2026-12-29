@@ -34,6 +34,7 @@ import type {
   LessonPlan,
   RpmAlignmentReport,
   RpmAssessmentModule,
+  RpmAtpLink,
   RpmLearningDesign,
   RpmLearningExperience,
   RpmLkpdModule,
@@ -66,6 +67,8 @@ import {
   detectDefaultMinutesPerJp,
   extractGradeLevel,
   filterMaterialsForGradeAndSearch,
+  getAtpMatchKey,
+  getAtpsForSelectedTps,
   getElementNamesForTp,
   getElementsForMaterial,
   getLearningModelSpec,
@@ -595,6 +598,23 @@ export function RppModularView({
     return tps.filter((t) => set.has(t.id));
   }, [draft, tps]);
 
+  // Stage 1 Step F: ATP steps strictly connected to the selected TPs
+  const connectedAtpOptions = useMemo<RpmAtpLink[]>(() => {
+    return getAtpsForSelectedTps(selectedTps, selectedElementOption, elementOptions);
+  }, [selectedTps, selectedElementOption, elementOptions]);
+
+  const selectedAtpKeySet = useMemo(() => {
+    const saved = draft?.rpmData?.learningDesign?.atpSteps || [];
+    return new Set(saved.map((a) => getAtpMatchKey(a)).filter(Boolean));
+  }, [draft?.rpmData?.learningDesign?.atpSteps]);
+
+  const selectedAtpSteps = useMemo<RpmAtpLink[]>(() => {
+    if (connectedAtpOptions.length > 0) {
+      return connectedAtpOptions.filter((a) => selectedAtpKeySet.has(getAtpMatchKey(a)));
+    }
+    return draft?.rpmData?.learningDesign?.atpSteps || [];
+  }, [connectedAtpOptions, selectedAtpKeySet, draft?.rpmData?.learningDesign?.atpSteps]);
+
   const effectiveWeeksRef = useMemo(() => {
     if (!draft) return '';
     const norm = (s?: string) => (s || '').trim().toLowerCase();
@@ -832,9 +852,12 @@ export function RppModularView({
         description: t.description,
         indicators: t.indicators,
       })),
-      atpSteps: (design?.atpSteps || selectedElementOption?.atpSteps || []).map((a) => ({
+      atpSteps: selectedAtpSteps.map((a) => ({
+        id: a.id,
         label: a.label,
         element: a.element,
+        ...(a.tpCodes?.length ? { tpCodes: a.tpCodes } : {}),
+        ...(a.estimatedJp ? { estimatedJp: a.estimatedJp } : {}),
       })),
       jpCount: totalJp,
       jpPerMeeting,
@@ -859,7 +882,7 @@ export function RppModularView({
       existingLkpd: draft.rpmData?.lkpd,
       existingRubric: draft.rpmData?.rubric,
     };
-  }, [draft, defaultMinutesPerJp, selectedElementOption, selectedTps]);
+  }, [draft, defaultMinutesPerJp, selectedElementOption, selectedTps, selectedAtpSteps]);
 
   const applyModuleResult = useCallback(
     async (
@@ -912,7 +935,7 @@ export function RppModularView({
           nextRpm.learningDesign = {
             ...d,
             recommendedDimensions: Array.isArray(d.recommendedDimensions) ? d.recommendedDimensions : [],
-            atpSteps: rpmPrev.learningDesign?.atpSteps || selectedElementOption?.atpSteps || [],
+            atpSteps: rpmPrev.learningDesign?.atpSteps || [],
             cpTextSnapshot: d.cpTextSnapshot || selectedElementOption?.cpText || '',
           };
         } else if (moduleKey === 'experience') {
@@ -1330,11 +1353,84 @@ export function RppModularView({
   const toggleTpSelection = (tpId: string) => {
     mutateDraft((prev) => {
       const exists = prev.tpIds.includes(tpId);
+      const nextTpIds = exists ? prev.tpIds.filter((id) => id !== tpId) : [...prev.tpIds, tpId];
+      const nextSelectedTps = tps.filter((t) => nextTpIds.includes(t.id));
+      const allowedAtps = getAtpsForSelectedTps(nextSelectedTps, selectedElementOption, elementOptions);
+      const allowedKeySet = new Set(allowedAtps.map((a) => getAtpMatchKey(a)));
+      const prevAtps = prev.rpmData?.learningDesign?.atpSteps || [];
+      const nextAtps =
+        nextSelectedTps.length === 0
+          ? []
+          : prevAtps.filter((a) => allowedKeySet.has(getAtpMatchKey(a)));
       return {
         ...prev,
-        tpIds: exists ? prev.tpIds.filter((id) => id !== tpId) : [...prev.tpIds, tpId],
+        tpIds: nextTpIds,
+        atpId: nextAtps[0]?.id,
+        rpmData: {
+          ...(prev.rpmData || {}),
+          learningDesign: {
+            ...(prev.rpmData?.learningDesign || { selectedModel: 'PBL' }),
+            atpSteps: nextAtps,
+          },
+        },
       };
     });
+  };
+
+  const toggleAtpSelection = (atp: RpmAtpLink) => {
+    mutateDraft((prev) => {
+      const targetKey = getAtpMatchKey(atp);
+      const current = prev.rpmData?.learningDesign?.atpSteps || [];
+      const exists = current.some((item) => getAtpMatchKey(item) === targetKey);
+      const nextAtps = exists
+        ? current.filter((item) => getAtpMatchKey(item) !== targetKey)
+        : [
+            ...connectedAtpOptions.filter(
+              (opt) =>
+                getAtpMatchKey(opt) === targetKey ||
+                current.some((item) => getAtpMatchKey(item) === getAtpMatchKey(opt)),
+            ),
+          ];
+      return {
+        ...prev,
+        atpId: nextAtps[0]?.id,
+        rpmData: {
+          ...(prev.rpmData || {}),
+          learningDesign: {
+            ...(prev.rpmData?.learningDesign || { selectedModel: 'PBL' }),
+            atpSteps: nextAtps,
+          },
+        },
+      };
+    });
+  };
+
+  const handleSelectAllAtps = () => {
+    mutateDraft((prev) => ({
+      ...prev,
+      atpId: connectedAtpOptions[0]?.id,
+      rpmData: {
+        ...(prev.rpmData || {}),
+        learningDesign: {
+          ...(prev.rpmData?.learningDesign || { selectedModel: 'PBL' }),
+          atpSteps: connectedAtpOptions,
+        },
+      },
+    }));
+  };
+
+  const handleClearAtps = () => {
+    mutateDraft((prev) => ({
+      ...prev,
+      atpId: undefined,
+      rpmData: {
+        ...(prev.rpmData || {}),
+        learningDesign: {
+          ...(prev.rpmData?.learningDesign || { selectedModel: 'PBL' }),
+          atpSteps: [],
+        },
+      },
+    }));
   };
 
   const toggleDimension = (dimKey: string) => {
@@ -1426,6 +1522,11 @@ export function RppModularView({
           className: base.className || '',
           materialNames: base.materialNames || [],
           tps: selectedTps.map((t) => ({ code: t.code, description: t.description })),
+          atpSteps: selectedAtpSteps.map((a) => ({
+            label: a.label,
+            element: a.element,
+            tpCodes: a.tpCodes,
+          })),
         },
       );
       if (apiRes.ok && apiRes.data?.content) {
@@ -1479,6 +1580,7 @@ export function RppModularView({
               unitName: undefined,
               element: undefined,
               cpId: undefined,
+              atpId: undefined,
               tpIds: [],
               rpmData: {
                 ...(prev.rpmData || {}),
@@ -1511,6 +1613,7 @@ export function RppModularView({
       // Strictly clear previous element & TP selection when switching material so nothing leaks!
       element: singleElement ? singleElement.element : undefined,
       cpId: singleElement ? singleElement.cpId : undefined,
+      atpId: undefined,
       tpIds: [],
       rpmData: {
         ...(prev.rpmData || {}),
@@ -1518,7 +1621,7 @@ export function RppModularView({
         learningDesign: {
           ...(prev.rpmData?.learningDesign || { selectedModel: 'PBL' }),
           cpTextSnapshot: singleElement ? singleElement.cpText : '',
-          atpSteps: singleElement ? singleElement.atpSteps : [],
+          atpSteps: [],
         },
       },
     }));
@@ -1527,35 +1630,51 @@ export function RppModularView({
   const handleSelectElement = (opt: MaterialElementLink | null) => {
     mutateDraft((prev) => {
       if (!opt) {
+        const nextTpIds = prev.tpIds.filter((id) => materialAllTps.some((tp) => tp.id === id));
+        const nextSelectedTps = tps.filter((t) => nextTpIds.includes(t.id));
+        const allowedAtps = getAtpsForSelectedTps(nextSelectedTps, null, elementOptions);
+        const allowedKeySet = new Set(allowedAtps.map((a) => getAtpMatchKey(a)));
+        const nextAtps = (prev.rpmData?.learningDesign?.atpSteps || []).filter((a) =>
+          allowedKeySet.has(getAtpMatchKey(a)),
+        );
         return {
           ...prev,
           element: undefined,
           cpId: undefined,
+          atpId: nextAtps[0]?.id,
           // Keep only TPs that actually belong to the selected material
-          tpIds: prev.tpIds.filter((id) => materialAllTps.some((tp) => tp.id === id)),
+          tpIds: nextTpIds,
           rpmData: {
             ...(prev.rpmData || {}),
             learningDesign: {
               ...(prev.rpmData?.learningDesign || { selectedModel: 'PBL' }),
               cpTextSnapshot: '',
-              atpSteps: [],
+              atpSteps: nextAtps,
             },
           },
         };
       }
       const allowedTpIds = new Set(opt.linkedTpIds);
+      const nextTpIds = prev.tpIds.filter((id) => allowedTpIds.has(id));
+      const nextSelectedTps = tps.filter((t) => nextTpIds.includes(t.id));
+      const allowedAtps = getAtpsForSelectedTps(nextSelectedTps, opt, elementOptions);
+      const allowedKeySet = new Set(allowedAtps.map((a) => getAtpMatchKey(a)));
+      const nextAtps = (prev.rpmData?.learningDesign?.atpSteps || []).filter((a) =>
+        allowedKeySet.has(getAtpMatchKey(a)),
+      );
       return {
         ...prev,
         element: opt.element,
         cpId: opt.cpId,
+        atpId: nextAtps[0]?.id,
         // Drop any previously checked TP that does not belong to this element
-        tpIds: prev.tpIds.filter((id) => allowedTpIds.has(id)),
+        tpIds: nextTpIds,
         rpmData: {
           ...(prev.rpmData || {}),
           learningDesign: {
             ...(prev.rpmData?.learningDesign || { selectedModel: 'PBL' }),
             cpTextSnapshot: opt.cpText,
-            atpSteps: opt.atpSteps,
+            atpSteps: nextAtps,
           },
         },
       };
@@ -1836,7 +1955,7 @@ export function RppModularView({
           <div>
             <h3 className="text-base font-bold text-slate-900">Tahap 1 — Materi &amp; Tujuan Pembelajaran</h3>
             <p className="text-xs text-slate-600 mt-0.5">
-              Ikuti alur: <strong>Kelas → Materi → Mata Pelajaran (otomatis) → Elemen → TP</strong>. Sistem mengambil data asli dari EduLog Pro tanpa menggandakan atau mengubah TP asli.
+              Ikuti alur: <strong>Kelas → Materi → Mata Pelajaran (otomatis) → Elemen → TP → ATP</strong>. Sistem mengambil data asli dari EduLog Pro tanpa menggandakan atau mengubah TP asli.
             </p>
           </div>
 
@@ -2151,12 +2270,122 @@ export function RppModularView({
             )}
           </div>
 
-          {/* F. Stimulus Pembelajaran (Opsional · AI Real-Time) */}
+          {/* F. Pemilihan ATP (Alur Tujuan Pembelajaran) — strictly connected to selected TPs */}
+          <div className="space-y-2 pt-4 border-t border-slate-200">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-bold text-slate-800">
+                  F. Pemilihan ATP (Alur Tujuan Pembelajaran) — {selectedAtpSteps.length} terpilih
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Pilih ATP yang terkoneksi dengan TP terpilih agar AI menyesuaikan pengalaman belajar, asesmen, rubrik, dan LKPD secara presisi.
+                </p>
+              </div>
+              {connectedAtpOptions.length > 0 && (
+                <div className="flex items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={handleSelectAllAtps}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold hover:bg-emerald-100 cursor-pointer"
+                  >
+                    Pilih Semua
+                  </button>
+                  {selectedAtpSteps.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleClearAtps}
+                      className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-600 font-semibold hover:bg-slate-100 cursor-pointer"
+                    >
+                      Kosongkan
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {selectedTps.length === 0 ? (
+              <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-xl p-4">
+                Pilih minimal 1 Tujuan Pembelajaran (TP) pada bagian E untuk memuat ATP yang terkoneksi.
+              </p>
+            ) : connectedAtpOptions.length === 0 ? (
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-xs text-amber-900 space-y-2.5">
+                <p className="flex items-start gap-2 font-medium">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    Belum ada ATP yang terhubung dengan TP terpilih pada halaman CP, TP &amp; ATP. AI tetap dapat membuat RPP berdasarkan TP, atau lengkapi pemetaan ATP terlebih dahulu.
+                  </span>
+                </p>
+                {onOpenCpTpAtp && (
+                  <button
+                    type="button"
+                    onClick={onOpenCpTpAtp}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 font-semibold hover:bg-amber-100 cursor-pointer"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Buka CP, TP &amp; ATP</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                {connectedAtpOptions.map((atp, idx) => {
+                  const key = getAtpMatchKey(atp);
+                  const checked = selectedAtpKeySet.has(key);
+                  const selectedCodeSet = new Set(
+                    selectedTps.map((tp) => (tp.code || '').trim().toLowerCase()),
+                  );
+                  const matchedTpCodes = (atp.tpCodes || []).filter((code) =>
+                    selectedCodeSet.has(code.trim().toLowerCase()),
+                  );
+                  return (
+                    <label
+                      key={atp.id || `atp-opt-${idx}`}
+                      className={`flex items-start gap-2.5 p-3 rounded-xl border text-xs cursor-pointer transition-colors ${
+                        checked ? 'bg-sky-50/80 border-sky-400' : 'bg-white border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleAtpSelection(atp)}
+                        className="mt-0.5 accent-sky-600 shrink-0"
+                      />
+                      <div className="space-y-1 min-w-0">
+                        <div className="text-slate-800 leading-relaxed">
+                          <span className="font-bold text-sky-900 mr-1.5">ATP {idx + 1}.</span>
+                          <span>{atp.label}</span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 text-[10px]">
+                          {atp.element && (
+                            <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-medium">
+                              Elemen: {atp.element}
+                            </span>
+                          )}
+                          {matchedTpCodes.length > 0 && (
+                            <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-medium">
+                              TP: {matchedTpCodes.join(', ')}
+                            </span>
+                          )}
+                          {atp.estimatedJp && atp.estimatedJp > 0 ? (
+                            <span className="px-2 py-0.5 rounded bg-sky-100 text-sky-800 font-medium">
+                              Est. {atp.estimatedJp} JP
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* G. Stimulus Pembelajaran (Opsional · AI Real-Time) */}
           <div className="space-y-3 pt-4 border-t border-slate-200">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="text-xs font-bold text-slate-800">
-                  F. Stimulus Pembelajaran (Opsional · AI Real-Time)
+                  G. Stimulus Pembelajaran (Opsional · AI Real-Time)
                 </p>
                 <p className="text-[11px] text-slate-500 mt-0.5">
                   Cukup isi judul dan gambaran singkat, lalu klik Generate Stimulus AI. Stimulus akan dipakai otomatis pada tahap Desain, Pengalaman Belajar, Asesmen, dan LKPD.

@@ -30,7 +30,7 @@ export interface RppModuleGenContext {
   materialNames: string[];
   materialDescription: string;
   tps: Array<{ id: string; code: string; description: string; indicators?: string }>;
-  atpSteps: Array<{ label: string; element?: string }>;
+  atpSteps: Array<{ id?: string; label: string; element?: string; tpCodes?: string[]; estimatedJp?: number }>;
   jpCount: number;
   jpPerMeeting?: number;
   minutesPerJp: number;
@@ -169,9 +169,11 @@ export function generateDesignLocally(ctx: RppModuleGenContext): RpmLearningDesi
     recommendedDimensions: dimRec.dims,
     dimensionRecommendationReason: dimRec.reason,
     atpSteps: ctx.atpSteps.map((a, idx) => ({
-      id: `atp-${idx + 1}`,
+      id: a.id || `atp-${idx + 1}`,
       label: a.label,
       element: a.element || ctx.element,
+      ...(a.tpCodes?.length ? { tpCodes: a.tpCodes } : {}),
+      ...(a.estimatedJp ? { estimatedJp: a.estimatedJp } : {}),
     })),
     cpTextSnapshot: ctx.cpText,
   };
@@ -638,28 +640,28 @@ export function generateAlignmentLocally(ctx: RppModuleGenContext): RpmAlignment
   });
 
   checks.push({
-    dimension: 'TP → LKPD',
-    sourceRef: `${tpCount} TP terpilih`,
+    dimension: 'TP & ATP → LKPD',
+    sourceRef: ctx.atpSteps.length > 0 ? `${tpCount} TP · ${ctx.atpSteps.length} ATP terpilih` : `${tpCount} TP terpilih`,
     targetRef: hasLkpd ? `${ctx.existingLkpd!.tasks.length} tugas LKPD` : 'LKPD belum dibuat',
     status: hasLkpd ? 'Sesuai' : 'Belum terukur',
     finding: hasLkpd
-      ? 'LKPD sudah memuat tujuan, stimulus, langkah aktivitas, dan tugas yang merujuk pada TP.'
-      : 'Modul LKPD belum tersedia untuk diverifikasi terhadap TP.',
+      ? 'LKPD sudah memuat tujuan, stimulus, langkah aktivitas, dan tugas yang merujuk pada TP dan ATP terpilih.'
+      : 'Modul LKPD belum tersedia untuk diverifikasi terhadap TP dan ATP.',
     recommendation: hasLkpd
-      ? 'Pastikan setiap TP memiliki minimal satu tugas spesifik di LKPD.'
+      ? 'Pastikan setiap TP dan ATP terpilih memiliki minimal satu aktivitas/tugas spesifik di LKPD.'
       : 'Generate modul LKPD pada tahap 6.',
   });
 
   checks.push({
-    dimension: 'TP → Indikator Asesmen',
-    sourceRef: `${tpCount} TP terpilih`,
+    dimension: 'TP & ATP → Indikator Asesmen',
+    sourceRef: ctx.atpSteps.length > 0 ? `${tpCount} TP · ${ctx.atpSteps.length} ATP terpilih` : `${tpCount} TP terpilih`,
     targetRef: hasAssess ? ctx.existingAssessment!.summative.alignedType : 'Asesmen belum dibuat',
     status: hasAssess ? 'Sesuai' : 'Belum terukur',
     finding: hasAssess
       ? `Asesmen sumatif (${ctx.existingAssessment!.summative.alignedType}) beserta diagnostik dan formatif telah disusun.`
       : 'Modul Asesmen belum disusun sehingga indikator belum terukur.',
     recommendation: hasAssess
-      ? 'Verifikasi bahwa bentuk tagihan sumatif sesuai kompetensi utama setiap TP.'
+      ? 'Verifikasi bahwa bentuk tagihan sumatif sesuai kompetensi utama setiap TP dan alur ATP terpilih.'
       : 'Generate modul Asesmen pada tahap 5.',
   });
 

@@ -3822,6 +3822,14 @@ async function startServer() {
         return `${String(o.code ?? '').trim()}: ${String(o.description ?? '').trim()}`.slice(0, 400);
       })
       .filter((s) => s.length > 2);
+    const atpSteps = (Array.isArray(body.atpSteps) ? body.atpSteps : [])
+      .slice(0, 15)
+      .map((a) => {
+        const o = (a || {}) as Record<string, unknown>;
+        const label = String(o.label ?? '').trim().slice(0, 400);
+        return label;
+      })
+      .filter(Boolean);
 
     startTpAtpJob(res, async (ai) => {
       const variationId = crypto.randomUUID();
@@ -3830,7 +3838,7 @@ async function startServer() {
         generation_config: { thinking_level: 'low' },
         system_instruction: [
           'Anda adalah penulis bahan ajar dan pakar Kurikulum Merdeka EduLog Pro.',
-          'Tugas: Kembangkan STIMULUS PEMBELAJARAN berbahasa Indonesia yang hidup, kontekstual, dekat dengan pengalaman peserta didik di Indonesia, dan selaras dengan materi/TP.',
+          'Tugas: Kembangkan STIMULUS PEMBELAJARAN berbahasa Indonesia yang hidup, kontekstual, dekat dengan pengalaman peserta didik di Indonesia, dan selaras dengan materi, TP, serta ATP terpilih (jika tersedia).',
           'ATURAN:',
           '- Gunakan judul dan gambaran singkat guru sebagai inti cerita/fakta/fenomena.',
           '- Tulis 2–4 paragraf utuh (sekitar 160–320 kata) yang menggugah rasa ingin tahu, bernalar kritis, dan siap dipakai di kegiatan awal maupun LKPD.',
@@ -3844,6 +3852,7 @@ async function startServer() {
           className,
           materialNames,
           tps,
+          atpSteps: atpSteps.length > 0 ? atpSteps : undefined,
           variationSeed: variationId,
         }),
         store: false,
@@ -3920,11 +3929,33 @@ async function startServer() {
       return;
     }
 
+    const atpSteps = (Array.isArray(ctx.atpSteps) ? ctx.atpSteps : [])
+      .slice(0, 20)
+      .map((a) => {
+        const o = (a || {}) as Record<string, unknown>;
+        const tpCodes = Array.isArray(o.tpCodes)
+          ? o.tpCodes.map((c) => String(c ?? '').trim().slice(0, 40)).filter(Boolean).slice(0, 12)
+          : [];
+        const estJp = Number(o.estimatedJp);
+        return {
+          id: String(o.id ?? '').trim().slice(0, 120) || undefined,
+          label: String(o.label ?? '').trim().slice(0, 600),
+          element: String(o.element ?? '').trim().slice(0, 160) || undefined,
+          tpCodes: tpCodes.length > 0 ? tpCodes : undefined,
+          estimatedJp: Number.isFinite(estJp) && estJp > 0 ? estJp : undefined,
+        };
+      })
+      .filter((a) => a.label);
+
     startTpAtpJob(res, async (ai) => {
       const meetingRule =
         meetingCount > 1
           ? `ATURAN PERTEMUAN (${meetingCount} PERTEMUAN — WAJIB DIPISAH UTUH): Seluruh TP diajarkan dalam ${meetingCount} pertemuan (${jpPerMeeting} JP/pertemuan × ${minutesPerJp} menit = ${minutesPerMeeting} menit per pertemuan; total ${totalJp} JP = ${totalMinutes} menit). Setiap pertemuan WAJIB berdiri sendiri secara lengkap dan TIDAK BOLEH dicampur antara pertemuan ke-1, ke-2, dst.`
           : `ATURAN PERTEMUAN: 1 kali pertemuan (${jpPerMeeting} JP × ${minutesPerJp} menit = ${totalMinutes} menit).`;
+
+      const atpRule = atpSteps.length > 0
+        ? `ATURAN ATP TERPILIH (WAJIB DIPERTIMBANGKAN & DISELARASKAN):\nGuru memilih ${atpSteps.length} Alur Tujuan Pembelajaran (ATP) berikut yang terkoneksi dengan TP:\n${atpSteps.map((a, i) => `${i + 1}. ${a.label}${a.tpCodes?.length ? ` [TP: ${a.tpCodes.join(', ')}]` : ''}`).join('\n')}\nPastikan pengalaman belajar, tahapan aktivitas, pertanyaan pemantik, asesmen (awal, formatif, sumatif), LKPD, dan rubrik disusun berdasarkan pertimbangan TP DAN ATP terpilih secara utuh.`
+        : '';
 
       const stimulusRule = hasStimulus
         ? `ATURAN STIMULUS GURU (WAJIB DIINTEGRASIKAN): Guru telah menyiapkan stimulus berjudul "${stimulusTitle || 'Stimulus Utama'}". Gunakan isi/gambaran stimulus ini sebagai jangkar kontekstual utama pada pertanyaan pemantik, kegiatan awal/mengamati, soal LKPD (masukkan atau rujuk stimulus ini di stimulusText), serta asesmen dan rubrik.`
@@ -3950,9 +3981,10 @@ async function startServer() {
           'Anda adalah pakar desain pembelajaran Kurikulum Merdeka dan Pembelajaran Mendalam (Deep Learning).',
           'Tugas: Susun Desain Pembelajaran (Praktik Pedagogis, Kemitraan, Lingkungan, Pemanfaatan Digital, Media, Diferensiasi, Pertanyaan Pemantik, Pengetahuan Awal, dan Rekomendasi Dimensi Profil Lulusan).',
           meetingRule,
+          atpRule,
           stimulusRule,
           'ATURAN KETAT:',
-          '1. Nilai apakah `selectedModel` cocok dengan kata kerja operasional (KKO) dan produk pada `tps`. Jika kurang cocok, isi `modelFitStatus: "perlu_penyesuaian"`, jelaskan secara jujur di `modelWarning`, dan usulkan model alternatif di `suggestedAlternativeModel`.',
+          '1. Nilai apakah `selectedModel` cocok dengan kata kerja operasional (KKO), produk pada `tps`, serta alur `atpSteps` terpilih. Jika kurang cocok, isi `modelFitStatus: "perlu_penyesuaian"`, jelaskan secara jujur di `modelWarning`, dan usulkan model alternatif di `suggestedAlternativeModel`.',
           '2. Gunakan istilah 8 Dimensi Profil Lulusan resmi: "Keimanan dan Ketakwaan terhadap Tuhan YME", "Kewargaan", "Penalaran Kritis", "Kreativitas", "Kolaborasi", "Kemandirian", "Kesehatan", "Komunikasi". Rekomendasikan hanya 2–4 dimensi yang PALING relevan (jangan pilih semua 8).',
           '3. Pemanfaatan digital harus bersifat opsional/realistis (tetap jalan jika fasilitas minim).',
           '4. Bahasa Indonesia formal, konkret, langsung dapat dipakai guru SMP/SD/SMA.',
@@ -3963,6 +3995,7 @@ async function startServer() {
             ? `Tugas: Susun array \`meetingExperiences\` berisi TEPAT ${meetingCount} objek pertemuan yang TERPISAH UTUH (Pertemuan 1, Pertemuan 2, ..., Pertemuan ${meetingCount}).`
             : 'Tugas: Susun modul PENGALAMAN BELAJAR operasional dalam 3 fase wajib: `memahami` (Pendahuluan), `mengaplikasi` (Kegiatan Inti), dan `merefleksi` (Penutup).',
           meetingRule,
+          atpRule,
           stimulusRule,
           meetingCount > 1
             ? `ATURAN PEMISAHAN PERTEMUAN (WAJIB):
@@ -3975,7 +4008,7 @@ async function startServer() {
             ? `ATURAN WAKTU: Di SETIAP objek pertemuan dalam \`meetingExperiences\`, jumlah \`durationMinutes\` dari \`memahami\` + \`mengaplikasi\` + \`merefleksi\` HARUS tepat ${minutesPerMeeting} menit.`
             : `ATURAN WAKTU: Total \`durationMinutes\` seluruh step di \`memahami\` + \`mengaplikasi\` + \`merefleksi\` HARUS tepat sama dengan ${totalMinutes} menit.`,
           'ATURAN KUALITAS:',
-          '- Tulis `teacherActivity` dan `studentActivity` secara konkret dan operasional (sebut topik materi dan aksi nyata, bukan kalimat klise/generik).',
+          '- Tulis `teacherActivity` dan `studentActivity` secara konkret dan operasional (sebut topik materi dan aksi nyata, bukan kalimat klise/generik) serta selaraskan urutan tahapan dengan `atpSteps` terpilih.',
           '- Integrasikan prinsip Mindful (kesadaran/fokus), Meaningful (konteks nyata/alasan), dan Joyful (interaktif/apresiasi/ice breaking ringan) secara alami.',
           '- Cantumkan tautan `tpLink` (kode TP) dan `assessmentLink` pada setiap langkah.',
           '- Sertakan `teacherReflection` dan `remedialEnrichment` yang aplikatif.',
@@ -3983,36 +4016,39 @@ async function startServer() {
         assessment: [
           'Anda adalah pakar asesmen autentik Kurikulum Merdeka.',
           meetingRule,
+          atpRule,
           stimulusRule,
-          'Tugas: Lakukan ANALISIS ELEMEN setiap TP terlebih dahulu (`tpAnalyses`: kompetensi, objek/materi, aktivitas, produk/unjuk kerja, indikator, bentuk sumatif yang tepat), lalu susun:',
+          'Tugas: Lakukan ANALISIS ELEMEN setiap TP terlebih dahulu (`tpAnalyses`: kompetensi, objek/materi, aktivitas, produk/unjuk kerja, indikator, bentuk sumatif yang tepat) dengan mempertimbangkan alur `atpSteps` terpilih, lalu susun:',
           '1. `diagnostic` (Asesmen Awal): tepat 2–3 pertanyaan lisan pemantik + tujuan + aspek diamati + interpretasi hasil.',
-          '2. `formative` (Asesmen Formatif): 3–4 baris tabel observasi proses yang relevan dengan TP dan langkah belajar.',
-          '3. `summative` (Asesmen Sumatif): WAJIB selaras dengan kompetensi dominan TP (Menulis→Produk/Karya tertulis, Berbicara→Unjuk kerja lisan/presentasi, Menyimak→Pemahaman simakan, Membaca/Memirsa→Analisis teks). JANGAN otomatis memilih presentasi jika TP tidak menuntut keterampilan berbicara.',
+          '2. `formative` (Asesmen Formatif): 3–4 baris tabel observasi proses yang relevan dengan TP, tahapan ATP terpilih, dan langkah belajar.',
+          '3. `summative` (Asesmen Sumatif): WAJIB selaras dengan kompetensi dominan TP dan ATP terpilih (Menulis→Produk/Karya tertulis, Berbicara→Unjuk kerja lisan/presentasi, Menyimak→Pemahaman simakan, Membaca/Memirsa→Analisis teks). JANGAN otomatis memilih presentasi jika TP tidak menuntut keterampilan berbicara.',
         ].filter(Boolean).join('\n'),
         lkpd: [
           'Anda adalah perancang Lembar Kerja Peserta Didik (LKPD) kreatif, menyenangkan, dan tidak membosankan untuk EduLog Pro.',
           meetingRule,
+          atpRule,
           stimulusRule,
           meetingCount > 1
             ? `ATURAN PEMISAHAN LKPD (${meetingCount} LKPD BERBEDA):
 - WAJIB hasilkan array \`meetingLkpds\` berisi TEPAT ${meetingCount} dokumen LKPD TERPISAH (LKPD Pertemuan 1, LKPD Pertemuan 2, ..., LKPD Pertemuan ${meetingCount}). DILARANG menggabungkan dua pertemuan ke dalam satu LKPD!
 - SETIAP LKPD wajib memiliki \`meetingNumber\` (1, 2, ...), \`title\` yang menyebutkan "Pertemuan X", serta \`activityFormat\` yang BERBEDA satu sama lain (saran kombinasi variatif: ${suggestedFormats.join(' vs ')}).`
-            : `Gunakan \`activityFormat\` kreatif yang segar & sesuai TP (contoh inspirasi: ${suggestedFormats[0]}).`,
+            : `Gunakan \`activityFormat\` kreatif yang segar & sesuai TP serta ATP terpilih (contoh inspirasi: ${suggestedFormats[0]}).`,
           'ATURAN VARIASI ANTI-MONOTON (WAJIB):',
           '- JANGAN membuat semua LKPD dengan pola klasik "jawab soal lalu isi tabel"!',
-          '- Pilih `activityFormat` yang variatif, menarik, dan sesuai karakteristik TP dari ragam berikut: ' + lkpdFormatCatalog.join(', ') + '.',
+          '- Pilih `activityFormat` yang variatif, menarik, dan sesuai karakteristik TP dan ATP dari ragam berikut: ' + lkpdFormatCatalog.join(', ') + '.',
           '- Jika format yang dipilih bersifat visual/kreatif/interaktif (misal Peta Konsep, Poster/Infografis, Komik Strip, Roleplay, Debat Mini, Kartu Argumen), KOSONGKAN `workspaceTable` (`{ "title": "", "columns": [], "rows": [] }`) dan tuliskan panduan ruang kerja kreatif yang konkret, terukur, serta memicu antusiasme siswa di `creativeWorkspacePrompt`.',
           '- Hanya isi `workspaceTable` bila format aktivitas memang benar-benar membutuhkan tabel perbandingan/observasi/data (dan tetap padukan dengan `creativeWorkspacePrompt` singkat bila memperkaya pengalaman belajar).',
           '- Jika guru sudah menyediakan stimulus, WAJIB gunakan/adaptasi stimulus guru tersebut di `stimulusText`.',
-          '- Pastikan setiap LKPD memuat: `activityFormat`, `creativeWorkspacePrompt`, `title`, `subtitle`, `objective`, `studentInstructions`, `toolsAndMaterials`, `stimulusText`, `activitySteps`, `tasks` (minimal 3 tantangan/aktivitas bertahap dari mudah ke HOTS sesuai format yang dipilih, bukan sekadar soal hafalan), `workspaceTable`, `expectedProduct`, dan `studentReflection` (3 pertanyaan refleksi).',
+          '- Pastikan setiap LKPD memuat: `activityFormat`, `creativeWorkspacePrompt`, `title`, `subtitle`, `objective` (selaras TP & ATP terpilih), `studentInstructions`, `toolsAndMaterials`, `stimulusText`, `activitySteps` (mengikuti urutan ATP terpilih), `tasks` (minimal 3 tantangan/aktivitas bertahap dari mudah ke HOTS sesuai format yang dipilih, bukan sekadar soal hafalan), `workspaceTable`, `expectedProduct`, dan `studentReflection` (3 pertanyaan refleksi).',
         ].filter(Boolean).join('\n'),
         rubric: [
           'Anda adalah pakar penilaian rubrik autentik Kurikulum Merdeka.',
           meetingRule,
+          atpRule,
           stimulusRule,
           'Tugas: Susun RUBRIK PENILAIAN skala 1–4 yang spesifik, teramati, dan terukur per indikator (1 Kurang, 2 Cukup, 3 Baik, 4 Sangat Baik).',
           'ATURAN KETAT:',
-          '1. Buat 4–5 kriteria `lkpdCriteria` yang mengacu langsung pada TP dan LKPD, dengan deskriptor level 1–4 yang JELAS perbedaannya secara kualitatif/kuantitatif (hindari kalimat malas seperti "baik/sangat baik" tanpa bukti teramati).',
+          '1. Buat 4–5 kriteria `lkpdCriteria` yang mengacu langsung pada TP, ATP terpilih, dan LKPD, dengan deskriptor level 1–4 yang JELAS perbedaannya secara kualitatif/kuantitatif (hindari kalimat malas seperti "baik/sangat baik" tanpa bukti teramati).',
           '2. Total `weightPercent` di `lkpdCriteria` harus berjumlah 100.',
           '3. Set `includePresentationRubric: true` dan isi `presentationCriteria` (bobot total 100) HANYA jika TP secara eksplisit menuntut keterampilan berbicara/presentasi/unjuk kerja lisan. Jika tidak, set `false` dan `presentationCriteria: []` lalu jelaskan alasannya di `presentationRationale`.',
           '4. Cantumkan rumus transparan: "Nilai akhir = (Skor perolehan / Skor maksimal) × 100" di `scoreFormulaNote`.',
@@ -4020,15 +4056,16 @@ async function startServer() {
         alignment: [
           'Anda adalah auditor kualitas perangkat ajar (Learning Alignment Checker) EduLog Pro.',
           meetingRule,
+          atpRule,
           stimulusRule,
           'Tugas: Periksa secara JUJUR, KRITIS, dan mendalam keselarasan antara:',
-          '1. TP → Desain & Model Pembelajaran',
+          '1. TP & ATP terpilih → Desain & Model Pembelajaran',
           `2. Alokasi Waktu & Jumlah Pertemuan (${meetingCount} pertemuan × ${jpPerMeeting} JP = ${totalJp} JP / ${totalMinutes} menit) → Langkah Pembelajaran`,
-          '3. TP → Langkah Pengalaman Belajar',
-          '4. TP & Stimulus Guru → LKPD (termasuk variasi bentuk aktivitas)',
-          '5. TP → Indikator Asesmen (Awal, Formatif, Sumatif)',
+          '3. TP & ATP terpilih → Langkah Pengalaman Belajar',
+          '4. TP, ATP terpilih & Stimulus Guru → LKPD (termasuk variasi bentuk aktivitas)',
+          '5. TP & ATP terpilih → Indikator Asesmen (Awal, Formatif, Sumatif)',
           '6. Asesmen & LKPD → Rubrik Penilaian',
-          'ATURAN KEJUJURAN: Beri status "Sesuai" | "Perlu perbaikan" | "Belum terukur". JANGAN pernah memberi "Sesuai" jika ada komponen yang kosong, tidak terukur, keterampilan TP tidak muncul di asesmen/rubrik, atau waktu tidak seimbang.',
+          'ATURAN KEJUJURAN: Beri status "Sesuai" | "Perlu perbaikan" | "Belum terukur". JANGAN pernah memberi "Sesuai" jika ada komponen yang kosong, tidak terukur, keterampilan TP/ATP tidak muncul di asesmen/rubrik, atau waktu tidak seimbang.',
         ].filter(Boolean).join('\n'),
       };
 
@@ -4046,6 +4083,7 @@ async function startServer() {
       const promptPayload = JSON.stringify({
         ...ctx,
         tps,
+        atpSteps: atpSteps.length > 0 ? atpSteps : undefined,
         modelSyntax: modelSyntax.length > 0 ? modelSyntax : undefined,
         meetingCount,
         jpPerMeeting,

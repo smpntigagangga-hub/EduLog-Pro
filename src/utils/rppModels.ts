@@ -1243,6 +1243,67 @@ export function getElementNamesForTp(
     .map((opt) => opt.element);
 }
 
+/**
+ * Stable key for matching/deduplicating ATP steps across saves and reloads.
+ */
+export function getAtpMatchKey(step: Pick<RpmAtpLink, 'id' | 'label'>): string {
+  const labelNorm = (step.label || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return labelNorm || (step.id || '').trim().toLowerCase();
+}
+
+/**
+ * Finds ATP steps connected to the user's selected TPs.
+ * - Uses `selectedElement.atpSteps` when an element is selected, otherwise pools across `elementOptions`.
+ * - Keeps ATP steps whose `tpCodes` intersect with the selected TP codes (case-insensitive).
+ * - If an ATP step has no `tpCodes`, includes it when its element belongs to any element linked to a selected TP.
+ * - Deduplicates by normalized label while preserving order.
+ */
+export function getAtpsForSelectedTps(
+  selectedTps: LearningObjective[],
+  selectedElement: MaterialElementLink | null | undefined,
+  elementOptions: MaterialElementLink[],
+): RpmAtpLink[] {
+  if (selectedTps.length === 0) return [];
+  const norm = (s?: string) => (s || '').trim().toLowerCase();
+  const selectedCodes = new Set(selectedTps.map((tp) => norm(tp.code)).filter(Boolean));
+  const selectedTpIds = new Set(selectedTps.map((tp) => tp.id));
+
+  const sourceElements = selectedElement ? [selectedElement] : elementOptions;
+  const linkedElementNorms = new Set(
+    sourceElements
+      .filter((el) => el.linkedTpIds.some((id) => selectedTpIds.has(id)))
+      .map((el) => norm(el.element))
+      .filter(Boolean),
+  );
+
+  const seen = new Set<string>();
+  const out: RpmAtpLink[] = [];
+
+  for (const elOpt of sourceElements) {
+    for (const step of elOpt.atpSteps || []) {
+      const label = (step.label || '').trim();
+      if (!label) continue;
+      const stepTpCodes = (step.tpCodes || []).map(norm).filter(Boolean);
+      const matchesByCode =
+        stepTpCodes.length > 0
+          ? stepTpCodes.some((code) => selectedCodes.has(code))
+          : linkedElementNorms.has(norm(step.element || elOpt.element));
+
+      if (!matchesByCode) continue;
+      const key = getAtpMatchKey(step);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        ...step,
+        label,
+        element: step.element || elOpt.element,
+      });
+    }
+  }
+
+  return out;
+}
+
 export interface SanitizeLessonPlanOptions {
   fallbackOwnerId: string;
   fallbackSchoolId: string;

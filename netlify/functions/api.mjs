@@ -948,6 +948,10 @@ export default async (req) => {
         .slice(0, 15)
         .map((t) => `${String(t?.code ?? '').trim()}: ${String(t?.description ?? '').trim()}`.slice(0, 400))
         .filter((s) => s.length > 2);
+      const atpSteps = (Array.isArray(body.atpSteps) ? body.atpSteps : [])
+        .slice(0, 15)
+        .map((a) => String(a?.label ?? '').trim().slice(0, 400))
+        .filter(Boolean);
 
       const variationId = crypto.randomUUID();
       const interaction = await callFastGemini(ai, {
@@ -955,7 +959,7 @@ export default async (req) => {
         generation_config: { thinking_level: 'low' },
         system_instruction: [
           'Anda adalah penulis bahan ajar dan pakar Kurikulum Merdeka EduLog Pro.',
-          'Tugas: Kembangkan STIMULUS PEMBELAJARAN berbahasa Indonesia yang hidup, kontekstual, dekat dengan pengalaman peserta didik di Indonesia, dan selaras dengan materi/TP.',
+          'Tugas: Kembangkan STIMULUS PEMBELAJARAN berbahasa Indonesia yang hidup, kontekstual, dekat dengan pengalaman peserta didik di Indonesia, dan selaras dengan materi, TP, serta ATP terpilih (jika tersedia).',
           'ATURAN:',
           '- Gunakan judul dan gambaran singkat guru sebagai inti cerita/fakta/fenomena.',
           '- Tulis 2–4 paragraf utuh (sekitar 160–320 kata) yang menggugah rasa ingin tahu, bernalar kritis, dan siap dipakai di kegiatan awal maupun LKPD.',
@@ -969,6 +973,7 @@ export default async (req) => {
           className,
           materialNames,
           tps,
+          atpSteps: atpSteps.length > 0 ? atpSteps : undefined,
           variationSeed: variationId,
         }),
         store: false,
@@ -1020,10 +1025,31 @@ export default async (req) => {
       const stimulusContent = String(rawStimulus?.content ?? '').trim().slice(0, 4000);
       const hasStimulus = Boolean(stimulusContent || stimulusTitle || stimulusBrief);
 
+      const atpSteps = (Array.isArray(ctx.atpSteps) ? ctx.atpSteps : [])
+        .slice(0, 20)
+        .map((a) => {
+          const tpCodes = Array.isArray(a?.tpCodes)
+            ? a.tpCodes.map((c) => String(c ?? '').trim().slice(0, 40)).filter(Boolean).slice(0, 12)
+            : [];
+          const estJp = Number(a?.estimatedJp);
+          return {
+            id: String(a?.id ?? '').trim().slice(0, 120) || undefined,
+            label: String(a?.label ?? '').trim().slice(0, 600),
+            element: String(a?.element ?? '').trim().slice(0, 160) || undefined,
+            tpCodes: tpCodes.length > 0 ? tpCodes : undefined,
+            estimatedJp: Number.isFinite(estJp) && estJp > 0 ? estJp : undefined,
+          };
+        })
+        .filter((a) => a.label);
+
       const meetingRule =
         meetingCount > 1
           ? `ATURAN PERTEMUAN (${meetingCount} PERTEMUAN — WAJIB DIPISAH UTUH): Seluruh TP diajarkan selama ${meetingCount} pertemuan (${jpPerMeeting} JP/pertemuan × ${minutesPerJp} menit = ${minutesPerMeeting} menit per pertemuan; total ${totalJp} JP = ${totalMinutes} menit). Setiap pertemuan WAJIB berdiri sendiri secara lengkap dan TIDAK BOLEH dicampur antara pertemuan ke-1, ke-2, dst.`
           : `ATURAN PERTEMUAN: 1 kali pertemuan (${jpPerMeeting} JP × ${minutesPerJp} menit = ${totalMinutes} menit).`;
+
+      const atpRule = atpSteps.length > 0
+        ? `ATURAN ATP TERPILIH (WAJIB DIPERTIMBANGKAN & DISELARASKAN):\nGuru memilih ${atpSteps.length} ATP berikut:\n${atpSteps.map((a, i) => `${i + 1}. ${a.label}${a.tpCodes?.length ? ` [TP: ${a.tpCodes.join(', ')}]` : ''}`).join('\n')}\nPastikan pengalaman belajar, tahapan aktivitas, asesmen, LKPD, dan rubrik disusun berdasarkan pertimbangan TP DAN ATP terpilih secara utuh.`
+        : '';
 
       const stimulusRule = hasStimulus
         ? `ATURAN STIMULUS GURU (WAJIB DIINTEGRASIKAN): Guru telah menyiapkan stimulus berjudul "${stimulusTitle || 'Stimulus Utama'}". Gunakan isi/gambaran stimulus ini sebagai jangkar kontekstual utama pada pertanyaan pemantik, kegiatan awal/mengamati, LKPD (masukkan/rujuk di stimulusText), asesmen, dan rubrik.`
@@ -1046,24 +1072,25 @@ export default async (req) => {
         .slice(0, Math.max(2, Math.min(meetingCount, 5)));
 
       const systemMap = {
-        design: `Susun Desain Pembelajaran Kurikulum Merdeka/Pembelajaran Mendalam (JSON). Nilai kecocokan selectedModel terhadap KKO TP, rekomendasikan 2-4 Dimensi Profil Lulusan paling relevan, pemanfaatan digital opsional, diferensiasi, pertanyaan pemantik, pengetahuan awal.\n${meetingRule}\n${stimulusRule}`,
+        design: `Susun Desain Pembelajaran Kurikulum Merdeka/Pembelajaran Mendalam (JSON). Nilai kecocokan selectedModel terhadap KKO TP dan ATP terpilih, rekomendasikan 2-4 Dimensi Profil Lulusan paling relevan, pemanfaatan digital opsional, diferensiasi, pertanyaan pemantik, pengetahuan awal.\n${meetingRule}\n${atpRule}\n${stimulusRule}`,
         experience: meetingCount > 1
-          ? `Susun array meetingExperiences berisi TEPAT ${meetingCount} pertemuan TERPISAH UTUH (Pertemuan 1, Pertemuan 2, ...). Selesaikan dulu seluruh siklus Pertemuan 1 (memahami → mengaplikasi → merefleksi, TEPAT ${minutesPerMeeting} menit), BARU di bawahnya objek Pertemuan 2 (memahami → mengaplikasi → merefleksi, TEPAT ${minutesPerMeeting} menit), dst. DILARANG mencampur langkah antar pertemuan. Setiap fase mengaplikasi selaras dengan model "${selectedModel}". Sertakan Mindful/Meaningful/Joyful.\n${meetingRule}\n${stimulusRule}`
-          : `Susun Pengalaman Belajar operasional 3 fase: memahami, mengaplikasi (WAJIB persis mengikuti urutan modelSyntax model "${selectedModel}"), merefleksi. Total durationMinutes semua langkah HARUS ${totalMinutes} menit. Sertakan Mindful/Meaningful/Joyful.\n${meetingRule}\n${stimulusRule}`,
-        assessment: `Analisis elemen TP dulu (tpAnalyses), lalu susun diagnostic (2-3 pertanyaan lisan + tujuan + aspek + interpretasi), formative (tabel observasi), summative (selaras kompetensi TP, jangan default presentasi jika TP bukan lisan).\n${meetingRule}\n${stimulusRule}`,
+          ? `Susun array meetingExperiences berisi TEPAT ${meetingCount} pertemuan TERPISAH UTUH (Pertemuan 1, Pertemuan 2, ...). Selesaikan dulu seluruh siklus Pertemuan 1 (memahami → mengaplikasi → merefleksi, TEPAT ${minutesPerMeeting} menit), BARU di bawahnya objek Pertemuan 2 (memahami → mengaplikasi → merefleksi, TEPAT ${minutesPerMeeting} menit), dst. DILARANG mencampur langkah antar pertemuan. Setiap fase mengaplikasi selaras dengan model "${selectedModel}" dan alur ATP terpilih. Sertakan Mindful/Meaningful/Joyful.\n${meetingRule}\n${atpRule}\n${stimulusRule}`
+          : `Susun Pengalaman Belajar operasional 3 fase: memahami, mengaplikasi (WAJIB persis mengikuti urutan modelSyntax model "${selectedModel}"), merefleksi. Selaraskan dengan ATP terpilih. Total durationMinutes semua langkah HARUS ${totalMinutes} menit. Sertakan Mindful/Meaningful/Joyful.\n${meetingRule}\n${atpRule}\n${stimulusRule}`,
+        assessment: `Analisis elemen TP & ATP terpilih dulu (tpAnalyses), lalu susun diagnostic (2-3 pertanyaan lisan + tujuan + aspek + interpretasi), formative (tabel observasi), summative (selaras kompetensi TP & ATP, jangan default presentasi jika TP bukan lisan).\n${meetingRule}\n${atpRule}\n${stimulusRule}`,
         lkpd: [
-          'Susun LKPD kreatif & anti-monoton (JANGAN default ke pola "jawab soal lalu isi tabel").',
+          'Susun LKPD kreatif & anti-monoton (JANGAN default ke pola "jawab soal lalu isi tabel"). Selaraskan tujuan, langkah aktivitas, dan tugas bertahap dengan TP DAN ATP terpilih.',
           meetingCount > 1
             ? `WAJIB hasilkan array meetingLkpds berisi TEPAT ${meetingCount} dokumen LKPD TERPISAH (LKPD Pertemuan 1, LKPD Pertemuan 2, ...). Jangan menggabungkan dua pertemuan ke dalam satu LKPD! Setiap LKPD wajib memiliki meetingNumber, title yang mencantumkan "Pertemuan X", dan activityFormat yang BERBEDA satu sama lain (saran: ${suggestedFormats.join(' vs ')}).`
-            : `Pilih activityFormat kreatif yang segar & sesuai TP (saran: ${suggestedFormats[0]}).`,
+            : `Pilih activityFormat kreatif yang segar & sesuai TP dan ATP terpilih (saran: ${suggestedFormats[0]}).`,
           `Ragam format yang bisa dipilih: ${lkpdFormatCatalog.join(', ')}.`,
           'Jika formatnya non-tabel (Peta Konsep, Poster, Komik Strip, Roleplay, Debat Mini, Kartu Argumen), kosongkan workspaceTable (title:"", columns:[], rows:[]) dan tulis panduan ruang kerja kreatif konkret di creativeWorkspacePrompt. Hanya isi workspaceTable bila format benar-benar memerlukan tabel.',
           'Jika stimulus guru tersedia, WAJIB gunakan/adaptasi stimulus guru tersebut di stimulusText.',
           meetingRule,
+          atpRule,
           stimulusRule,
         ].filter(Boolean).join('\n'),
-        rubric: `Susun Rubrik skala 1-4 spesifik & teramati. Total weightPercent lkpdCriteria = 100. includePresentationRubric true hanya jika TP menuntut keterampilan lisan/presentasi. Cantumkan rumus (Skor perolehan / Skor maksimal) × 100.\n${meetingRule}\n${stimulusRule}`,
-        alignment: `Audit keselarasan TP -> Model -> Waktu & Jumlah Pertemuan (${meetingCount}×${jpPerMeeting} JP = ${totalJp} JP/${totalMinutes} mnt) -> Langkah -> Stimulus & LKPD (termasuk variasi format) -> Asesmen -> Rubrik secara jujur (Sesuai | Perlu perbaikan | Belum terukur). Jangan mengklaim Sesuai jika ada komponen kosong/belum terukur.\n${meetingRule}\n${stimulusRule}`,
+        rubric: `Susun Rubrik skala 1-4 spesifik & teramati berdasarkan TP, ATP terpilih, dan LKPD. Total weightPercent lkpdCriteria = 100. includePresentationRubric true hanya jika TP menuntut keterampilan lisan/presentasi. Cantumkan rumus (Skor perolehan / Skor maksimal) × 100.\n${meetingRule}\n${atpRule}\n${stimulusRule}`,
+        alignment: `Audit keselarasan TP & ATP terpilih -> Model -> Waktu & Jumlah Pertemuan (${meetingCount}×${jpPerMeeting} JP = ${totalJp} JP/${totalMinutes} mnt) -> Langkah -> Stimulus & LKPD (termasuk variasi format) -> Asesmen -> Rubrik secara jujur (Sesuai | Perlu perbaikan | Belum terukur). Jangan mengklaim Sesuai jika ada komponen kosong/belum terukur.\n${meetingRule}\n${atpRule}\n${stimulusRule}`,
       };
 
       const variationId = crypto.randomUUID();
@@ -1120,6 +1147,7 @@ export default async (req) => {
         input: JSON.stringify({
           ...ctx,
           tps,
+          atpSteps: atpSteps.length > 0 ? atpSteps : undefined,
           meetingCount,
           jpPerMeeting,
           jpCount: totalJp,
