@@ -231,6 +231,16 @@ export function LetterheadSettingsView({
             />
           </div>
           <div>
+            <label className="block text-xs font-semibold mb-1">Email Sekolah</label>
+            <input
+              type="email"
+              value={form.email}
+              onChange={(e) => setForm({ ...form, email: e.target.value })}
+              placeholder="info@sekolah.sch.id"
+              className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+            />
+          </div>
+          <div className="sm:col-span-2">
             <label className="block text-xs font-semibold mb-1">Kota (Titimangsa)</label>
             <input
               value={form.city}
@@ -307,7 +317,8 @@ export function LetterheadSettingsView({
                 <div className="text-sm font-extrabold uppercase mt-0.5">{form.schoolName}</div>
                 <div className="text-[10px] text-slate-600 mt-0.5">{form.address}</div>
                 <div className="text-[10px] text-slate-600">
-                  Telp. {form.phone} · Email: {form.email}
+                  Telp. {form.phone}
+                  {form.email ? ` · Email: ${form.email}` : ''}
                 </div>
               </div>
             </div>
