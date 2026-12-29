@@ -215,15 +215,11 @@ export function buildRppPrintableHtml(
       lkpd.meetingLkpds && lkpd.meetingLkpds.length >= 2
         ? lkpd.meetingLkpds
         : [lkpd];
-    lkpdList.forEach((item, idx) => {
-      const mLabel =
-        lkpdList.length >= 2 || item.meetingNumber
-          ? `LKPD PERTEMUAN ${item.meetingNumber || idx + 1}`
-          : '';
+    lkpdList.forEach((item) => {
       html += `
         <div class="page-break"></div>
         <div style="border:1.5px solid #0f172a;padding:12px;">
-          ${mLabel || item.activityFormat ? `<p style="margin:0 0 4px;font-size:10.5px;text-align:center;color:#4338ca;font-weight:bold;letter-spacing:0.3px;">${escapeHtml([mLabel, item.activityFormat ? `Format: ${item.activityFormat}` : ''].filter(Boolean).join(' · '))}</p>` : ''}
+          <p style="margin:0 0 4px;font-size:10.5px;text-align:center;color:#4338ca;font-weight:bold;letter-spacing:0.3px;">LKPD</p>
           <h3 style="margin:0 0 2px;font-size:14px;text-align:center;">${escapeHtml(item.title)}</h3>
           <p style="margin:0 0 8px;font-size:11px;text-align:center;color:#475569;">${escapeHtml(item.subtitle || `${plan.subject} · Kelas ${plan.className || '-'}`)}</p>
           <p style="font-size:11px;border:1px solid #cbd5e1;padding:6px;margin-bottom:8px;">Nama / Kelompok: .......................................... &nbsp;&nbsp; Kelas: ${escapeHtml(plan.className || '........')} &nbsp;&nbsp; Tanggal: ...................</p>

@@ -3360,13 +3360,7 @@ export function CetakPusatView({
         )}
 
         {lkpdList.map((item, idx) => {
-          const mLabel =
-            lkpdList.length >= 2 || item.meetingNumber
-              ? `LKPD PERTEMUAN ${item.meetingNumber || idx + 1}`
-              : 'LEMBAR KERJA PESERTA DIDIK (LKPD)';
-          const headerTag = [mLabel, item.activityFormat ? `Format: ${item.activityFormat}` : '']
-            .filter(Boolean)
-            .join(' · ');
+          const headerTag = 'LKPD';
           return (
             <div
               key={`lkpd-${idx}`}

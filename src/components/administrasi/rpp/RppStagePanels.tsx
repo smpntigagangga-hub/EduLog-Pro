@@ -820,16 +820,9 @@ export function LkpdStagePanel({
             <div key={itemIdx} className="border-2 border-slate-300 rounded-2xl p-4 sm:p-5 bg-white space-y-3 shadow-xs">
               <div className="text-center border-b border-slate-200 pb-3 space-y-1.5">
                 <div className="flex flex-wrap items-center justify-center gap-2">
-                  {(isMulti || item.meetingNumber) && (
-                    <span className="px-2.5 py-0.5 rounded-md bg-indigo-600 text-white text-[11px] font-bold uppercase tracking-wide">
-                      LKPD Pertemuan {item.meetingNumber || itemIdx + 1}
-                    </span>
-                  )}
-                  {item.activityFormat && (
-                    <span className="px-2.5 py-0.5 rounded-md bg-violet-50 text-violet-800 border border-violet-200 text-[11px] font-semibold">
-                      Format: {item.activityFormat}
-                    </span>
-                  )}
+                  <span className="px-2.5 py-0.5 rounded-md bg-indigo-600 text-white text-[11px] font-bold uppercase tracking-wide">
+                    LKPD
+                  </span>
                 </div>
                 {stage.isEditing ? (
                   <input
