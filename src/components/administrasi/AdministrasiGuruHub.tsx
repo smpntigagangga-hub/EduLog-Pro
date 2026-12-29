@@ -867,6 +867,7 @@ export function AdministrasiGuruHub({
           curriculumPlans={curriculumPlans}
           tpAtpMappings={tpAtpMappings}
           effectiveWeeks={effectiveWeeks}
+          schoolCalendars={schoolCalendars}
           lessonPlans={lessonPlans}
           activeCalendar={activeCalendarForSemester || activeCalendar}
           activeSemester={activeSemester}
@@ -877,6 +878,7 @@ export function AdministrasiGuruHub({
           onSaveTemplateFromRpp={onSaveTemplateFromRpp}
           onNavigateToTp={onNavigateToTp}
           onOpenCpTpAtp={() => setSubTab('cp_tp_atp')}
+          onOpenProtaPromes={() => setSubTab('prota_promes')}
           schoolBackupConfig={schoolBackupConfig}
           notify={notify}
         />

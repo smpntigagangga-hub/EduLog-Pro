@@ -68,7 +68,6 @@ import {
   extractGradeLevel,
   filterMaterialsForGradeAndSearch,
   getAtpMatchKey,
-  getAtpsForSelectedTps,
   getElementNamesForTp,
   getElementsForMaterial,
   getLearningModelSpec,
@@ -85,6 +84,7 @@ import {
   type MaterialElementLink,
 } from '../../utils/rppModels';
 import type { RppModuleGenContext } from '../../utils/rppLocalFallback';
+import { getProtaMatrixAtpsForRpp, type ProtaAtpRppOption } from '../../utils/protaPromesCalc';
 import { runTpAtpAsyncJob } from '../../utils/tpAtpApi';
 import { RppDashboard } from './rpp/RppDashboard';
 import { RppSectionShell } from './rpp/RppSectionShell';
@@ -107,6 +107,7 @@ interface RppModularViewProps {
   curriculumPlans: CurriculumPlan[];
   tpAtpMappings: TpAtpMappingDoc[];
   effectiveWeeks: EffectiveWeekPlan[];
+  schoolCalendars?: SchoolCalendar[];
   lessonPlans: LessonPlan[];
   activeCalendar: SchoolCalendar | null;
   activeSemester?: Semester;
@@ -127,6 +128,7 @@ interface RppModularViewProps {
   onSaveTemplateFromRpp: (rpp: LessonPlan) => Promise<void>;
   onNavigateToTp?: () => void;
   onOpenCpTpAtp?: () => void;
+  onOpenProtaPromes?: () => void;
   schoolBackupConfig?: SchoolBackupConfig | null;
   notify: (type: 'success' | 'error' | 'info', message: string) => void;
 }
@@ -149,8 +151,10 @@ export function RppModularView({
   activeClass,
   tps,
   materials,
+  curriculumPlans,
   tpAtpMappings,
   effectiveWeeks,
+  schoolCalendars = [],
   lessonPlans,
   activeCalendar,
   activeSemester,
@@ -161,6 +165,7 @@ export function RppModularView({
   onSaveTemplateFromRpp,
   onNavigateToTp,
   onOpenCpTpAtp,
+  onOpenProtaPromes,
   schoolBackupConfig,
   notify,
 }: RppModularViewProps) {
@@ -598,22 +603,68 @@ export function RppModularView({
     return tps.filter((t) => set.has(t.id));
   }, [draft, tps]);
 
-  // Stage 1 Step F: ATP steps strictly connected to the selected TPs
-  const connectedAtpOptions = useMemo<RpmAtpLink[]>(() => {
-    return getAtpsForSelectedTps(selectedTps, selectedElementOption, elementOptions);
-  }, [selectedTps, selectedElementOption, elementOptions]);
+  // Stage 1 Step F: ATP strictly synced from Matriks Program Tahunan (Prota)
+  // filtered by selected semester, element, material, and TPs (including Gabung ATP merges & JP).
+  const protaAtpResult = useMemo(() => {
+    if (!draft) return { options: [] as ProtaAtpRppOption[], oppositeSemesterCount: 0, targetTotalJp: 0 };
+    const schoolId = resolveSchoolId(user);
+    return getProtaMatrixAtpsForRpp({
+      userId: user.uid,
+      schoolId,
+      semester: draft.semester,
+      selectedElement: selectedElementOption?.element || draft.element,
+      selectedMaterialId: selectedMaterial?.id,
+      selectedTps,
+      tpAtpMappings,
+      curriculumPlans,
+      tps,
+      materials,
+      effectiveWeeks,
+      schoolCalendars: schoolCalendars.length > 0 ? schoolCalendars : activeCalendar ? [activeCalendar] : [],
+      academicYear: draft.academicYear,
+      subject: autoSubject || draft.subject,
+      fallbackPhase: draft.phase,
+      fallbackClassName: draft.className || '',
+    });
+  }, [
+    draft,
+    user,
+    selectedElementOption?.element,
+    selectedMaterial?.id,
+    selectedTps,
+    tpAtpMappings,
+    curriculumPlans,
+    tps,
+    materials,
+    effectiveWeeks,
+    schoolCalendars,
+    activeCalendar,
+    autoSubject,
+    // Refresh live Prota localStorage overrides when switching back to source stage/editor
+    viewMode,
+    activeStage,
+  ]);
 
-  const selectedAtpKeySet = useMemo(() => {
-    const saved = draft?.rpmData?.learningDesign?.atpSteps || [];
-    return new Set(saved.map((a) => getAtpMatchKey(a)).filter(Boolean));
-  }, [draft?.rpmData?.learningDesign?.atpSteps]);
+  const connectedAtpOptions = protaAtpResult.options;
+  const oppositeSemesterAtpCount = protaAtpResult.oppositeSemesterCount;
+
+  const isAtpItemSelected = useCallback(
+    (opt: RpmAtpLink, list: RpmAtpLink[]) => {
+      const optKey = getAtpMatchKey(opt);
+      return list.some(
+        (item) => (opt.id && item.id && item.id === opt.id) || getAtpMatchKey(item) === optKey,
+      );
+    },
+    [],
+  );
 
   const selectedAtpSteps = useMemo<RpmAtpLink[]>(() => {
+    const saved = draft?.rpmData?.learningDesign?.atpSteps || [];
     if (connectedAtpOptions.length > 0) {
-      return connectedAtpOptions.filter((a) => selectedAtpKeySet.has(getAtpMatchKey(a)));
+      return connectedAtpOptions.filter((opt) => isAtpItemSelected(opt, saved));
     }
-    return draft?.rpmData?.learningDesign?.atpSteps || [];
-  }, [connectedAtpOptions, selectedAtpKeySet, draft?.rpmData?.learningDesign?.atpSteps]);
+    return saved;
+  }, [connectedAtpOptions, isAtpItemSelected, draft?.rpmData?.learningDesign?.atpSteps]);
 
   const effectiveWeeksRef = useMemo(() => {
     if (!draft) return '';
@@ -1350,18 +1401,56 @@ export function RppModularView({
   const stageIdx = STAGES.findIndex((s) => s.key === activeStage);
   const metaOf = (key: RpmModuleKey) => draft.rpmData?.moduleMeta?.[key];
 
+  const toSavedAtpLink = (opt: ProtaAtpRppOption): RpmAtpLink => ({
+    id: opt.id,
+    label: opt.label,
+    element: opt.element,
+    ...(opt.tpCodes?.length ? { tpCodes: opt.tpCodes } : {}),
+    ...(opt.estimatedJp !== undefined ? { estimatedJp: opt.estimatedJp } : {}),
+  });
+
+  const getAllowedProtaAtps = (
+    prevPlan: LessonPlan,
+    nextSelectedTps: LearningObjective[],
+    nextElement: string | undefined,
+  ): ProtaAtpRppOption[] => {
+    if (nextSelectedTps.length === 0) return [];
+    const schoolId = resolveSchoolId(user);
+    return getProtaMatrixAtpsForRpp({
+      userId: user.uid,
+      schoolId,
+      semester: prevPlan.semester,
+      selectedElement: nextElement,
+      selectedMaterialId: prevPlan.materialIds?.[0],
+      selectedTps: nextSelectedTps,
+      tpAtpMappings,
+      curriculumPlans,
+      tps,
+      materials,
+      effectiveWeeks,
+      schoolCalendars: schoolCalendars.length > 0 ? schoolCalendars : activeCalendar ? [activeCalendar] : [],
+      academicYear: prevPlan.academicYear,
+      subject: autoSubject || prevPlan.subject,
+      fallbackPhase: prevPlan.phase,
+      fallbackClassName: prevPlan.className || '',
+    }).options;
+  };
+
   const toggleTpSelection = (tpId: string) => {
     mutateDraft((prev) => {
       const exists = prev.tpIds.includes(tpId);
       const nextTpIds = exists ? prev.tpIds.filter((id) => id !== tpId) : [...prev.tpIds, tpId];
       const nextSelectedTps = tps.filter((t) => nextTpIds.includes(t.id));
-      const allowedAtps = getAtpsForSelectedTps(nextSelectedTps, selectedElementOption, elementOptions);
-      const allowedKeySet = new Set(allowedAtps.map((a) => getAtpMatchKey(a)));
+      const allowedAtps = getAllowedProtaAtps(
+        prev,
+        nextSelectedTps,
+        selectedElementOption?.element || prev.element,
+      );
       const prevAtps = prev.rpmData?.learningDesign?.atpSteps || [];
       const nextAtps =
         nextSelectedTps.length === 0
           ? []
-          : prevAtps.filter((a) => allowedKeySet.has(getAtpMatchKey(a)));
+          : allowedAtps.filter((opt) => isAtpItemSelected(opt, prevAtps)).map(toSavedAtpLink);
       return {
         ...prev,
         tpIds: nextTpIds,
@@ -1377,20 +1466,21 @@ export function RppModularView({
     });
   };
 
-  const toggleAtpSelection = (atp: RpmAtpLink) => {
+  const toggleAtpSelection = (atp: ProtaAtpRppOption) => {
     mutateDraft((prev) => {
-      const targetKey = getAtpMatchKey(atp);
       const current = prev.rpmData?.learningDesign?.atpSteps || [];
-      const exists = current.some((item) => getAtpMatchKey(item) === targetKey);
+      const exists = isAtpItemSelected(atp, current);
       const nextAtps = exists
-        ? current.filter((item) => getAtpMatchKey(item) !== targetKey)
-        : [
-            ...connectedAtpOptions.filter(
+        ? connectedAtpOptions
+            .filter(
               (opt) =>
-                getAtpMatchKey(opt) === targetKey ||
-                current.some((item) => getAtpMatchKey(item) === getAtpMatchKey(opt)),
-            ),
-          ];
+                !(opt.id === atp.id && getAtpMatchKey(opt) === getAtpMatchKey(atp)) &&
+                isAtpItemSelected(opt, current),
+            )
+            .map(toSavedAtpLink)
+        : connectedAtpOptions
+            .filter((opt) => opt.id === atp.id || isAtpItemSelected(opt, current))
+            .map(toSavedAtpLink);
       return {
         ...prev,
         atpId: nextAtps[0]?.id,
@@ -1406,14 +1496,15 @@ export function RppModularView({
   };
 
   const handleSelectAllAtps = () => {
+    const savedList = connectedAtpOptions.map(toSavedAtpLink);
     mutateDraft((prev) => ({
       ...prev,
-      atpId: connectedAtpOptions[0]?.id,
+      atpId: savedList[0]?.id,
       rpmData: {
         ...(prev.rpmData || {}),
         learningDesign: {
           ...(prev.rpmData?.learningDesign || { selectedModel: 'PBL' }),
-          atpSteps: connectedAtpOptions,
+          atpSteps: savedList,
         },
       },
     }));
@@ -1632,11 +1723,9 @@ export function RppModularView({
       if (!opt) {
         const nextTpIds = prev.tpIds.filter((id) => materialAllTps.some((tp) => tp.id === id));
         const nextSelectedTps = tps.filter((t) => nextTpIds.includes(t.id));
-        const allowedAtps = getAtpsForSelectedTps(nextSelectedTps, null, elementOptions);
-        const allowedKeySet = new Set(allowedAtps.map((a) => getAtpMatchKey(a)));
-        const nextAtps = (prev.rpmData?.learningDesign?.atpSteps || []).filter((a) =>
-          allowedKeySet.has(getAtpMatchKey(a)),
-        );
+        const allowedAtps = getAllowedProtaAtps(prev, nextSelectedTps, undefined);
+        const prevAtps = prev.rpmData?.learningDesign?.atpSteps || [];
+        const nextAtps = allowedAtps.filter((a) => isAtpItemSelected(a, prevAtps)).map(toSavedAtpLink);
         return {
           ...prev,
           element: undefined,
@@ -1657,11 +1746,9 @@ export function RppModularView({
       const allowedTpIds = new Set(opt.linkedTpIds);
       const nextTpIds = prev.tpIds.filter((id) => allowedTpIds.has(id));
       const nextSelectedTps = tps.filter((t) => nextTpIds.includes(t.id));
-      const allowedAtps = getAtpsForSelectedTps(nextSelectedTps, opt, elementOptions);
-      const allowedKeySet = new Set(allowedAtps.map((a) => getAtpMatchKey(a)));
-      const nextAtps = (prev.rpmData?.learningDesign?.atpSteps || []).filter((a) =>
-        allowedKeySet.has(getAtpMatchKey(a)),
-      );
+      const allowedAtps = getAllowedProtaAtps(prev, nextSelectedTps, opt.element);
+      const prevAtps = prev.rpmData?.learningDesign?.atpSteps || [];
+      const nextAtps = allowedAtps.filter((a) => isAtpItemSelected(a, prevAtps)).map(toSavedAtpLink);
       return {
         ...prev,
         element: opt.element,
@@ -2270,15 +2357,15 @@ export function RppModularView({
             )}
           </div>
 
-          {/* F. Pemilihan ATP (Alur Tujuan Pembelajaran) — strictly connected to selected TPs */}
+          {/* F. Pemilihan ATP (Alur Tujuan Pembelajaran) — strictly synced from Matriks Program Tahunan (Prota) */}
           <div className="space-y-2 pt-4 border-t border-slate-200">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="text-xs font-bold text-slate-800">
-                  F. Pemilihan ATP (Alur Tujuan Pembelajaran) — {selectedAtpSteps.length} terpilih
+                  F. Pemilihan ATP dari Matriks Prota — {selectedAtpSteps.length} terpilih
                 </p>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Pilih ATP yang terkoneksi dengan TP terpilih agar AI menyesuaikan pengalaman belajar, asesmen, rubrik, dan LKPD secara presisi.
+                  Diambil langsung dari <strong>Matriks Program Tahunan (Prota) Semester {draft.semester}</strong> sesuai elemen &amp; TP terpilih (termasuk hasil Gabung ATP &amp; alokasi JP).
                 </p>
               </div>
               {connectedAtpOptions.length > 0 && (
@@ -2305,41 +2392,54 @@ export function RppModularView({
 
             {selectedTps.length === 0 ? (
               <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-xl p-4">
-                Pilih minimal 1 Tujuan Pembelajaran (TP) pada bagian E untuk memuat ATP yang terkoneksi.
+                Pilih minimal 1 Tujuan Pembelajaran (TP) pada bagian E untuk memuat ATP dari Matriks Prota yang sesuai.
               </p>
             ) : connectedAtpOptions.length === 0 ? (
               <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-xs text-amber-900 space-y-2.5">
                 <p className="flex items-start gap-2 font-medium">
                   <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                   <span>
-                    Belum ada ATP yang terhubung dengan TP terpilih pada halaman CP, TP &amp; ATP. AI tetap dapat membuat RPP berdasarkan TP, atau lengkapi pemetaan ATP terlebih dahulu.
+                    {oppositeSemesterAtpCount > 0 ? (
+                      <>
+                        Tidak ada ATP pada <strong>Matriks Prota Semester {draft.semester}</strong> untuk elemen &amp; TP terpilih (ditemukan <strong>{oppositeSemesterAtpCount} ATP</strong> di <strong>Semester {draft.semester === 'Ganjil' ? 'Genap' : 'Ganjil'}</strong>). Periksa kolom Semester di Matriks Prota atau sesuaikan semester RPP ini.
+                      </>
+                    ) : (
+                      <>
+                        Belum ada ATP pada <strong>Matriks Program Tahunan (Prota)</strong> yang terhubung dengan elemen &amp; TP terpilih. Silakan periksa halaman Prota &amp; Promes atau CP, TP &amp; ATP.
+                      </>
+                    )}
                   </span>
                 </p>
-                {onOpenCpTpAtp && (
-                  <button
-                    type="button"
-                    onClick={onOpenCpTpAtp}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 font-semibold hover:bg-amber-100 cursor-pointer"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    <span>Buka CP, TP &amp; ATP</span>
-                  </button>
-                )}
+                <div className="flex flex-wrap gap-2">
+                  {onOpenProtaPromes && (
+                    <button
+                      type="button"
+                      onClick={onOpenProtaPromes}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 cursor-pointer"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Buka Prota &amp; Promes</span>
+                    </button>
+                  )}
+                  {onOpenCpTpAtp && (
+                    <button
+                      type="button"
+                      onClick={onOpenCpTpAtp}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 font-semibold hover:bg-amber-100 cursor-pointer"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Buka CP, TP &amp; ATP</span>
+                    </button>
+                  )}
+                </div>
               </div>
             ) : (
-              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                {connectedAtpOptions.map((atp, idx) => {
-                  const key = getAtpMatchKey(atp);
-                  const checked = selectedAtpKeySet.has(key);
-                  const selectedCodeSet = new Set(
-                    selectedTps.map((tp) => (tp.code || '').trim().toLowerCase()),
-                  );
-                  const matchedTpCodes = (atp.tpCodes || []).filter((code) =>
-                    selectedCodeSet.has(code.trim().toLowerCase()),
-                  );
+              <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                {connectedAtpOptions.map((atp) => {
+                  const checked = isAtpItemSelected(atp, draft.rpmData?.learningDesign?.atpSteps || []);
                   return (
                     <label
-                      key={atp.id || `atp-opt-${idx}`}
+                      key={atp.id}
                       className={`flex items-start gap-2.5 p-3 rounded-xl border text-xs cursor-pointer transition-colors ${
                         checked ? 'bg-sky-50/80 border-sky-400' : 'bg-white border-slate-200 hover:bg-slate-50'
                       }`}
@@ -2350,27 +2450,57 @@ export function RppModularView({
                         onChange={() => toggleAtpSelection(atp)}
                         className="mt-0.5 accent-sky-600 shrink-0"
                       />
-                      <div className="space-y-1 min-w-0">
-                        <div className="text-slate-800 leading-relaxed">
-                          <span className="font-bold text-sky-900 mr-1.5">ATP {idx + 1}.</span>
-                          <span>{atp.label}</span>
-                        </div>
+                      <div className="space-y-1.5 min-w-0 flex-1">
+                        {atp.isMerged && atp.mergedTexts && atp.mergedTexts.length > 0 ? (
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-bold text-indigo-900">
+                                ATP {atp.displayNumber}
+                              </span>
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-semibold">
+                                Gabungan Prota ({atp.mergedTexts.length} ATP)
+                              </span>
+                            </div>
+                            <ul className="space-y-0.5 text-slate-800 leading-relaxed pl-3.5 list-disc">
+                              {atp.mergedTexts.map((txt, tIdx) => (
+                                <li key={`${atp.id}-sub-${tIdx}`}>
+                                  {atp.mergedNumbers?.[tIdx] ? (
+                                    <strong className="text-slate-700 mr-1">
+                                      ATP {atp.mergedNumbers[tIdx]}:
+                                    </strong>
+                                  ) : null}
+                                  <span>{txt}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ) : (
+                          <div className="text-slate-800 leading-relaxed">
+                            <span className="font-bold text-sky-900 mr-1.5">
+                              ATP {atp.displayNumber}.
+                            </span>
+                            <span>{atp.label}</span>
+                          </div>
+                        )}
                         <div className="flex flex-wrap gap-1.5 text-[10px]">
                           {atp.element && (
                             <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-medium">
                               Elemen: {atp.element}
                             </span>
                           )}
-                          {matchedTpCodes.length > 0 && (
+                          {atp.matchedTpCodes.length > 0 && (
                             <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-medium">
-                              TP: {matchedTpCodes.join(', ')}
+                              TP: {atp.matchedTpCodes.join(', ')}
                             </span>
                           )}
-                          {atp.estimatedJp && atp.estimatedJp > 0 ? (
-                            <span className="px-2 py-0.5 rounded bg-sky-100 text-sky-800 font-medium">
-                              Est. {atp.estimatedJp} JP
+                          {atp.estimatedJp !== undefined && atp.estimatedJp > 0 ? (
+                            <span className="px-2 py-0.5 rounded bg-sky-100 text-sky-800 font-bold">
+                              {atp.estimatedJp} JP
                             </span>
                           ) : null}
+                          <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-medium">
+                            {atp.semester}
+                          </span>
                         </div>
                       </div>
                     </label>

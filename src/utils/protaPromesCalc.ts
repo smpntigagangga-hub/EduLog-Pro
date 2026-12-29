@@ -5,6 +5,7 @@ import {
   type EffectiveWeekPlan,
   type LearningMaterial,
   type LearningObjective,
+  type RpmAtpLink,
   type SchoolCalendar,
   type Semester,
   type TpAtpMappingDoc,
@@ -1443,8 +1444,11 @@ export interface ProtaMatrixRow {
   key: string;
   element: string;
   cpText: string;
+  materialIds?: string[];
   materialNames: string[];
   materialGroupLabel: string;
+  tpIds?: string[];
+  tpCodes?: string[];
   tpTexts: string[];
   atpSteps: ProtaMatrixAtpStep[];
   rowTotalJp: number;
@@ -1599,7 +1603,10 @@ export function buildProtaMatrixFromMapping(params: {
     key: string;
     element: string;
     cpText: string;
+    materialIds: string[];
     materialNames: string[];
+    tpIds: string[];
+    tpCodes: string[];
     tpTexts: string[];
     atpTexts: string[];
     sourceSemester: Semester;
@@ -1610,22 +1617,34 @@ export function buildProtaMatrixFromMapping(params: {
     const docSem: Semester = doc.semester || 'Genap';
     if (Array.isArray(doc.matrixRows) && doc.matrixRows.length > 0) {
       doc.matrixRows.forEach((row, idx) => {
+        const matIds: string[] = [];
         const matNames: string[] = [];
         (row.materialIds || []).forEach((id, mIdx) => {
+          pushUnique(matIds, id);
           pushUnique(matNames, materialMap.get(id)?.name || row.materialNames?.[mIdx]);
         });
         (row.materialNames || []).forEach((fb) => pushUnique(matNames, fb));
 
         const activeTps = getActiveTpsForMatrixRow(row, tps);
+        const tpIds: string[] = [];
+        const tpCodes: string[] = [];
         const tpTexts: string[] = [];
         if (activeTps.length > 0) {
-          activeTps.forEach((found) => pushUnique(tpTexts, found.description));
+          activeTps.forEach((found) => {
+            pushUnique(tpIds, found.id);
+            pushUnique(tpCodes, found.code);
+            pushUnique(tpTexts, found.description);
+          });
         } else {
           const excluded = new Set(row.excludedTpIds || []);
           (row.selectedTpIds || []).forEach((id) => {
             if (excluded.has(id)) return;
             const found = tpById.get(id);
-            if (found) pushUnique(tpTexts, found.description);
+            if (found) {
+              pushUnique(tpIds, found.id);
+              pushUnique(tpCodes, found.code);
+              pushUnique(tpTexts, found.description);
+            }
           });
         }
 
@@ -1634,7 +1653,10 @@ export function buildProtaMatrixFromMapping(params: {
           key: row.id || `${doc.id}_mrow_${idx}`,
           element: row.element || '-',
           cpText: row.cpText || '-',
+          materialIds: matIds,
           materialNames: matNames,
+          tpIds,
+          tpCodes,
           tpTexts,
           atpTexts,
           sourceSemester: docSem,
@@ -1655,18 +1677,30 @@ export function buildProtaMatrixFromMapping(params: {
         const elMappings = (doc.tpMappings || []).filter(
           (m) => m.primaryElementId === el.id,
         );
+        const matIds: string[] = [];
         const matNames: string[] = [];
+        pushUnique(matIds, doc.materialId);
         pushUnique(matNames, baseMaterial);
         elMappings.forEach((m) => {
           const tpObj = tpById.get(m.tpId);
           if (tpObj?.materialIds?.length) {
-            tpObj.materialIds.forEach((mid) => pushUnique(matNames, materialMap.get(mid)?.name));
+            tpObj.materialIds.forEach((mid) => {
+              pushUnique(matIds, mid);
+              pushUnique(matNames, materialMap.get(mid)?.name);
+            });
           } else {
             pushUnique(matNames, tpObj?.material || m.objectMaterial);
           }
         });
+        const tpIds: string[] = [];
+        const tpCodes: string[] = [];
         const tpTexts: string[] = [];
-        elMappings.forEach((m) => pushUnique(tpTexts, m.tpDescription));
+        elMappings.forEach((m) => {
+          const tpObj = tpById.get(m.tpId);
+          pushUnique(tpIds, m.tpId);
+          pushUnique(tpCodes, tpObj?.code || m.tpCode);
+          pushUnique(tpTexts, m.tpDescription);
+        });
         const atpTexts: string[] = [];
         sortedAtp
           .filter(
@@ -1682,7 +1716,10 @@ export function buildProtaMatrixFromMapping(params: {
           key: el.id || `${doc.id}_el_${idx}`,
           element: el.name || '-',
           cpText: el.cpExcerpt || el.description || doc.cpText || '-',
+          materialIds: matIds,
           materialNames: matNames,
+          tpIds,
+          tpCodes,
           tpTexts,
           atpTexts,
           sourceSemester: docSem,
@@ -1771,16 +1808,26 @@ export function buildProtaMatrixFromMapping(params: {
     }
     src.forEach((c) => {
       const matchedTps = tps.filter((tp) => tp.cpId === c.id);
+      const matIds: string[] = [];
       const matNames: string[] = [];
       matchedTps.forEach((tp) => {
         if (tp.materialIds?.length) {
-          tp.materialIds.forEach((mid) => pushUnique(matNames, materialMap.get(mid)?.name));
+          tp.materialIds.forEach((mid) => {
+            pushUnique(matIds, mid);
+            pushUnique(matNames, materialMap.get(mid)?.name);
+          });
         } else {
           pushUnique(matNames, tp.material);
         }
       });
+      const tpIds: string[] = [];
+      const tpCodes: string[] = [];
       const tpTexts: string[] = [];
-      matchedTps.forEach((tp) => pushUnique(tpTexts, tp.description));
+      matchedTps.forEach((tp) => {
+        pushUnique(tpIds, tp.id);
+        pushUnique(tpCodes, tp.code);
+        pushUnique(tpTexts, tp.description);
+      });
       const matchedAtp = atpPlans.filter((a) => a.cpId === c.id);
       const atpTexts = matchedAtp
         .map((a) => (a.description || a.title || '').trim())
@@ -1789,7 +1836,10 @@ export function buildProtaMatrixFromMapping(params: {
         key: c.id,
         element: c.element || c.title || '-',
         cpText: c.description || c.title || '-',
+        materialIds: matIds,
         materialNames: matNames,
+        tpIds,
+        tpCodes,
         tpTexts,
         atpTexts,
         sourceSemester: c.semester || 'Genap',
@@ -1984,8 +2034,11 @@ export function buildProtaMatrixFromMapping(params: {
       key: r.key,
       element: r.element,
       cpText: r.cpText,
+      materialIds: r.materialIds,
       materialNames: r.materialNames,
       materialGroupLabel,
+      tpIds: r.tpIds,
+      tpCodes: r.tpCodes,
       tpTexts: r.tpTexts,
       atpSteps,
       rowTotalJp,
@@ -2199,5 +2252,263 @@ export function buildProtaMatrixMarkdown(params: {
 
   return lines.join('\n');
 }
+
+export interface ProtaMatrixStoredConfig {
+  mappingId?: string;
+  manualTargetJp: number;
+  jpOverrides: Record<string, number>;
+  semesterOverrides: Record<string, Semester>;
+  atpMergeGroups: ProtaAtpMergeGroup[];
+  matrixSemesterFilter?: ProtaSemesterFilter;
+}
+
+export function getProtaMatrixConfigKey(userId: string, schoolId: string): string {
+  return `edulog_prota_matrix_cfg_${userId}_${schoolId}`;
+}
+
+export function readProtaMatrixConfig(userId: string, schoolId: string): ProtaMatrixStoredConfig {
+  const empty: ProtaMatrixStoredConfig = {
+    manualTargetJp: 0,
+    jpOverrides: {},
+    semesterOverrides: {},
+    atpMergeGroups: [],
+  };
+  try {
+    const raw = localStorage.getItem(getProtaMatrixConfigKey(userId, schoolId));
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw) as Partial<ProtaMatrixStoredConfig>;
+    return {
+      mappingId: typeof parsed.mappingId === 'string' ? parsed.mappingId : undefined,
+      manualTargetJp:
+        typeof parsed.manualTargetJp === 'number' && parsed.manualTargetJp > 0
+          ? parsed.manualTargetJp
+          : 0,
+      jpOverrides:
+        parsed.jpOverrides && typeof parsed.jpOverrides === 'object' ? parsed.jpOverrides : {},
+      semesterOverrides:
+        parsed.semesterOverrides && typeof parsed.semesterOverrides === 'object'
+          ? parsed.semesterOverrides
+          : {},
+      atpMergeGroups: Array.isArray(parsed.atpMergeGroups)
+        ? parsed.atpMergeGroups.filter(
+            (g) => g && typeof g.id === 'string' && Array.isArray(g.memberKeys) && g.memberKeys.length >= 2,
+          )
+        : [],
+      matrixSemesterFilter:
+        parsed.matrixSemesterFilter === 'Ganjil' ||
+        parsed.matrixSemesterFilter === 'Genap' ||
+        parsed.matrixSemesterFilter === '1 Tahun'
+          ? parsed.matrixSemesterFilter
+          : undefined,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+export interface ProtaAtpRppOption extends RpmAtpLink {
+  displayNumber: string;
+  semester: Semester;
+  isMerged: boolean;
+  mergedTexts?: string[];
+  mergedNumbers?: number[];
+  materialNames: string[];
+  matchedTpCodes: string[];
+}
+
+/**
+ * Extracts selectable ATP options strictly from the official Prota Matrix (`buildProtaMatrixFromMapping`)
+ * so RPP Modular always mirrors Matriks Program Tahunan (including Gabung ATP merges, JP allocations,
+ * and semester overrides) filtered by the selected semester, element, material, and TPs.
+ */
+export function getProtaMatrixAtpsForRpp(params: {
+  userId: string;
+  schoolId: string;
+  semester: Semester;
+  selectedElement?: string;
+  selectedMaterialId?: string;
+  selectedTps: LearningObjective[];
+  tpAtpMappings: TpAtpMappingDoc[];
+  curriculumPlans: CurriculumPlan[];
+  tps: LearningObjective[];
+  materials: LearningMaterial[];
+  effectiveWeeks: EffectiveWeekPlan[];
+  schoolCalendars: SchoolCalendar[];
+  academicYear: string;
+  subject: string;
+  fallbackPhase?: string;
+  fallbackClassName?: string;
+}): {
+  options: ProtaAtpRppOption[];
+  oppositeSemesterCount: number;
+  targetTotalJp: number;
+} {
+  const {
+    userId,
+    schoolId,
+    semester,
+    selectedElement,
+    selectedMaterialId,
+    selectedTps,
+    tpAtpMappings,
+    curriculumPlans,
+    tps,
+    materials,
+    effectiveWeeks,
+    schoolCalendars,
+    academicYear,
+    subject,
+    fallbackPhase = 'D',
+    fallbackClassName = '',
+  } = params;
+
+  if (selectedTps.length === 0) {
+    return { options: [], oppositeSemesterCount: 0, targetTotalJp: 0 };
+  }
+
+  const cfg = readProtaMatrixConfig(userId, schoolId);
+  const norm = (s?: string) => (s || '').trim().toLowerCase();
+
+  // Compute exact same RPE quota as ProtaPromesView for each semester
+  const computeTargetJp = (sem: Semester): number => {
+    if (cfg.manualTargetJp > 0 && cfg.matrixSemesterFilter === sem) {
+      return cfg.manualTargetJp;
+    }
+    const cal =
+      schoolCalendars.find((c) => c.semester === sem && c.academicYear === academicYear) ||
+      schoolCalendars.find((c) => c.semester === sem) ||
+      null;
+    const rpe =
+      effectiveWeeks.find(
+        (e) =>
+          e.semester === sem &&
+          norm(e.subject) === norm(subject) &&
+          e.academicYear === academicYear,
+      ) ||
+      effectiveWeeks.find((e) => e.semester === sem && norm(e.subject) === norm(subject)) ||
+      effectiveWeeks.find((e) => e.semester === sem) ||
+      null;
+    const otherRpe = effectiveWeeks.find((e) => e.semester !== sem) || null;
+    const grid = buildPromesWeekGrid({
+      academicYear,
+      semester: sem,
+      calendar: cal,
+      rpePlan: rpe,
+      fallbackJpPerWeek: otherRpe?.jpPerWeek || rpe?.jpPerWeek || 0,
+    });
+    return grid.effectiveJpQuota > 0 ? grid.effectiveJpQuota : 102;
+  };
+
+  const targetTotalJp = computeTargetJp(semester);
+  const oppositeSemester: Semester = semester === 'Ganjil' ? 'Genap' : 'Ganjil';
+
+  const matrix = buildProtaMatrixFromMapping({
+    mapping: null,
+    allMappings: tpAtpMappings,
+    curriculumPlans,
+    tps,
+    materials,
+    totalEffectiveJp: targetTotalJp,
+    jpOverrides: cfg.jpOverrides,
+    semesterOverrides: cfg.semesterOverrides,
+    atpMergeGroups: cfg.atpMergeGroups,
+    semesterFilter: semester,
+    fallbackSubject: subject,
+    fallbackPhase,
+    fallbackClassName,
+    fallbackAcademicYear: academicYear,
+    fallbackSemester: semester,
+  });
+
+  const oppositeMatrix = buildProtaMatrixFromMapping({
+    mapping: null,
+    allMappings: tpAtpMappings,
+    curriculumPlans,
+    tps,
+    materials,
+    totalEffectiveJp: computeTargetJp(oppositeSemester),
+    jpOverrides: cfg.jpOverrides,
+    semesterOverrides: cfg.semesterOverrides,
+    atpMergeGroups: cfg.atpMergeGroups,
+    semesterFilter: oppositeSemester,
+    fallbackSubject: subject,
+    fallbackPhase,
+    fallbackClassName,
+    fallbackAcademicYear: academicYear,
+    fallbackSemester: oppositeSemester,
+  });
+
+  const targetElNorm = norm(selectedElement);
+  const selectedTpIds = new Set(selectedTps.map((t) => t.id));
+  const selectedTpCodes = new Set(selectedTps.map((t) => norm(t.code)).filter(Boolean));
+  const selectedTpDescs = new Set(
+    selectedTps.map((t) => norm(t.description).replace(/\s+/g, ' ')).filter(Boolean),
+  );
+
+  const rowMatchesSelection = (row: ProtaMatrixRow): boolean => {
+    if (targetElNorm && norm(row.element) !== targetElNorm) return false;
+    if (
+      selectedMaterialId &&
+      Array.isArray(row.materialIds) &&
+      row.materialIds.length > 0 &&
+      !row.materialIds.includes(selectedMaterialId)
+    ) {
+      return false;
+    }
+    const idMatch = (row.tpIds || []).some((id) => selectedTpIds.has(id));
+    const codeMatch = (row.tpCodes || []).some((c) => selectedTpCodes.has(norm(c)));
+    const descMatch = (row.tpTexts || []).some((txt) =>
+      selectedTpDescs.has(norm(txt).replace(/\s+/g, ' ')),
+    );
+    return idMatch || codeMatch || descMatch;
+  };
+
+  const extractOptionsFromMatrix = (m: ProtaMatrixResult): ProtaAtpRppOption[] => {
+    const out: ProtaAtpRppOption[] = [];
+    const seenKeys = new Set<string>();
+    m.rows.filter(rowMatchesSelection).forEach((row) => {
+      const matchedTpCodes = (row.tpCodes || []).filter((c) => selectedTpCodes.has(norm(c)));
+      row.atpSteps.forEach((step) => {
+        // Only emit primary entry for merged ATP groups so RPP matches Prota 1:1
+        if (step.isMergePrimary === false) return;
+        const isMerged = Boolean(step.mergeGroupId && (step.mergedCount || 1) > 1);
+        const optionId = isMerged ? step.mergeGroupId! : step.key;
+        if (seenKeys.has(optionId)) return;
+        seenKeys.add(optionId);
+
+        const displayNumber = isMerged
+          ? step.mergedLabel || formatMergedAtpNumbers(step.mergedNumbers || [step.number])
+          : String(step.number);
+        const mergedTexts =
+          isMerged && step.mergedTexts && step.mergedTexts.length > 0
+            ? step.mergedTexts
+            : undefined;
+        const label = mergedTexts ? mergedTexts.join(' ; ') : step.text;
+
+        out.push({
+          id: optionId,
+          label,
+          element: row.element,
+          tpCodes: matchedTpCodes.length > 0 ? matchedTpCodes : row.tpCodes,
+          estimatedJp: step.jp,
+          displayNumber,
+          semester: step.semester,
+          isMerged,
+          mergedTexts,
+          mergedNumbers: step.mergedNumbers,
+          materialNames: row.materialNames,
+          matchedTpCodes,
+        });
+      });
+    });
+    return out;
+  };
+
+  const options = extractOptionsFromMatrix(matrix);
+  const oppositeSemesterCount = extractOptionsFromMatrix(oppositeMatrix).length;
+
+  return { options, oppositeSemesterCount, targetTotalJp };
+}
+
 
 
