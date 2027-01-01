@@ -68,11 +68,12 @@ import {
   extractGradeLevel,
   filterMaterialsForGradeAndSearch,
   getAtpMatchKey,
+  getDefaultGradeLevel,
   getElementNamesForTp,
   getElementsForMaterial,
   getLearningModelSpec,
   getTpsForMaterialAndElement,
-  GRADE_LEVEL_OPTIONS,
+  GRADE_LEVEL_GROUPS,
   GRADUATE_DIMENSIONS,
   LEARNING_MODELS,
   normalizeExperienceMinutes,
@@ -359,9 +360,14 @@ export function RppModularView({
 
   const defaultMinutesPerJp = detectDefaultMinutesPerJp(user.educationLevel);
 
+  const defaultGradeLevel: GradeLevel = useMemo(
+    () => getDefaultGradeLevel(user.educationLevel),
+    [user.educationLevel],
+  );
+
   const createNewDraft = useCallback((): LessonPlan => {
     const now = new Date().toISOString();
-    const initialGrade: GradeLevel = extractGradeLevel(activeClass?.name) || 'VII';
+    const initialGrade: GradeLevel = extractGradeLevel(activeClass?.name) || defaultGradeLevel;
     const academicYear = activeCalendar?.academicYear || activeClass?.academicYear || '2025/2026';
     const semester: Semester =
       (semesterFilter === 'Ganjil' || semesterFilter === 'Genap' ? semesterFilter : undefined) ||
@@ -369,7 +375,7 @@ export function RppModularView({
       activeCalendar?.semester ||
       activeClass?.semester ||
       'Ganjil';
-    const phase = resolvePhaseFromGradeLevel(initialGrade);
+    const phase = resolvePhaseFromGradeLevel(initialGrade, user.educationLevel);
     const defaultSubject = user.subject || activeClass?.subject || 'Belum Dipilih';
     const jpCount = 2;
     const totalMinutes = computeTotalMinutes(jpCount, defaultMinutesPerJp);
@@ -407,16 +413,16 @@ export function RppModularView({
         totalMinutes,
       }),
     };
-  }, [activeCalendar, activeClass, activeSemester, defaultMinutesPerJp, semesterFilter, user]);
+  }, [activeCalendar, activeClass, activeSemester, defaultGradeLevel, defaultMinutesPerJp, semesterFilter, user]);
 
   const openEditor = useCallback(
     (plan: LessonPlan, initialStage: StageKey = 'source') => {
-      const normalizedGrade = extractGradeLevel(plan.className) || 'VII';
+      const normalizedGrade = extractGradeLevel(plan.className) || defaultGradeLevel;
       const normalized: LessonPlan = {
         ...plan,
         classId: undefined,
         className: normalizedGrade,
-        phase: plan.phase || resolvePhaseFromGradeLevel(normalizedGrade),
+        phase: plan.phase || resolvePhaseFromGradeLevel(normalizedGrade, user.educationLevel),
         jpCount: plan.jpCount || 2,
         minutesPerJp: plan.minutesPerJp || defaultMinutesPerJp,
         totalMinutes:
@@ -514,7 +520,7 @@ export function RppModularView({
           });
       }
     },
-    [defaultMinutesPerJp, user],
+    [defaultGradeLevel, defaultMinutesPerJp, user],
   );
 
   const handleDuplicateNextMeeting = async (plan: LessonPlan) => {
@@ -527,7 +533,7 @@ export function RppModularView({
       id: createSafeId('rpp'),
       schoolId: resolveSchoolId(user),
       classId: undefined,
-      className: extractGradeLevel(plan.className) || 'VII',
+      className: extractGradeLevel(plan.className) || defaultGradeLevel,
       title: `${plan.title.replace(/Pertemuan\s*\d+/i, '').trim()} — ${nextMeetingLabel}`,
       meetingNumber: nextMeetingLabel,
       status: 'draft',
@@ -542,10 +548,10 @@ export function RppModularView({
     }
   };
 
-  // Current grade level strictly normalized as VII / VIII / IX
+  // Current grade level strictly normalized as I–XII (SD / SMP / SMA)
   const currentGradeLevel: GradeLevel = useMemo(
-    () => extractGradeLevel(draft?.className) || 'VII',
-    [draft?.className],
+    () => extractGradeLevel(draft?.className) || defaultGradeLevel,
+    [defaultGradeLevel, draft?.className],
   );
 
   // Stage 1 Step B: Real LearningMaterial options filtered by grade & search (unrestricted materials kept!)
@@ -2046,30 +2052,50 @@ export function RppModularView({
             </p>
           </div>
 
-          {/* A. Kelas (Tingkatan Umum: VII, VIII, IX) */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
+          {/* A. Kelas (Tingkatan Umum: SD I–VI, SMP VII–IX, SMA X–XII) */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs font-bold text-slate-800">A. Kelas (Tingkatan Umum)</p>
-              <span className="text-[11px] text-slate-500">Fase {draft.phase} · Disimpan sebagai {currentGradeLevel}</span>
+              <span className="text-[11px] text-slate-500">
+                Fase {draft.phase} · Disimpan sebagai Kelas {currentGradeLevel}
+              </span>
             </div>
-            <div className="grid grid-cols-3 gap-2.5">
-              {GRADE_LEVEL_OPTIONS.map((grade) => {
-                const active = currentGradeLevel === grade;
-                return (
-                  <button
-                    key={grade}
-                    type="button"
-                    onClick={() => handleSelectGradeLevel(grade)}
-                    className={`py-2.5 px-3 rounded-xl border text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-emerald-600 border-emerald-600 text-white shadow-sm'
-                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+            <div className="space-y-2.5">
+              {GRADE_LEVEL_GROUPS.map((group) => (
+                <div
+                  key={group.level}
+                  className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-700">{group.label}</span>
+                    <span className="text-[11px] text-slate-500">{group.phaseHint}</span>
+                  </div>
+                  <div
+                    className={`grid gap-2 ${
+                      group.grades.length > 3 ? 'grid-cols-3 sm:grid-cols-6' : 'grid-cols-3'
                     }`}
                   >
-                    Kelas {grade}
-                  </button>
-                );
-              })}
+                    {group.grades.map((grade) => {
+                      const active = currentGradeLevel === grade;
+                      return (
+                        <button
+                          key={grade}
+                          type="button"
+                          onClick={() => handleSelectGradeLevel(grade)}
+                          aria-pressed={active}
+                          className={`py-2 px-2.5 rounded-xl border text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-emerald-600 border-emerald-600 text-white shadow-sm'
+                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          Kelas {grade}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
 

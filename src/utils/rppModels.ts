@@ -960,33 +960,129 @@ export function countCompletedRpmModules(plan: LessonPlan): {
 }
 
 // ---------------------------------------------------------------------------
-// Tahap 1 Strict Relation Helpers: Kelas (VII/VIII/IX) -> Materi -> Mapel -> Elemen -> TP
+// Tahap 1 Strict Relation Helpers: Kelas (SD I-VI / SMP VII-IX / SMA X-XII) -> Materi -> Mapel -> Elemen -> TP
 // ---------------------------------------------------------------------------
 
-export const GRADE_LEVEL_OPTIONS = ['VII', 'VIII', 'IX'] as const;
+export const GRADE_LEVEL_OPTIONS = [
+  'I',
+  'II',
+  'III',
+  'IV',
+  'V',
+  'VI',
+  'VII',
+  'VIII',
+  'IX',
+  'X',
+  'XI',
+  'XII',
+] as const;
 export type GradeLevel = (typeof GRADE_LEVEL_OPTIONS)[number];
 
+export interface GradeLevelGroup {
+  level: 'SD' | 'SMP' | 'SMA';
+  label: string;
+  phaseHint: string;
+  grades: readonly GradeLevel[];
+}
+
+export const GRADE_LEVEL_GROUPS: readonly GradeLevelGroup[] = [
+  {
+    level: 'SD',
+    label: 'SD',
+    phaseHint: 'Fase A–C',
+    grades: ['I', 'II', 'III', 'IV', 'V', 'VI'],
+  },
+  {
+    level: 'SMP',
+    label: 'SMP',
+    phaseHint: 'Fase D',
+    grades: ['VII', 'VIII', 'IX'],
+  },
+  {
+    level: 'SMA',
+    label: 'SMA',
+    phaseHint: 'Fase E–F',
+    grades: ['X', 'XI', 'XII'],
+  },
+] as const;
+
+export function getDefaultGradeLevel(educationLevel?: string | null): GradeLevel {
+  const level = (educationLevel || '').trim().toUpperCase();
+  if (level === 'SD') return 'I';
+  if (level === 'SMA' || level === 'SMK') return 'X';
+  return 'VII';
+}
+
+const ROMAN_GRADE_PATTERNS: ReadonlyArray<readonly [RegExp, GradeLevel]> = [
+  // Order longest/most-specific numerals first so prefixes never shadow longer numerals.
+  [/(^|[^A-Z])XII($|[^A-Z])/, 'XII'],
+  [/(^|[^A-Z])VIII($|[^A-Z])/, 'VIII'],
+  [/(^|[^A-Z])VII($|[^A-Z])/, 'VII'],
+  [/(^|[^A-Z])III($|[^A-Z])/, 'III'],
+  [/(^|[^A-Z])XI($|[^A-Z])/, 'XI'],
+  [/(^|[^A-Z])IX($|[^A-Z])/, 'IX'],
+  [/(^|[^A-Z])VI($|[^A-Z])/, 'VI'],
+  [/(^|[^A-Z])IV($|[^A-Z])/, 'IV'],
+  [/(^|[^A-Z])II($|[^A-Z])/, 'II'],
+  [/(^|[^A-Z])X($|[^A-Z])/, 'X'],
+  [/(^|[^A-Z])V($|[^A-Z])/, 'V'],
+  [/(^|[^A-Z])I($|[^A-Z])/, 'I'],
+];
+
+const NUMERIC_GRADE_MAP: ReadonlyArray<readonly [RegExp, GradeLevel]> = [
+  // Check 2-digit grades before 1-digit grades so 10/11/12 never match 1 or 2.
+  [/^12([^0-9]|$)/, 'XII'],
+  [/^11([^0-9]|$)/, 'XI'],
+  [/^10([^0-9]|$)/, 'X'],
+  [/^9([^0-9]|$)/, 'IX'],
+  [/^8([^0-9]|$)/, 'VIII'],
+  [/^7([^0-9]|$)/, 'VII'],
+  [/^6([^0-9]|$)/, 'VI'],
+  [/^5([^0-9]|$)/, 'V'],
+  [/^4([^0-9]|$)/, 'IV'],
+  [/^3([^0-9]|$)/, 'III'],
+  [/^2([^0-9]|$)/, 'II'],
+  [/^1([^0-9]|$)/, 'I'],
+];
+
 /**
- * Extracts general grade level ('VII' | 'VIII' | 'IX') from legacy rombel or class labels
- * such as "VII-A", "Kelas VIII B", "9C", or "VII". Returns null if unrecognizable.
+ * Extracts general grade level ('I'..'XII') from rombel or class labels
+ * such as "I-A", "Kelas IV B", "6C", "VII-A", "Kelas VIII B", "10 MIPA", or "XII".
+ * Returns null if unrecognizable.
  */
 export function extractGradeLevel(raw?: string | null): GradeLevel | null {
   if (!raw) return null;
-  const cleaned = String(raw).trim().toUpperCase().replace(/^KELAS\s+/i, '');
+  const cleaned = String(raw)
+    .trim()
+    .toUpperCase()
+    .replace(/^(KELAS|SD|SMP|SMA|SMK|MI|MTS|MA)\s+/i, '')
+    .trim();
   if (!cleaned) return null;
-  // Check VIII before VII so VIII never matches VII.
-  if (/(^|[^A-Z])VIII($|[^A-Z])/.test(cleaned)) return 'VIII';
-  if (/(^|[^A-Z])VII($|[^A-Z])/.test(cleaned)) return 'VII';
-  if (/(^|[^A-Z])IX($|[^A-Z])/.test(cleaned)) return 'IX';
-  if (/^8([^0-9]|$)/.test(cleaned)) return 'VIII';
-  if (/^7([^0-9]|$)/.test(cleaned)) return 'VII';
-  if (/^9([^0-9]|$)/.test(cleaned)) return 'IX';
+
+  for (const [pattern, grade] of ROMAN_GRADE_PATTERNS) {
+    if (pattern.test(cleaned)) return grade;
+  }
+  for (const [pattern, grade] of NUMERIC_GRADE_MAP) {
+    if (pattern.test(cleaned)) return grade;
+  }
   return null;
 }
 
-export function resolvePhaseFromGradeLevel(grade: GradeLevel | string): string {
+export function resolvePhaseFromGradeLevel(
+  grade: GradeLevel | string,
+  educationLevel?: string | null,
+): string {
   const g = extractGradeLevel(grade);
+  if (g === 'I' || g === 'II') return 'A';
+  if (g === 'III' || g === 'IV') return 'B';
+  if (g === 'V' || g === 'VI') return 'C';
   if (g === 'VII' || g === 'VIII' || g === 'IX') return 'D';
+  if (g === 'X') return 'E';
+  if (g === 'XI' || g === 'XII') return 'F';
+  const level = (educationLevel || '').trim().toUpperCase();
+  if (level === 'SD') return 'A';
+  if (level === 'SMA' || level === 'SMK') return 'E';
   return 'D';
 }
 
