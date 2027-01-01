@@ -1051,7 +1051,7 @@ service cloud.firestore {
       allow get: if isValidId(planId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidId(planId) && isValidEffectiveWeekPlan(incoming()) && incoming().ownerId == request.auth.uid && incoming().id == planId;
-      allow update: if isVerifiedUser() && isValidId(planId) && isValidEffectiveWeekPlan(incoming()) && incoming().ownerId == existing().ownerId && incoming().schoolId == existing().schoolId && incoming().id == existing().id && incoming().createdAt == existing().createdAt && (isOwner(existing().ownerId) || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['calendarId', 'calendarVersion', 'academicYear', 'semester', 'subject', 'gradeLevel', 'jpPerWeek', 'meetingsPerWeek', 'schoolDays', 'monthOverrides', 'status', 'notes', 'updatedAt']);
+      allow update: if isVerifiedUser() && isValidId(planId) && isValidEffectiveWeekPlan(incoming()) && incoming().ownerId == existing().ownerId && incoming().schoolId == existing().schoolId && incoming().id == existing().id && incoming().createdAt == existing().createdAt && (isOwner(existing().ownerId) || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['calendarId', 'calendarVersion', 'academicYear', 'semester', 'subject', 'gradeLevel', 'phase', 'jpPerWeek', 'meetingsPerWeek', 'calculationMode', 'schoolDays', 'monthOverrides', 'status', 'notes', 'updatedAt']);
       allow delete: if isVerifiedUser() && isValidId(planId) && (isOwner(existing().ownerId) || isAdmin());
     }
 

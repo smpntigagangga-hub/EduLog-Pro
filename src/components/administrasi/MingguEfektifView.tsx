@@ -291,23 +291,30 @@ export function MingguEfektifView({
 
   const buildPlanPayload = useCallback((): EffectiveWeekPlan => {
     const now = new Date().toISOString();
+    const safeDays = (schoolDays.length > 0 ? [...schoolDays] : [1, 2, 3, 4, 5]).sort(
+      (a, b) => a - b,
+    );
+    const safeSubject = subject.trim().slice(0, 120);
+    const safeGradeLevel = gradeLevel.trim().slice(0, 30);
+    const safePhase = phase.trim().slice(0, 20);
+    const safeNotes = notes.trim().slice(0, 1000);
     return existingPlan
       ? {
           ...existingPlan,
           calendarId: activeCalendar?.id,
           calendarVersion: activeCalendar?.version ?? existingPlan.calendarVersion,
-          academicYear: activeAcademicYear,
+          academicYear: activeAcademicYear.slice(0, 20),
           semester: activeSemesterLabel,
-          subject: subject.trim(),
-          gradeLevel: gradeLevel.trim(),
-          phase: phase.trim(),
+          subject: safeSubject,
+          gradeLevel: safeGradeLevel,
+          phase: safePhase,
           jpPerWeek: Math.max(0, Math.min(40, jpPerWeek)),
           meetingsPerWeek: Math.max(0, Math.min(20, meetingsPerWeek)),
           calculationMode,
-          schoolDays: [...schoolDays].sort((a, b) => a - b),
-          monthOverrides: overrides,
+          schoolDays: safeDays,
+          monthOverrides: overrides.slice(0, 24),
           status,
-          notes: notes.trim().slice(0, 1000),
+          notes: safeNotes,
           updatedAt: now,
         }
       : {
@@ -316,18 +323,18 @@ export function MingguEfektifView({
           schoolId,
           calendarId: activeCalendar?.id,
           calendarVersion: activeCalendar?.version ?? 0,
-          academicYear: activeAcademicYear,
+          academicYear: activeAcademicYear.slice(0, 20),
           semester: activeSemesterLabel,
-          subject: subject.trim(),
-          gradeLevel: gradeLevel.trim(),
-          phase: phase.trim(),
+          subject: safeSubject,
+          gradeLevel: safeGradeLevel,
+          phase: safePhase,
           jpPerWeek: Math.max(0, Math.min(40, jpPerWeek)),
           meetingsPerWeek: Math.max(0, Math.min(20, meetingsPerWeek)),
           calculationMode,
-          schoolDays: [...schoolDays].sort((a, b) => a - b),
-          monthOverrides: overrides,
+          schoolDays: safeDays,
+          monthOverrides: overrides.slice(0, 24),
           status,
-          notes: notes.trim().slice(0, 1000),
+          notes: safeNotes,
           createdAt: now,
           updatedAt: now,
         };
