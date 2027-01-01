@@ -98,7 +98,7 @@ const ResetDataView = lazy(() =>
   import('./components/ResetDataView').then((m) => ({ default: m.ResetDataView })),
 );
 import { ConfirmModal, ToastContainer, type ToastItem, type ToastType } from './components/Toast';
-import { mapExtractedToLegacyEvent } from './utils/calendarAnalyzerEngine';
+import { DEFAULT_CALC_CONFIG, mapExtractedToLegacyEvent } from './utils/calendarAnalyzerEngine';
 import {
   deleteCalendarFileFromCloud,
   deleteFileFromIndexedDb,
@@ -2314,6 +2314,30 @@ function EduLogApp() {
     return trimmed.length >= 4 ? trimmed : '2026/2027';
   };
 
+  const CALENDAR_ANALYSIS_REQUIRED_KEYS = [
+    'id', 'schoolId', 'schoolName', 'fileName', 'fileSize', 'mimeType', 'fileExt',
+    'storageMode', 'uploadedByUid', 'uploadedByName', 'uploadedAt', 'academicYear',
+    'semesterScope', 'semesterSpans', 'extractedEvents', 'conflicts', 'warnings',
+    'calcConfig', 'analysisStatus', 'version', 'createdAt', 'updatedAt',
+  ] as const;
+
+  const CALENDAR_ANALYSIS_ALLOWED_KEYS = new Set<string>([
+    ...CALENDAR_ANALYSIS_REQUIRED_KEYS,
+    'storagePath', 'downloadUrl', 'localFileId', 'pageCount', 'issuerName', 'region',
+    'schoolYearStart', 'schoolYearEnd', 'rawAiSummary', 'reviewedByUid', 'reviewedByName',
+    'reviewedAt', 'approvedByUid', 'approvedByName', 'approvedAt', 'rejectionNote',
+    'revisionNote', 'previousCalendarId', 'linkedCalendarId',
+  ]);
+
+  const CALENDAR_ANALYSIS_MUTABLE_KEYS = new Set<string>([
+    'storageMode', 'storagePath', 'downloadUrl', 'localFileId', 'pageCount', 'issuerName',
+    'region', 'academicYear', 'semesterScope', 'schoolYearStart', 'schoolYearEnd',
+    'semesterSpans', 'extractedEvents', 'conflicts', 'warnings', 'rawAiSummary',
+    'calcConfig', 'analysisStatus', 'reviewedByUid', 'reviewedByName', 'reviewedAt',
+    'approvedByUid', 'approvedByName', 'approvedAt', 'rejectionNote', 'revisionNote',
+    'version', 'previousCalendarId', 'linkedCalendarId', 'updatedAt',
+  ]);
+
   const sanitizeCalendarAnalysisRecord = (record: CalendarAnalysisRecord): CalendarAnalysisRecord => {
     const nowIso = new Date().toISOString();
     const safeIso = (val?: string) =>
@@ -2321,64 +2345,175 @@ function EduLogApp() {
     const safeSpans = (Array.isArray(record.semesterSpans) ? record.semesterSpans : [])
       .filter((s) => (s?.semester === 'Ganjil' || s?.semester === 'Genap') && isYmdDate(s?.startDate) && isYmdDate(s?.endDate))
       .slice(0, 6);
-    const safeEvents = (Array.isArray(record.extractedEvents) ? record.extractedEvents : []).slice(0, 150);
-    const safeConflicts = (Array.isArray(record.conflicts) ? record.conflicts : []).slice(0, 50);
+    const safeEvents = (Array.isArray(record.extractedEvents) ? record.extractedEvents : [])
+      .filter((e) => e && typeof e === 'object' && !Array.isArray(e))
+      .slice(0, 150);
+    const safeConflicts = (Array.isArray(record.conflicts) ? record.conflicts : [])
+      .filter((c) => c && typeof c === 'object' && !Array.isArray(c))
+      .slice(0, 50);
     const safeWarnings = (Array.isArray(record.warnings) ? record.warnings : [])
       .filter((w): w is string => typeof w === 'string')
       .slice(0, 40);
     const rawPageCount = Number(record.pageCount);
     const safePageCount =
-      record.pageCount !== undefined && Number.isFinite(rawPageCount)
+      record.pageCount !== undefined && record.pageCount !== null && Number.isFinite(rawPageCount)
         ? Math.min(500, Math.max(0, Math.round(rawPageCount)))
         : undefined;
+    const safeStorageMode: 'firebase_storage' | 'indexeddb' =
+      record.storageMode === 'firebase_storage' ? 'firebase_storage' : 'indexeddb';
+    const safeSemesterScope: 'Ganjil' | 'Genap' | 'Tahunan' =
+      record.semesterScope === 'Ganjil' || record.semesterScope === 'Genap' || record.semesterScope === 'Tahunan'
+        ? record.semesterScope
+        : 'Ganjil';
+    const validStatuses = new Set<CalendarAnalysisRecord['analysisStatus']>([
+      'not_uploaded', 'processing', 'analyzed', 'needs_verification',
+      'awaiting_approval', 'approved', 'rejected', 'superseded',
+    ]);
+    const safeStatus: CalendarAnalysisRecord['analysisStatus'] = validStatuses.has(record.analysisStatus)
+      ? record.analysisStatus
+      : 'analyzed';
+    const safeSchoolName =
+      typeof record.schoolName === 'string' && record.schoolName.length >= 1
+        ? record.schoolName.length > 160
+          ? record.schoolName.slice(0, 160)
+          : record.schoolName
+        : 'Sekolah';
+    const safeFileName =
+      typeof record.fileName === 'string' && record.fileName.length >= 1
+        ? record.fileName.length > 200
+          ? record.fileName.slice(0, 200)
+          : record.fileName
+        : 'kalender.pdf';
+    const safeUploadedByName =
+      typeof record.uploadedByName === 'string' && record.uploadedByName.length >= 1
+        ? record.uploadedByName.length > 120
+          ? record.uploadedByName.slice(0, 120)
+          : record.uploadedByName
+        : 'Admin';
 
-    return {
-      ...record,
-      schoolName: record.schoolName.length > 160 ? record.schoolName.slice(0, 160) : record.schoolName || 'Sekolah',
-      fileName: record.fileName.length > 200 ? record.fileName.slice(0, 200) : record.fileName || 'kalender.pdf',
+    // Explicit allowlist object (no ...record spread) so unknown/legacy keys never fail hasOnly()
+    const clean: CalendarAnalysisRecord = {
+      id: record.id,
+      schoolId: record.schoolId,
+      schoolName: safeSchoolName,
+      fileName: safeFileName,
       fileSize: Math.min(10485760, Math.max(0, Number.isFinite(Number(record.fileSize)) ? Math.round(Number(record.fileSize)) : 0)),
       mimeType: (record.mimeType || 'application/octet-stream').slice(0, 120),
       fileExt: (record.fileExt || 'pdf').slice(0, 16),
-      storagePath: clampOptionalString(record.storagePath, 320),
-      downloadUrl: clampOptionalString(record.downloadUrl, 1000),
-      localFileId: clampOptionalString(record.localFileId, 160),
-      pageCount: safePageCount,
-      uploadedByName: record.uploadedByName.length > 120 ? record.uploadedByName.slice(0, 120) : record.uploadedByName || 'Admin',
+      storageMode: safeStorageMode,
+      uploadedByUid: record.uploadedByUid,
+      uploadedByName: safeUploadedByName,
       uploadedAt: safeIso(record.uploadedAt),
-      issuerName: clampOptionalString(record.issuerName, 160),
-      region: clampOptionalString(record.region, 120),
       academicYear: clampAcademicYear(record.academicYear),
-      schoolYearStart:
-        record.schoolYearStart === undefined
-          ? undefined
-          : record.schoolYearStart === '' || isYmdDate(record.schoolYearStart)
-            ? record.schoolYearStart
-            : '',
-      schoolYearEnd:
-        record.schoolYearEnd === undefined
-          ? undefined
-          : record.schoolYearEnd === '' || isYmdDate(record.schoolYearEnd)
-            ? record.schoolYearEnd
-            : '',
+      semesterScope: safeSemesterScope,
       semesterSpans: safeSpans,
       extractedEvents: safeEvents,
       conflicts: safeConflicts,
       warnings: safeWarnings,
-      rawAiSummary: clampOptionalString(record.rawAiSummary, 1200),
-      reviewedByUid: clampOptionalString(record.reviewedByUid, 128),
-      reviewedByName: clampOptionalString(record.reviewedByName, 120),
-      reviewedAt: record.reviewedAt ? safeIso(record.reviewedAt) : undefined,
-      approvedByUid: clampOptionalString(record.approvedByUid, 128),
-      approvedByName: clampOptionalString(record.approvedByName, 120),
-      approvedAt: record.approvedAt ? safeIso(record.approvedAt) : undefined,
-      rejectionNote: clampOptionalString(record.rejectionNote, 1000),
-      revisionNote: clampOptionalString(record.revisionNote, 1000),
+      calcConfig:
+        record.calcConfig && typeof record.calcConfig === 'object' && !Array.isArray(record.calcConfig)
+          ? record.calcConfig
+          : { ...DEFAULT_CALC_CONFIG },
+      analysisStatus: safeStatus,
       version: Math.min(10000, Math.max(1, Math.round(Number(record.version) || 1))),
-      previousCalendarId: clampOptionalString(record.previousCalendarId, 160),
-      linkedCalendarId: clampOptionalString(record.linkedCalendarId, 160),
       createdAt: safeIso(record.createdAt),
       updatedAt: safeIso(record.updatedAt),
     };
+
+    const storagePath = clampOptionalString(record.storagePath, 320);
+    if (storagePath !== undefined) clean.storagePath = storagePath;
+    const downloadUrl = clampOptionalString(record.downloadUrl, 1000);
+    if (downloadUrl !== undefined) clean.downloadUrl = downloadUrl;
+    const localFileId = clampOptionalString(record.localFileId, 160);
+    if (localFileId !== undefined) clean.localFileId = localFileId;
+    if (safePageCount !== undefined) clean.pageCount = safePageCount;
+    const issuerName = clampOptionalString(record.issuerName, 160);
+    if (issuerName !== undefined) clean.issuerName = issuerName;
+    const region = clampOptionalString(record.region, 120);
+    if (region !== undefined) clean.region = region;
+    if (record.schoolYearStart !== undefined) {
+      clean.schoolYearStart =
+        record.schoolYearStart === '' || isYmdDate(record.schoolYearStart) ? record.schoolYearStart : '';
+    }
+    if (record.schoolYearEnd !== undefined) {
+      clean.schoolYearEnd =
+        record.schoolYearEnd === '' || isYmdDate(record.schoolYearEnd) ? record.schoolYearEnd : '';
+    }
+    const rawAiSummary = clampOptionalString(record.rawAiSummary, 1200);
+    if (rawAiSummary !== undefined) clean.rawAiSummary = rawAiSummary;
+    const reviewedByUid = clampOptionalString(record.reviewedByUid, 128);
+    if (reviewedByUid !== undefined) clean.reviewedByUid = reviewedByUid;
+    const reviewedByName = clampOptionalString(record.reviewedByName, 120);
+    if (reviewedByName !== undefined) clean.reviewedByName = reviewedByName;
+    if (record.reviewedAt) clean.reviewedAt = safeIso(record.reviewedAt);
+    const approvedByUid = clampOptionalString(record.approvedByUid, 128);
+    if (approvedByUid !== undefined) clean.approvedByUid = approvedByUid;
+    const approvedByName = clampOptionalString(record.approvedByName, 120);
+    if (approvedByName !== undefined) clean.approvedByName = approvedByName;
+    if (record.approvedAt) clean.approvedAt = safeIso(record.approvedAt);
+    const rejectionNote = clampOptionalString(record.rejectionNote, 1000);
+    if (rejectionNote !== undefined) clean.rejectionNote = rejectionNote;
+    const revisionNote = clampOptionalString(record.revisionNote, 1000);
+    if (revisionNote !== undefined) clean.revisionNote = revisionNote;
+    const previousCalendarId = clampOptionalString(record.previousCalendarId, 160);
+    if (previousCalendarId !== undefined) clean.previousCalendarId = previousCalendarId;
+    const linkedCalendarId = clampOptionalString(record.linkedCalendarId, 160);
+    if (linkedCalendarId !== undefined) clean.linkedCalendarId = linkedCalendarId;
+
+    return clean;
+  };
+
+  const diagnoseCalendarAnalysisFailure = async (payload: CalendarAnalysisRecord): Promise<string> => {
+    const issues: string[] = [];
+    const payloadObj = payload as unknown as Record<string, unknown>;
+    const payloadKeys = Object.keys(payloadObj).filter((k) => payloadObj[k] !== undefined);
+    const missing = CALENDAR_ANALYSIS_REQUIRED_KEYS.filter((k) => !(k in payloadObj) || payloadObj[k] === undefined);
+    if (missing.length > 0) issues.push(`missing:${missing.join(',')}`);
+    const extra = payloadKeys.filter((k) => !CALENDAR_ANALYSIS_ALLOWED_KEYS.has(k));
+    if (extra.length > 0) issues.push(`extra:${extra.join(',')}`);
+
+    const idRe = /^[a-zA-Z0-9_-]+$/;
+    if (typeof payload.id !== 'string' || !idRe.test(payload.id) || payload.id.length > 160) issues.push('id');
+    if (typeof payload.schoolId !== 'string' || !idRe.test(payload.schoolId) || payload.schoolId.length > 80) issues.push('schoolId');
+    if (typeof payload.uploadedByUid !== 'string' || !idRe.test(payload.uploadedByUid) || payload.uploadedByUid.length > 160) issues.push(`uploadedByUid(${String(payload.uploadedByUid)})`);
+    if (typeof payload.schoolName !== 'string' || payload.schoolName.length < 1 || payload.schoolName.length > 160) issues.push(`schoolName(${payload.schoolName?.length})`);
+    if (typeof payload.fileName !== 'string' || payload.fileName.length < 1 || payload.fileName.length > 200) issues.push(`fileName(${payload.fileName?.length})`);
+    if (typeof payload.uploadedByName !== 'string' || payload.uploadedByName.length < 1 || payload.uploadedByName.length > 120) issues.push(`uploadedByName(${payload.uploadedByName?.length})`);
+    if (payload.schoolYearStart !== undefined && payload.schoolYearStart !== '' && !isYmdDate(payload.schoolYearStart)) issues.push('schoolYearStart');
+    if (payload.schoolYearEnd !== undefined && payload.schoolYearEnd !== '' && !isYmdDate(payload.schoolYearEnd)) issues.push('schoolYearEnd');
+    if (Array.isArray(payload.extractedEvents) && payload.extractedEvents.length > 150) issues.push(`extractedEvents(${payload.extractedEvents.length})`);
+    if (Array.isArray(payload.warnings) && payload.warnings.length > 40) issues.push(`warnings(${payload.warnings.length})`);
+
+    try {
+      const existingRaw = await fetchCloudDocRaw('calendarAnalyses', payload.id);
+      if (existingRaw) {
+        if (existingRaw.schoolId !== payload.schoolId) {
+          issues.push(`schoolIdDiff(db:${String(existingRaw.schoolId)},new:${payload.schoolId})`);
+        }
+        if (existingRaw.createdAt !== payload.createdAt) {
+          issues.push('createdAtDiff');
+        }
+        const allKeys = new Set([...Object.keys(existingRaw), ...payloadKeys]);
+        const blockedChanged: string[] = [];
+        for (const k of allKeys) {
+          if (CALENDAR_ANALYSIS_MUTABLE_KEYS.has(k)) continue;
+          const oldVal = existingRaw[k];
+          const newVal = payloadObj[k];
+          if (JSON.stringify(oldVal) !== JSON.stringify(newVal)) {
+            blockedChanged.push(k);
+          }
+        }
+        if (blockedChanged.length > 0) {
+          issues.push(`immutableChanged:${blockedChanged.join(',')}`);
+        }
+      } else {
+        issues.push('docBaru(create)');
+      }
+    } catch (readErr) {
+      issues.push(`readExisting:${extractFirestoreErrorCode(readErr) || 'denied'}`);
+    }
+
+    return issues.length > 0 ? ` | cek: ${issues.join('; ')}` : '';
   };
 
   const handleSaveCalendarAnalysis = async (
@@ -2413,7 +2548,8 @@ function EduLogApp() {
         err,
         'Gagal menyimpan analisis kalender. Periksa koneksi atau hak akses Admin sekolah Anda.',
       );
-      const detail = `${msg} [koleksi: calendarAnalyses, sekolah: ${userSchoolId}]`;
+      const diag = mode === 'cloud' ? await diagnoseCalendarAnalysisFailure(sanitized) : '';
+      const detail = `${msg} [koleksi: calendarAnalyses, sekolah: ${userSchoolId}${diag}]`;
       notify('error', msg);
       return { ok: false, error: detail };
     }
@@ -2525,6 +2661,11 @@ function EduLogApp() {
     try {
       if (mode === 'cloud') {
         await cloudPutDoc('schoolCalendars', publishedCal);
+        // Immediately sync local state for publishedCal so retries never create duplicate calendars
+        setSnapshot((prev) => ({
+          ...prev,
+          schoolCalendars: upsertArrayItem(prev.schoolCalendars, publishedCal),
+        }));
         failedCollection = 'calendarAnalyses';
         await cloudPutDoc('calendarAnalyses', approvedRecord);
         setSnapshot(apply);
@@ -2578,7 +2719,11 @@ function EduLogApp() {
         err,
         'Gagal mengesahkan kalender resmi. Periksa koneksi atau hak akses Admin sekolah Anda.',
       );
-      const detail = `${msg} [koleksi: ${failedCollection}, sekolah: ${userSchoolId}]`;
+      const diag =
+        mode === 'cloud' && failedCollection === 'calendarAnalyses'
+          ? await diagnoseCalendarAnalysisFailure(approvedRecord)
+          : '';
+      const detail = `${msg} [koleksi: ${failedCollection}, sekolah: ${userSchoolId}${diag}]`;
       notify('error', msg);
       return { ok: false, error: detail };
     }
