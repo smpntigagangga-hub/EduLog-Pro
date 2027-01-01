@@ -242,7 +242,8 @@ export function CalendarAnalyzerModal({
     let downloadUrl: string | undefined;
     let localFileId: string | undefined;
 
-    if (mode === 'cloud') {
+    const storageEnabled = import.meta.env.VITE_ENABLE_FIREBASE_STORAGE === 'true';
+    if (mode === 'cloud' && storageEnabled) {
       try {
         const uploaded = await uploadCalendarFileToCloud({ schoolId, analysisId, file });
         storageMode = 'firebase_storage';
@@ -255,9 +256,16 @@ export function CalendarAnalyzerModal({
         await saveFileToIndexedDb(analysisId, file);
         storageMode = 'indexeddb';
         setStorageNotice(
-          'Firebase Storage belum aktif atau aturan belum diterapkan — file asli disimpan sementara di IndexedDB browser ini (bukan penyimpanan cloud).',
+          'File sumber disimpan di browser ini (IndexedDB). Seluruh hasil analisis AI kalender tetap tersimpan di Cloud Firestore.',
         );
       }
+    } else if (mode === 'cloud') {
+      localFileId = analysisId;
+      await saveFileToIndexedDb(analysisId, file);
+      storageMode = 'indexeddb';
+      setStorageNotice(
+        'File sumber disimpan di browser ini (mode gratis tanpa Firebase Storage). Seluruh hasil analisis AI kalender tetap tersimpan di Cloud Firestore dan sinkron di semua perangkat.',
+      );
     } else {
       localFileId = analysisId;
       await saveFileToIndexedDb(analysisId, file);
@@ -852,7 +860,7 @@ export function CalendarAnalyzerModal({
                 <div className="font-bold">Kebijakan Penyimpanan &amp; Keamanan:</div>
                 <ul className="list-disc pl-4 space-y-0.5">
                   <li>
-                    Mode Cloud: file disimpan ke <strong>Firebase Storage</strong> (bila aktif) atau fallback transparan ke IndexedDB lokal.
+                    Mode Cloud (gratis): file sumber disimpan di <strong>IndexedDB</strong> browser, sementara hasil analisis kalender otomatis tersimpan di <strong>Cloud Firestore</strong>.
                   </li>
                   <li>
                     Mode Demo/Offline: file disimpan di <strong>IndexedDB</strong> browser (tidak pernah dimasukkan ke <code>localStorage</code>).

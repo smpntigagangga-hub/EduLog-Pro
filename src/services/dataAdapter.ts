@@ -657,12 +657,14 @@ export function dataUrlToBlob(dataUrl: string, fallbackMime = 'application/octet
   return new Blob([base64SliceToBytes(payload)], { type: mime });
 }
 
+const FIREBASE_STORAGE_ENABLED = import.meta.env.VITE_ENABLE_FIREBASE_STORAGE === 'true';
+
 async function tryUploadToFirebaseStorage(
   path: string,
   file: File,
   mimeType: string,
 ): Promise<string> {
-  if (storageUnavailableInSession) {
+  if (!FIREBASE_STORAGE_ENABLED || storageUnavailableInSession) {
     throw new Error('storage-unavailable-cached');
   }
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -771,20 +773,22 @@ export async function uploadAndSaveOfficialScheduleFile(params: {
     updatedAt: now,
   };
 
-  // 1. Primary: Firebase Storage (when enabled and deployed in Firebase Console)
-  try {
-    const path = `schools/${schoolId}/officialSchedules/${id}_${safeName}`;
-    const downloadUrl = await tryUploadToFirebaseStorage(path, params.file, mimeType);
-    const record: OfficialScheduleFile = {
-      ...baseRecord,
-      storageMode: 'firebase_storage',
-      storagePath: path,
-      downloadUrl,
-    };
-    await cloudPutDoc('officialScheduleFiles', record, OperationType.CREATE);
-    return record;
-  } catch (storageErr) {
-    console.warn('Firebase Storage unavailable for official schedule file, using Firestore cloud fallback:', storageErr);
+  // 1. Primary: Firebase Storage (only when VITE_ENABLE_FIREBASE_STORAGE=true)
+  if (FIREBASE_STORAGE_ENABLED) {
+    try {
+      const path = `schools/${schoolId}/officialSchedules/${id}_${safeName}`;
+      const downloadUrl = await tryUploadToFirebaseStorage(path, params.file, mimeType);
+      const record: OfficialScheduleFile = {
+        ...baseRecord,
+        storageMode: 'firebase_storage',
+        storagePath: path,
+        downloadUrl,
+      };
+      await cloudPutDoc('officialScheduleFiles', record, OperationType.CREATE);
+      return record;
+    } catch (storageErr) {
+      console.warn('Firebase Storage unavailable for official schedule file, using Firestore cloud fallback:', storageErr);
+    }
   }
 
   // 2. Fallback A: inline base64 dataUrl in Firestore for small files (<= 650 KB)
