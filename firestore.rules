@@ -33,8 +33,14 @@ service cloud.firestore {
 
     function isAdmin() {
       return isSuperAdmin() || (
-        isVerifiedUser() &&
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        isVerifiedUser() && (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+          (
+            exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' &&
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+          )
+        )
       );
     }
 
@@ -67,30 +73,26 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active';
     }
 
-    function isSameSchool(schoolId) {
-      return isSuperAdmin() || (
-        isActiveUser() && (
-          (
-            ('schoolId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
-            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolId == schoolId
-          ) || (
-            !('schoolId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
-            && schoolId == 'school_default'
-          )
-        )
-      );
-    }
-
     function isMemberOfSchool(schoolId) {
       return isActiveUser() && (
         (
           ('schoolId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolId is string
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolId.size() > 0
           && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolId == schoolId
         ) || (
-          !('schoolId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+          (
+            !('schoolId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+            || !(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolId is string)
+            || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolId.size() == 0
+          )
           && schoolId == 'school_default'
         )
       );
+    }
+
+    function isSameSchool(schoolId) {
+      return isSuperAdmin() || isMemberOfSchool(schoolId);
     }
 
     function isSchoolAdminOf(schoolId) {

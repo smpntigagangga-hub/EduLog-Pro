@@ -62,14 +62,14 @@ interface CalendarAnalyzerModalProps {
   mode: 'cloud' | 'demo';
   initialAnalysis?: CalendarAnalysisRecord | null;
   existingCalendars: SchoolCalendar[];
-  onSaveAnalysis: (record: CalendarAnalysisRecord) => Promise<boolean | void>;
+  onSaveAnalysis: (record: CalendarAnalysisRecord) => Promise<boolean | void | { ok: boolean; error?: string }>;
   onApproveAnalysis: (
     record: CalendarAnalysisRecord,
     targetSemester: Semester,
     startDate: string,
     endDate: string,
     previousCalendar: SchoolCalendar | null,
-  ) => Promise<boolean | void>;
+  ) => Promise<boolean | void | { ok: boolean; error?: string }>;
   notify: (type: 'success' | 'error' | 'info' | 'warning', msg: string) => void;
 }
 
@@ -533,9 +533,11 @@ export function CalendarAnalyzerModal({
         setSemStart(chosen.startDate);
         setSemEnd(chosen.endDate);
       }
-      const saved = await onSaveAnalysis(updated);
-      if (saved === false) {
+      const saveRes = await onSaveAnalysis(updated);
+      const saveOk = typeof saveRes === 'object' && saveRes !== null ? saveRes.ok : saveRes !== false;
+      if (!saveOk) {
         const msg =
+          (typeof saveRes === 'object' && saveRes?.error) ||
           'Hasil ekstraksi AI berhasil dibaca, tetapi belum tersimpan ke database. Periksa hak akses Admin sekolah atau koneksi internet lalu coba simpan ulang di tahap 5.';
         setProcessError(msg);
         setActionError(msg);
@@ -657,12 +659,14 @@ export function CalendarAnalyzerModal({
         reviewedAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
-      const saved = await onSaveAnalysis(updated);
-      if (saved === false) {
+      const saveRes = await onSaveAnalysis(updated);
+      const saveOk = typeof saveRes === 'object' && saveRes !== null ? saveRes.ok : saveRes !== false;
+      if (!saveOk) {
         setActionError(
-          user.role !== 'admin'
-            ? 'Hanya Admin sekolah yang dapat menyimpan atau mengubah status analisis kalender.'
-            : 'Gagal menyimpan ke database. Pastikan akun Anda memiliki akses Admin sekolah yang terverifikasi, lalu coba ulang.',
+          (typeof saveRes === 'object' && saveRes?.error) ||
+            (user.role !== 'admin'
+              ? 'Hanya Admin sekolah yang dapat menyimpan atau mengubah status analisis kalender.'
+              : 'Gagal menyimpan ke database. Pastikan akun Anda memiliki akses Admin sekolah yang terverifikasi, lalu coba ulang.'),
         );
         return;
       }
@@ -723,18 +727,21 @@ export function CalendarAnalyzerModal({
         revisionNote: revisionNote.trim().slice(0, 1000),
         updatedAt: now,
       };
-      const approved = await onApproveAnalysis(
+      const approveRes = await onApproveAnalysis(
         approvedRecord,
         targetSemester,
         semStart,
         semEnd,
         previousOfficialCalendar,
       );
-      if (approved === false) {
+      const approveOk =
+        typeof approveRes === 'object' && approveRes !== null ? approveRes.ok : approveRes !== false;
+      if (!approveOk) {
         setActionError(
-          user.role !== 'admin'
-            ? 'Hanya Admin sekolah yang dapat mengesahkan dan menerbitkan kalender resmi.'
-            : 'Gagal mengesahkan kalender resmi ke database. Pastikan akun Anda memiliki akses Admin sekolah yang terverifikasi, lalu coba ulang.',
+          (typeof approveRes === 'object' && approveRes?.error) ||
+            (user.role !== 'admin'
+              ? 'Hanya Admin sekolah yang dapat mengesahkan dan menerbitkan kalender resmi.'
+              : 'Gagal mengesahkan kalender resmi ke database. Pastikan akun Anda memiliki akses Admin sekolah yang terverifikasi, lalu coba ulang.'),
         );
         return;
       }

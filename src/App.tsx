@@ -2381,15 +2381,19 @@ function EduLogApp() {
     };
   };
 
-  const handleSaveCalendarAnalysis = async (record: CalendarAnalysisRecord): Promise<boolean> => {
+  const handleSaveCalendarAnalysis = async (
+    record: CalendarAnalysisRecord,
+  ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser || currentUser.role !== 'admin') {
-      notify('error', 'Hanya Admin sekolah yang dapat menyimpan analisis kalender.');
-      return false;
+      const msg = 'Hanya Admin sekolah yang dapat menyimpan analisis kalender.';
+      notify('error', msg);
+      return { ok: false, error: msg };
     }
     const sanitized = sanitizeCalendarAnalysisRecord(record);
     if ((sanitized.schoolId || DEFAULT_SCHOOL_ID) !== userSchoolId) {
-      notify('error', 'Anda hanya dapat menyimpan analisis kalender untuk sekolah Anda sendiri.');
-      return false;
+      const msg = `Anda hanya dapat menyimpan analisis kalender untuk sekolah Anda sendiri (dokumen: ${sanitized.schoolId}, akun: ${userSchoolId}).`;
+      notify('error', msg);
+      return { ok: false, error: msg };
     }
     const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
       ...prev,
@@ -2402,14 +2406,16 @@ function EduLogApp() {
       } else {
         updateLocal(apply);
       }
-      return true;
+      return { ok: true };
     } catch (err) {
       console.error('Gagal menyimpan analisis kalender:', err);
-      notify(
-        'error',
-        formatSaveErrorMessage(err, 'Gagal menyimpan analisis kalender. Periksa koneksi atau hak akses Admin sekolah Anda.'),
+      const msg = formatSaveErrorMessage(
+        err,
+        'Gagal menyimpan analisis kalender. Periksa koneksi atau hak akses Admin sekolah Anda.',
       );
-      return false;
+      const detail = `${msg} [koleksi: calendarAnalyses, sekolah: ${userSchoolId}]`;
+      notify('error', msg);
+      return { ok: false, error: detail };
     }
   };
 
@@ -2419,20 +2425,23 @@ function EduLogApp() {
     startDate: string,
     endDate: string,
     previousCalendar: SchoolCalendar | null,
-  ): Promise<boolean> => {
+  ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser || currentUser.role !== 'admin') {
-      notify('error', 'Hanya Admin sekolah yang dapat mengesahkan kalender resmi.');
-      return false;
+      const msg = 'Hanya Admin sekolah yang dapat mengesahkan kalender resmi.';
+      notify('error', msg);
+      return { ok: false, error: msg };
     }
     if (!isYmdDate(startDate) || !isYmdDate(endDate) || endDate < startDate) {
-      notify('warning', 'Rentang tanggal mulai dan akhir semester harus valid (YYYY-MM-DD).');
-      return false;
+      const msg = 'Rentang tanggal mulai dan akhir semester harus valid (YYYY-MM-DD).';
+      notify('warning', msg);
+      return { ok: false, error: msg };
     }
     const now = new Date().toISOString();
     const sanitizedInput = sanitizeCalendarAnalysisRecord(record);
     if ((sanitizedInput.schoolId || DEFAULT_SCHOOL_ID) !== userSchoolId) {
-      notify('error', 'Anda hanya dapat mengesahkan kalender resmi untuk sekolah Anda sendiri.');
-      return false;
+      const msg = `Anda hanya dapat mengesahkan kalender resmi untuk sekolah Anda sendiri (dokumen: ${sanitizedInput.schoolId}, akun: ${userSchoolId}).`;
+      notify('error', msg);
+      return { ok: false, error: msg };
     }
     const mappedEvents = sanitizedInput.extractedEvents
       .filter((e) => e.semester === 'Tahunan' || e.semester === targetSemester)
@@ -2512,9 +2521,11 @@ function EduLogApp() {
       };
     };
 
+    let failedCollection = 'schoolCalendars';
     try {
       if (mode === 'cloud') {
         await cloudPutDoc('schoolCalendars', publishedCal);
+        failedCollection = 'calendarAnalyses';
         await cloudPutDoc('calendarAnalyses', approvedRecord);
         setSnapshot(apply);
         for (const oldA of supersededList) {
@@ -2560,14 +2571,16 @@ function EduLogApp() {
         'success',
         `Kalender Pendidikan TA ${publishedCal.academicYear} Semester ${publishedCal.semester} (v${nextVersion}) resmi disahkan dan tersedia untuk seluruh guru.`,
       );
-      return true;
+      return { ok: true };
     } catch (err) {
       console.error('Gagal mengesahkan kalender resmi:', err);
-      notify(
-        'error',
-        formatSaveErrorMessage(err, 'Gagal mengesahkan kalender resmi. Periksa koneksi atau hak akses Admin sekolah Anda.'),
+      const msg = formatSaveErrorMessage(
+        err,
+        'Gagal mengesahkan kalender resmi. Periksa koneksi atau hak akses Admin sekolah Anda.',
       );
-      return false;
+      const detail = `${msg} [koleksi: ${failedCollection}, sekolah: ${userSchoolId}]`;
+      notify('error', msg);
+      return { ok: false, error: detail };
     }
   };
 

@@ -104,14 +104,14 @@ interface AdministrasiGuruHubProps {
   documentRevisions: DocumentRevision[];
   onSaveCalendar: (cal: SchoolCalendar, summary: string) => Promise<void>;
   onDeleteCalendar: (cal: SchoolCalendar) => Promise<void>;
-  onSaveAnalysis: (record: CalendarAnalysisRecord) => Promise<boolean | void>;
+  onSaveAnalysis: (record: CalendarAnalysisRecord) => Promise<boolean | void | { ok: boolean; error?: string }>;
   onApproveAnalysis: (
     record: CalendarAnalysisRecord,
     targetSemester: Semester,
     startDate: string,
     endDate: string,
     previousCalendar: SchoolCalendar | null,
-  ) => Promise<boolean | void>;
+  ) => Promise<boolean | void | { ok: boolean; error?: string }>;
   onDeleteAnalysis: (id: string, storagePath?: string, localFileId?: string) => Promise<void>;
   onSavePersonalEvent: (ev: TeacherCalendarEvent) => Promise<void>;
   onDeletePersonalEvent: (id: string) => Promise<void>;

@@ -608,6 +608,15 @@ export async function updateUserSchoolAssignment(
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+  try {
+    const adminRef = doc(db, 'admins', uid);
+    const adminSnap = await getDoc(adminRef);
+    if (adminSnap.exists()) {
+      await setDoc(adminRef, { uid, schoolId, assignedAt: now });
+    }
+  } catch (err) {
+    console.warn('Could not sync admins marker schoolId:', err);
+  }
 }
 
 // =====================================================================
