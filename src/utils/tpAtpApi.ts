@@ -1,3 +1,5 @@
+import { getAuthBearerHeaders } from '../lib/firebase';
+
 export interface TpAtpJobPollResult<T> {
   ok: true;
   data: T;
@@ -62,6 +64,15 @@ function friendlyHttpError(status: number, fallback: string): string {
   if (status === 502 || status === 500) {
     return fallback || `Server AI mengalami gangguan sementara (HTTP ${status}). Draf Anda tetap aman — silakan coba klik Generate Ulang beberapa saat lagi.`;
   }
+  if (status === 401) {
+    return fallback || 'Sesi login Google diperlukan atau telah berakhir untuk menggunakan fitur AI. Silakan masuk ulang terlebih dahulu.';
+  }
+  if (status === 403) {
+    return fallback || 'Anda tidak memiliki akses ke sesi pemrosesan AI ini.';
+  }
+  if (status === 429) {
+    return fallback || 'Terlalu banyak permintaan AI dalam waktu singkat. Tunggu sebentar lalu coba kembali.';
+  }
   if (status === 503) {
     return fallback || 'Layanan AI belum dikonfigurasi pada server ini. Anda tetap dapat memetakan TP dan menyusun ATP secara manual.';
   }
@@ -80,9 +91,10 @@ export async function runTpAtpAsyncJob<T>(
   const credentials: RequestCredentials = isCrossOrigin ? 'omit' : 'same-origin';
 
   try {
+    const authHeaders = await getAuthBearerHeaders();
     const startRes = await fetch(resolveApiUrl(startUrl), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
       credentials,
       body: JSON.stringify(payload),
       signal,
@@ -135,7 +147,9 @@ export async function runTpAtpAsyncJob<T>(
       if (signal?.aborted) {
         return { ok: false, error: 'Proses AI dibatalkan oleh pengguna.' };
       }
+      const pollAuthHeaders = await getAuthBearerHeaders();
       const pollRes = await fetch(resolveApiUrl(`/api/tp-atp/job/${encodeURIComponent(jobId)}`), {
+        headers: pollAuthHeaders,
         credentials,
         signal,
       });

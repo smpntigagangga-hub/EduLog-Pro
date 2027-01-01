@@ -673,6 +673,25 @@
         "data": { "type": "string", "minLength": 1, "maxLength": 600000 }
       },
       "required": ["fileId", "index", "data"]
+    },
+    "ProtaPromesConfig": {
+      "title": "ProtaPromesConfig",
+      "description": "Cloud-synced Prota matrix overrides (JP, semester, ATP merge groups) and Promes weekly distribution overrides per teacher and school.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academicYear": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "gradeLevel": { "type": "string", "maxLength": 100 },
+        "phase": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "matrixConfigJson": { "type": "string", "maxLength": 120000 },
+        "promesOverridesJson": { "type": "string", "maxLength": 120000 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "schoolId", "academicYear", "subject", "gradeLevel", "phase", "matrixConfigJson", "promesOverridesJson", "updatedAt"]
     }
   },
   "firestore": {
@@ -795,6 +814,10 @@
     "/syncLogs/{logId}": {
       "schema": "object",
       "description": "Append-only hybrid synchronization activity logs scoped to userId or Admin."
+    },
+    "/protaPromesConfigs/{configId}": {
+      "schema": { "$ref": "#/entities/ProtaPromesConfig" },
+      "description": "Per-teacher cloud-synced Prota matrix configuration and Promes weekly distribution overrides."
     }
   }
 }

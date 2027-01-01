@@ -1137,6 +1137,21 @@ export interface AppDataSnapshot {
   documentRevisions?: DocumentRevision[];
   tpAtpMappings?: TpAtpMappingDoc[];
   learningMaterials?: LearningMaterial[];
+  protaPromesConfigs?: ProtaPromesCloudRecord[];
+}
+
+export interface ProtaPromesCloudRecord {
+  id: string;
+  ownerId: string;
+  schoolId: string;
+  academicYear: string;
+  subject: string;
+  gradeLevel: string;
+  phase: string;
+  matrixConfigJson: string;
+  promesOverridesJson: string;
+  notes?: string;
+  updatedAt: string;
 }
 
 export type NavTab =
@@ -1393,6 +1408,7 @@ export type HybridModuleKey =
   | 'attendance'
   | 'grades'
   | 'journals'
+  | 'protaPromesConfigs'
   | 'bkCases'
   | 'auditLogs';
 
@@ -1415,6 +1431,7 @@ export const HYBRID_BACKUP_MODULES: Array<{
   { key: 'calendarAnalyses', label: 'Analisis Kalender AI', folder: '03_ADMINISTRASI_GURU', adminOnly: true },
   { key: 'teacherCalendarEvents', label: 'Agenda Guru', folder: '03_ADMINISTRASI_GURU' },
   { key: 'effectiveWeeks', label: 'Minggu Efektif', folder: '03_ADMINISTRASI_GURU' },
+  { key: 'protaPromesConfigs', label: 'Prota & Prosem (Konfigurasi & Distribusi)', folder: '03_ADMINISTRASI_GURU' },
   { key: 'lessonPlans', label: 'RPP/RPM, LKPD & Rubrik', folder: '03_ADMINISTRASI_GURU' },
   { key: 'teachingSchedules', label: 'Jadwal Mengajar', folder: '03_ADMINISTRASI_GURU' },
   { key: 'documentTemplates', label: 'Template Dokumen', folder: '05_DOKUMEN_LAMPIRAN' },

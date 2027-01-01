@@ -24,6 +24,11 @@ import {
   type UserProfile,
 } from '../../types/edulog';
 import { resolveSchoolId } from '../../utils/adminCalc';
+import { readJsonStorage, writeJsonStorage } from '../../utils/safeStorage';
+import {
+  fetchCloudProtaPromesConfig,
+  saveCloudProtaPromesConfig,
+} from '../../services/protaPromesCloudSync';
 import {
   AGENDA_CODE_META,
   buildPromesItemsFromProtaMatrix,
@@ -145,43 +150,34 @@ export function ProtaPromesView({
   });
 
   const [plan, setPlan] = useState<ProtaPromesPlan>(() => {
-    try {
-      const raw = localStorage.getItem(storageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<ProtaPromesPlan>;
-        if (parsed && Array.isArray(parsed.items)) {
-          return {
-            ...createInitialPlan(),
-            ...parsed,
-            items: parsed.items,
-            promesOverrides: parsed.promesOverrides || {},
-          };
-        }
-      }
-    } catch {
-      // Ignore corrupt local cache and start clean
+    const parsed = readJsonStorage<Partial<ProtaPromesPlan> | null>(storageKey, null);
+    if (parsed && Array.isArray(parsed.items)) {
+      return {
+        ...createInitialPlan(),
+        ...parsed,
+        items: parsed.items,
+        promesOverrides: parsed.promesOverrides || {},
+      };
     }
     return createInitialPlan();
   });
 
   const matrixCfgKey = `edulog_prota_matrix_cfg_${user.uid}_${schoolId}`;
+  const initialMatrixCfg = useMemo(
+    () =>
+      readJsonStorage<{
+        mappingId?: string;
+        manualTargetJp?: number;
+        jpOverrides?: Record<string, number>;
+        semesterOverrides?: Record<string, Semester>;
+        atpMergeGroups?: ProtaAtpMergeGroup[];
+        matrixSemesterFilter?: ProtaSemesterFilter;
+      }>(matrixCfgKey, {}),
+    [matrixCfgKey],
+  );
   const [matrixSemesterFilter, setMatrixSemesterFilter] = useState<ProtaSemesterFilter>(() => {
-    try {
-      const raw = localStorage.getItem(matrixCfgKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as { matrixSemesterFilter?: ProtaSemesterFilter };
-        if (
-          parsed?.matrixSemesterFilter === 'Ganjil' ||
-          parsed?.matrixSemesterFilter === 'Genap' ||
-          parsed?.matrixSemesterFilter === '1 Tahun'
-        ) {
-          return parsed.matrixSemesterFilter;
-        }
-      }
-    } catch {
-      // ignore
-    }
-    return 'Genap';
+    const v = initialMatrixCfg?.matrixSemesterFilter;
+    return v === 'Ganjil' || v === 'Genap' || v === '1 Tahun' ? v : 'Genap';
   });
   const [semesterScope, setSemesterScope] = useState<SemesterScope>(() =>
     matrixSemesterFilter === '1 Tahun' ? 'Keduanya' : matrixSemesterFilter,
@@ -192,76 +188,29 @@ export function ProtaPromesView({
   const [isExporting, setIsExporting] = useState(false);
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
 
-  const [selectedMatrixDocId] = useState<string>(() => {
-    try {
-      const raw = localStorage.getItem(matrixCfgKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as { mappingId?: string };
-        if (parsed?.mappingId) return parsed.mappingId;
-      }
-    } catch {
-      // ignore
-    }
-    return '';
-  });
-  const [matrixManualTargetJp, setMatrixManualTargetJp] = useState<number>(() => {
-    try {
-      const raw = localStorage.getItem(matrixCfgKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as { manualTargetJp?: number };
-        if (typeof parsed?.manualTargetJp === 'number' && parsed.manualTargetJp >= 0) {
-          return parsed.manualTargetJp;
-        }
-      }
-    } catch {
-      // ignore
-    }
-    return 0;
-  });
-  const [matrixJpOverrides, setMatrixJpOverrides] = useState<Record<string, number>>(() => {
-    try {
-      const raw = localStorage.getItem(matrixCfgKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as { jpOverrides?: Record<string, number> };
-        if (parsed?.jpOverrides && typeof parsed.jpOverrides === 'object') {
-          return parsed.jpOverrides;
-        }
-      }
-    } catch {
-      // ignore
-    }
-    return {};
-  });
-  const [matrixSemesterOverrides, setMatrixSemesterOverrides] = useState<Record<string, Semester>>(() => {
-    try {
-      const raw = localStorage.getItem(matrixCfgKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as { semesterOverrides?: Record<string, Semester> };
-        if (parsed?.semesterOverrides && typeof parsed.semesterOverrides === 'object') {
-          return parsed.semesterOverrides;
-        }
-      }
-    } catch {
-      // ignore
-    }
-    return {};
-  });
-  const [matrixAtpMergeGroups, setMatrixAtpMergeGroups] = useState<ProtaAtpMergeGroup[]>(() => {
-    try {
-      const raw = localStorage.getItem(matrixCfgKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as { atpMergeGroups?: ProtaAtpMergeGroup[] };
-        if (Array.isArray(parsed?.atpMergeGroups)) {
-          return parsed.atpMergeGroups.filter(
-            (g) => g && typeof g.id === 'string' && Array.isArray(g.memberKeys) && g.memberKeys.length >= 2,
-          );
-        }
-      }
-    } catch {
-      // ignore
-    }
-    return [];
-  });
+  const [selectedMatrixDocId] = useState<string>(() => initialMatrixCfg?.mappingId || '');
+  const [matrixManualTargetJp, setMatrixManualTargetJp] = useState<number>(() =>
+    typeof initialMatrixCfg?.manualTargetJp === 'number' && initialMatrixCfg.manualTargetJp >= 0
+      ? initialMatrixCfg.manualTargetJp
+      : 0,
+  );
+  const [matrixJpOverrides, setMatrixJpOverrides] = useState<Record<string, number>>(() =>
+    initialMatrixCfg?.jpOverrides && typeof initialMatrixCfg.jpOverrides === 'object'
+      ? initialMatrixCfg.jpOverrides
+      : {},
+  );
+  const [matrixSemesterOverrides, setMatrixSemesterOverrides] = useState<Record<string, Semester>>(() =>
+    initialMatrixCfg?.semesterOverrides && typeof initialMatrixCfg.semesterOverrides === 'object'
+      ? initialMatrixCfg.semesterOverrides
+      : {},
+  );
+  const [matrixAtpMergeGroups, setMatrixAtpMergeGroups] = useState<ProtaAtpMergeGroup[]>(() =>
+    Array.isArray(initialMatrixCfg?.atpMergeGroups)
+      ? initialMatrixCfg.atpMergeGroups.filter(
+          (g) => g && typeof g.id === 'string' && Array.isArray(g.memberKeys) && g.memberKeys.length >= 2,
+        )
+      : [],
+  );
   const [mergeMode, setMergeMode] = useState(false);
   const [selectedAtpForMerge, setSelectedAtpForMerge] = useState<string[]>([]);
   const [mergeTargetJpInput, setMergeTargetJpInput] = useState<string>('');
@@ -285,21 +234,14 @@ export function ProtaPromesView({
   };
 
   useEffect(() => {
-    try {
-      localStorage.setItem(
-        matrixCfgKey,
-        JSON.stringify({
-          mappingId: selectedMatrixDocId,
-          manualTargetJp: matrixManualTargetJp,
-          jpOverrides: matrixJpOverrides,
-          semesterOverrides: matrixSemesterOverrides,
-          atpMergeGroups: matrixAtpMergeGroups,
-          matrixSemesterFilter,
-        }),
-      );
-    } catch {
-      // ignore
-    }
+    writeJsonStorage(matrixCfgKey, {
+      mappingId: selectedMatrixDocId,
+      manualTargetJp: matrixManualTargetJp,
+      jpOverrides: matrixJpOverrides,
+      semesterOverrides: matrixSemesterOverrides,
+      atpMergeGroups: matrixAtpMergeGroups,
+      matrixSemesterFilter,
+    });
   }, [
     matrixCfgKey,
     selectedMatrixDocId,
@@ -312,12 +254,128 @@ export function ProtaPromesView({
 
   // Sync draft automatically to localStorage
   useEffect(() => {
-    try {
-      localStorage.setItem(storageKey, JSON.stringify(plan));
-    } catch {
-      // Ignore quota errors silently
-    }
+    writeJsonStorage(storageKey, plan);
   }, [plan, storageKey]);
+
+  // Hydrate newer Prota & Prosem config from Firestore once per user/school mount
+  const cloudHydratedRef = useRef(false);
+  const skipNextAutoSyncRef = useRef(false);
+  useEffect(() => {
+    let active = true;
+    cloudHydratedRef.current = false;
+    fetchCloudProtaPromesConfig(user.uid, schoolId)
+      .then((cloud) => {
+        if (!active) return;
+        if (cloud && cloud.updatedAt) {
+          const localUpdated = plan.updatedAt || '';
+          const cloudIsNewer = !localUpdated || cloud.updatedAt.localeCompare(localUpdated) > 0;
+          const localHasCustomCfg =
+            Object.keys(matrixJpOverrides).length > 0 ||
+            Object.keys(matrixSemesterOverrides).length > 0 ||
+            matrixAtpMergeGroups.length > 0 ||
+            Object.keys(plan.promesOverrides || {}).length > 0 ||
+            matrixManualTargetJp > 0;
+          if (cloudIsNewer || !localHasCustomCfg) {
+            skipNextAutoSyncRef.current = true;
+            const cfg = cloud.matrixConfig || {};
+            if (typeof cfg.manualTargetJp === 'number' && cfg.manualTargetJp >= 0) {
+              setMatrixManualTargetJp(cfg.manualTargetJp);
+            }
+            if (cfg.jpOverrides && typeof cfg.jpOverrides === 'object') {
+              setMatrixJpOverrides(cfg.jpOverrides);
+            }
+            if (cfg.semesterOverrides && typeof cfg.semesterOverrides === 'object') {
+              setMatrixSemesterOverrides(cfg.semesterOverrides);
+            }
+            if (Array.isArray(cfg.atpMergeGroups)) {
+              setMatrixAtpMergeGroups(
+                cfg.atpMergeGroups.filter(
+                  (g): g is ProtaAtpMergeGroup =>
+                    Boolean(g && typeof g.id === 'string' && Array.isArray(g.memberKeys) && g.memberKeys.length >= 2),
+                ),
+              );
+            }
+            if (
+              cfg.matrixSemesterFilter === 'Ganjil' ||
+              cfg.matrixSemesterFilter === 'Genap' ||
+              cfg.matrixSemesterFilter === '1 Tahun'
+            ) {
+              setMatrixSemesterFilter(cfg.matrixSemesterFilter);
+              setSemesterScope(
+                cfg.matrixSemesterFilter === '1 Tahun' ? 'Keduanya' : cfg.matrixSemesterFilter,
+              );
+            }
+            setPlan((prev) => ({
+              ...prev,
+              promesOverrides: cloud.promesOverrides || {},
+              notes: cloud.notes || prev.notes,
+              updatedAt: cloud.updatedAt,
+            }));
+            setLastSavedAt(cloud.updatedAt);
+          }
+        }
+      })
+      .catch((err) => {
+        console.warn('Prota/Prosem cloud hydrate skipped:', err);
+      })
+      .finally(() => {
+        if (active) cloudHydratedRef.current = true;
+      });
+    return () => {
+      active = false;
+    };
+    // Run once per user/school session
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user.uid, schoolId]);
+
+  // Debounced auto-sync Prota & Prosem config to Firestore (prevents write spam on keystrokes)
+  useEffect(() => {
+    if (!cloudHydratedRef.current) return;
+    if (skipNextAutoSyncRef.current) {
+      skipNextAutoSyncRef.current = false;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const nowIso = new Date().toISOString();
+      void saveCloudProtaPromesConfig({
+        user,
+        academicYear: plan.academicYear,
+        subject: plan.subject,
+        gradeLevel: plan.gradeLevel,
+        phase: plan.phase,
+        matrixConfig: {
+          mappingId: selectedMatrixDocId,
+          manualTargetJp: matrixManualTargetJp,
+          jpOverrides: matrixJpOverrides,
+          semesterOverrides: matrixSemesterOverrides,
+          atpMergeGroups: matrixAtpMergeGroups,
+          matrixSemesterFilter,
+        },
+        promesOverrides: plan.promesOverrides || {},
+        notes: plan.notes || '',
+        updatedAt: nowIso,
+      }).then((res) => {
+        if (res.ok) {
+          setLastSavedAt(nowIso);
+        }
+      });
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [
+    user,
+    plan.academicYear,
+    plan.subject,
+    plan.gradeLevel,
+    plan.phase,
+    plan.promesOverrides,
+    plan.notes,
+    selectedMatrixDocId,
+    matrixManualTargetJp,
+    matrixJpOverrides,
+    matrixSemesterOverrides,
+    matrixAtpMergeGroups,
+    matrixSemesterFilter,
+  ]);
 
   const ganjilCalendar = useMemo(
     () => pickBestCalendar(schoolCalendars, 'Ganjil', plan.academicYear),
@@ -590,26 +648,44 @@ export function ProtaPromesView({
     setPlan((prev) => ({ ...prev, ...patch, updatedAt: new Date().toISOString() }));
   };
 
-  const handleManualSave = () => {
+  const handleManualSave = async () => {
     try {
       const updated = { ...plan, updatedAt: new Date().toISOString() };
+      const matrixCfg = {
+        mappingId: selectedMatrixDocId,
+        manualTargetJp: matrixManualTargetJp,
+        jpOverrides: matrixJpOverrides,
+        semesterOverrides: matrixSemesterOverrides,
+        atpMergeGroups: matrixAtpMergeGroups,
+        matrixSemesterFilter,
+      };
       localStorage.setItem(storageKey, JSON.stringify(updated));
-      localStorage.setItem(
-        matrixCfgKey,
-        JSON.stringify({
-          mappingId: selectedMatrixDocId,
-          manualTargetJp: matrixManualTargetJp,
-          jpOverrides: matrixJpOverrides,
-          semesterOverrides: matrixSemesterOverrides,
-          atpMergeGroups: matrixAtpMergeGroups,
-          matrixSemesterFilter,
-        }),
-      );
+      localStorage.setItem(matrixCfgKey, JSON.stringify(matrixCfg));
       setPlan(updated);
       setLastSavedAt(updated.updatedAt);
-      notify('success', 'Prota & Promes berhasil disimpan.');
+
+      const cloudRes = await saveCloudProtaPromesConfig({
+        user,
+        academicYear: updated.academicYear,
+        subject: updated.subject,
+        gradeLevel: updated.gradeLevel,
+        phase: updated.phase,
+        matrixConfig: matrixCfg,
+        promesOverrides: updated.promesOverrides || {},
+        notes: updated.notes || '',
+        updatedAt: updated.updatedAt,
+      });
+
+      if (cloudRes.ok) {
+        notify('success', 'Prota & Prosem berhasil disimpan ke perangkat dan cloud.');
+      } else {
+        notify(
+          'warning',
+          `Disimpan di perangkat. Sinkronisasi cloud tertunda: ${cloudRes.error}`,
+        );
+      }
     } catch {
-      notify('error', 'Gagal menyimpan Prota & Promes ke penyimpanan lokal.');
+      notify('error', 'Gagal menyimpan Prota & Prosem.');
     }
   };
 

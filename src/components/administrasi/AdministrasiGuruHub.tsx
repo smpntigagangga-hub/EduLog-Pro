@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import {
   FolderKanban,
   CalendarDays,
@@ -43,13 +43,29 @@ import {
   calculateEffectiveWeeksFromCalendar,
   computeAdminModuleSummaries,
 } from '../../utils/adminCalc';
-import { KalenderPendidikanView } from './KalenderPendidikanView';
-import { MingguEfektifView } from './MingguEfektifView';
-import { ProtaPromesView } from './ProtaPromesView';
-import { CpTpAtpView } from './CpTpAtpView';
-import { RppModularView } from './RppModularView';
-import { JadwalPelajaranView } from './JadwalPelajaranView';
-import { ArsipDokumenView } from './ArsipDokumenView';
+import { ViewLoadingFallback } from '../ViewLoadingFallback';
+
+const KalenderPendidikanView = lazy(() =>
+  import('./KalenderPendidikanView').then((m) => ({ default: m.KalenderPendidikanView })),
+);
+const MingguEfektifView = lazy(() =>
+  import('./MingguEfektifView').then((m) => ({ default: m.MingguEfektifView })),
+);
+const ProtaPromesView = lazy(() =>
+  import('./ProtaPromesView').then((m) => ({ default: m.ProtaPromesView })),
+);
+const CpTpAtpView = lazy(() =>
+  import('./CpTpAtpView').then((m) => ({ default: m.CpTpAtpView })),
+);
+const RppModularView = lazy(() =>
+  import('./RppModularView').then((m) => ({ default: m.RppModularView })),
+);
+const JadwalPelajaranView = lazy(() =>
+  import('./JadwalPelajaranView').then((m) => ({ default: m.JadwalPelajaranView })),
+);
+const ArsipDokumenView = lazy(() =>
+  import('./ArsipDokumenView').then((m) => ({ default: m.ArsipDokumenView })),
+);
 
 type AdminGuruTab =
   | 'dashboard'
@@ -779,6 +795,7 @@ export function AdministrasiGuruHub({
         </div>
       )}
 
+      <Suspense fallback={<ViewLoadingFallback label="Memuat modul administrasi..." />}>
       {subTab === 'kalender' && (
         <KalenderPendidikanView
           user={user}
@@ -926,6 +943,7 @@ export function AdministrasiGuruHub({
           notify={notify}
         />
       )}
+      </Suspense>
     </div>
   );
 }

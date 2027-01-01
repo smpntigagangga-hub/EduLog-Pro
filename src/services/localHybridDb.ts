@@ -305,8 +305,8 @@ export async function migrateLegacyLocalStorageDrafts(params: {
       }
     }
     await setSyncMeta('legacyDraftsMigratedAt', new Date().toISOString());
-  } catch {
-    // non-fatal migration
+  } catch (err) {
+    console.warn('[localHybridDb] Migrasi draf lama gagal:', err);
   }
   return migrated;
 }
@@ -404,8 +404,8 @@ export async function appendHybridActivityLog(entry: HybridActivityLog): Promise
       });
       db.close();
     }
-  } catch {
-    // non-fatal prune error
+  } catch (err) {
+    console.warn('[localHybridDb] Pemangkasan log lokal gagal:', err);
   }
   notifyChange();
 }

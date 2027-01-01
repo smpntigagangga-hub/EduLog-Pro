@@ -812,6 +812,22 @@ service cloud.firestore {
         && (!('errorDetail' in data) || (data.errorDetail is string && data.errorDetail.size() <= 600));
     }
 
+    function isValidProtaPromesConfig(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'schoolId', 'academicYear', 'subject', 'gradeLevel', 'phase', 'matrixConfigJson', 'promesOverridesJson', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'schoolId', 'academicYear', 'subject', 'gradeLevel', 'phase', 'matrixConfigJson', 'promesOverridesJson', 'notes', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isValidSchoolId(data.schoolId)
+        && data.academicYear is string && data.academicYear.size() >= 4 && data.academicYear.size() <= 20
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 120
+        && data.gradeLevel is string && data.gradeLevel.size() <= 100
+        && data.phase is string && data.phase.size() >= 1 && data.phase.size() <= 20
+        && data.matrixConfigJson is string && data.matrixConfigJson.size() <= 120000
+        && data.promesOverridesJson is string && data.promesOverridesJson.size() <= 120000
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000))
+        && isValidIsoDate(data.updatedAt);
+    }
+
     // Connection check document (read-only)
     match /test/connection {
       allow get: if true;
@@ -886,19 +902,19 @@ service cloud.firestore {
       allow delete: if isValidId(uid) && (isSuperAdmin() || (docManagedBySchoolAdmin(existing()) && existing().role != 'admin'));
     }
 
-    // Global settings
+    // Global settings (managed strictly by Admin Pusat)
     match /settings/{settingId} {
       allow get: if isValidId(settingId) && isSignedIn();
       allow list: if isAdmin();
-      allow create, update: if isValidId(settingId) && isAdmin() && isValidGlobalSettings(incoming());
+      allow create, update: if isValidId(settingId) && isSuperAdmin() && isValidGlobalSettings(incoming());
       allow delete: if false;
     }
 
-    // Public landing page branding (school hero slideshow & developer profile card)
+    // Public landing page branding (school hero slideshow & developer profile card; managed strictly by Admin Pusat)
     match /publicConfig/{docId} {
       allow get: if docId == 'hero' || docId == 'developer';
       allow list: if false;
-      allow create, update: if isAdmin() && (
+      allow create, update: if isSuperAdmin() && (
         (docId == 'hero' && isValidPublicHero(incoming())) ||
         (docId == 'developer' && isValidPublicDeveloper(incoming()))
       );
@@ -1171,6 +1187,15 @@ service cloud.firestore {
       allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidId(logId) && isValidSyncLog(incoming()) && incoming().id == logId && incoming().userId == request.auth.uid;
       allow update, delete: if false;
+    }
+
+    // Prota & Prosem cloud configuration & weekly distribution overrides (owner or admin only)
+    match /protaPromesConfigs/{configId} {
+      allow get: if isValidId(configId) && isVerifiedUser() && (resource == null || existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isValidId(configId) && isValidProtaPromesConfig(incoming()) && incoming().id == configId && incoming().ownerId == request.auth.uid && docInUserSchool(incoming());
+      allow update: if isVerifiedUser() && isValidId(configId) && isValidProtaPromesConfig(incoming()) && incoming().id == existing().id && incoming().ownerId == existing().ownerId && incoming().schoolId == existing().schoolId && (isOwner(existing().ownerId) || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['academicYear', 'subject', 'gradeLevel', 'phase', 'matrixConfigJson', 'promesOverridesJson', 'notes', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(configId) && (isOwner(existing().ownerId) || isAdmin());
     }
   }
 }

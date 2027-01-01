@@ -6,7 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import mammoth from 'mammoth';
-import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -287,20 +287,75 @@ function isValidYmd(v: unknown): string {
   return /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : '';
 }
 
+function formatSpreadsheetCellValue(value: ExcelJS.CellValue): string {
+  if (value === null || value === undefined) return '';
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return '';
+    return value.toISOString().slice(0, 10);
+  }
+  if (typeof value === 'object') {
+    if ('result' in value && value.result !== undefined) {
+      return formatSpreadsheetCellValue(value.result as ExcelJS.CellValue);
+    }
+    if ('richText' in value && Array.isArray(value.richText)) {
+      return value.richText.map((part) => part.text || '').join('');
+    }
+    if ('text' in value && typeof value.text === 'string') {
+      return value.text;
+    }
+    return '';
+  }
+  return String(value);
+}
+
+function escapeCsvCell(text: string): string {
+  if (/[",\r\n]/.test(text)) {
+    return `"${text.replace(/"/g, '""')}"`;
+  }
+  return text;
+}
+
 async function extractSpreadsheetText(buffer: Buffer): Promise<{ text: string; sheetCount: number }> {
-  const workbook = XLSX.read(buffer, { type: 'buffer', cellDates: true });
+  // Detect legacy binary .xls (OLE2 compound document header) which ExcelJS does not parse
+  if (
+    buffer.length >= 4 &&
+    buffer[0] === 0xd0 &&
+    buffer[1] === 0xcf &&
+    buffer[2] === 0x11 &&
+    buffer[3] === 0xe0
+  ) {
+    throw new Error(
+      'Format Excel lama (.xls) belum didukung langsung. Simpan ulang file ke format .xlsx, .csv, atau PDF lalu unggah kembali.',
+    );
+  }
+
+  const workbook = new ExcelJS.Workbook();
+  // ExcelJS expects a Node Buffer / ArrayBuffer compatible type
+  await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
+
   const sections: string[] = [];
-  workbook.SheetNames.forEach((sheetName, idx) => {
-    const sheet = workbook.Sheets[sheetName];
-    if (!sheet) return;
-    const csv = XLSX.utils.sheet_to_csv(sheet, { dateNF: 'yyyy-mm-dd', blankrows: false });
+  workbook.worksheets.forEach((sheet, idx) => {
+    const lines: string[] = [];
+    sheet.eachRow({ includeEmpty: false }, (row) => {
+      const vals: string[] = [];
+      const colCount = Math.max(row.cellCount, row.actualCellCount);
+      for (let c = 1; c <= colCount; c += 1) {
+        const raw = formatSpreadsheetCellValue(row.getCell(c).value).replace(/\r?\n/g, ' ').trim();
+        vals.push(escapeCsvCell(raw));
+      }
+      if (vals.some((v) => v !== '' && v !== '""')) {
+        lines.push(vals.join(','));
+      }
+    });
+    const csv = lines.join('\n');
     if (csv.trim()) {
-      sections.push(`=== SHEET ${idx + 1}: ${sheetName} ===\n${csv.slice(0, 12000)}`);
+      sections.push(`=== SHEET ${idx + 1}: ${sheet.name} ===\n${csv.slice(0, 12000)}`);
     }
   });
+
   return {
     text: sections.join('\n\n').slice(0, 48000),
-    sheetCount: workbook.SheetNames.length,
+    sheetCount: workbook.worksheets.length,
   };
 }
 
@@ -318,6 +373,7 @@ type CalendarJobResult =
 
 interface CalendarJobRecord {
   id: string;
+  ownerUid?: string;
   status: 'processing' | 'done' | 'error';
   stageMessage?: string;
   createdAt: number;
@@ -1621,6 +1677,147 @@ async function executeCalendarAnalysis(
   };
 }
 
+function loadFirebaseProjectId(): string {
+  try {
+    const cfgPath = path.join(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: unknown };
+      if (typeof parsed.projectId === 'string' && parsed.projectId.trim()) {
+        return parsed.projectId.trim();
+      }
+    }
+  } catch {
+    // Fallback to environment variables below
+  }
+  return String(process.env.FIREBASE_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT || '').trim();
+}
+
+const FIREBASE_PROJECT_ID = loadFirebaseProjectId();
+const FIREBASE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+let cachedFirebaseCerts: Record<string, string> = {};
+let firebaseCertsExpiresAt = 0;
+let firebaseCertsLastFetchedAt = 0;
+
+async function getFirebasePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (!forceRefresh && now < firebaseCertsExpiresAt && Object.keys(cachedFirebaseCerts).length > 0) {
+    return cachedFirebaseCerts;
+  }
+  if (forceRefresh && now - firebaseCertsLastFetchedAt < 30_000 && Object.keys(cachedFirebaseCerts).length > 0) {
+    return cachedFirebaseCerts;
+  }
+
+  const resp = await fetch(FIREBASE_CERTS_URL, { signal: AbortSignal.timeout(8_000) });
+  if (!resp.ok) {
+    throw new Error(`Failed to fetch Firebase public certs (HTTP ${resp.status})`);
+  }
+  const certs = (await resp.json()) as Record<string, string>;
+  const cacheControl = String(resp.headers.get('cache-control') || '');
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeSec = maxAgeMatch ? Math.max(60, Math.min(86_400, Number(maxAgeMatch[1]))) : 3600;
+
+  cachedFirebaseCerts = certs;
+  firebaseCertsLastFetchedAt = now;
+  firebaseCertsExpiresAt = now + maxAgeSec * 1000;
+  return cachedFirebaseCerts;
+}
+
+function decodeJwtPart(segment: string): Record<string, unknown> | null {
+  try {
+    const raw = Buffer.from(segment, 'base64url').toString('utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function verifyFirebaseIdToken(token: string): Promise<{ uid: string; email?: string } | null> {
+  if (!FIREBASE_PROJECT_ID) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
+  if (!headerB64 || !payloadB64 || !sigB64) return null;
+
+  const header = decodeJwtPart(headerB64);
+  const payload = decodeJwtPart(payloadB64);
+  if (!header || !payload) return null;
+
+  if (header.alg !== 'RS256') return null;
+  const kid = typeof header.kid === 'string' ? header.kid : '';
+  if (!kid) return null;
+
+  const expectedIssuer = `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const exp = typeof payload.exp === 'number' ? payload.exp : NaN;
+  const iat = typeof payload.iat === 'number' ? payload.iat : NaN;
+  const authTime = typeof payload.auth_time === 'number' ? payload.auth_time : undefined;
+  const uid = typeof payload.sub === 'string' ? payload.sub.trim() : '';
+
+  if (payload.iss !== expectedIssuer) return null;
+  if (payload.aud !== FIREBASE_PROJECT_ID) return null;
+  if (!uid || uid.length > 128) return null;
+  if (!Number.isFinite(exp) || exp <= nowSec) return null;
+  if (!Number.isFinite(iat) || iat > nowSec + 60) return null;
+  if (authTime !== undefined && (!Number.isFinite(authTime) || authTime > nowSec + 60)) return null;
+
+  let certs = await getFirebasePublicCerts(false);
+  let certPem = certs[kid];
+  if (!certPem) {
+    certs = await getFirebasePublicCerts(true);
+    certPem = certs[kid];
+  }
+  if (!certPem) return null;
+
+  try {
+    const signingInput = Buffer.from(`${headerB64}.${payloadB64}`, 'utf8');
+    const signature = Buffer.from(sigB64, 'base64url');
+    const valid = crypto.verify('RSA-SHA256', signingInput, certPem, signature);
+    if (!valid) return null;
+  } catch {
+    return null;
+  }
+
+  return {
+    uid,
+    email: typeof payload.email === 'string' ? payload.email : undefined,
+  };
+}
+
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMIT_BUCKETS = new Map<string, number[]>();
+let lastRateLimitPruneAt = 0;
+
+function isRateLimited(key: string, maxRequests: number): boolean {
+  const now = Date.now();
+  if (now - lastRateLimitPruneAt > 60_000) {
+    lastRateLimitPruneAt = now;
+    for (const [k, timestamps] of RATE_LIMIT_BUCKETS.entries()) {
+      const recent = timestamps.filter((t) => now - t < RATE_LIMIT_WINDOW_MS);
+      if (recent.length === 0) RATE_LIMIT_BUCKETS.delete(k);
+      else RATE_LIMIT_BUCKETS.set(k, recent);
+    }
+  }
+  const existing = RATE_LIMIT_BUCKETS.get(key) || [];
+  const recent = existing.filter((t) => now - t < RATE_LIMIT_WINDOW_MS);
+  if (recent.length >= maxRequests) {
+    RATE_LIMIT_BUCKETS.set(key, recent);
+    return true;
+  }
+  recent.push(now);
+  RATE_LIMIT_BUCKETS.set(key, recent);
+  return false;
+}
+
+function getClientIp(req: express.Request): string {
+  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return forwarded || req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
 async function startServer() {
   const app = express();
   const port = Number(process.env.PORT) || 3000;
@@ -1634,18 +1831,78 @@ async function startServer() {
     'https://smpntigagangga-hub.github.io',
     ...extraOrigins,
   ]);
-  app.use('/api', (req, res, next) => {
+  app.use('/api', async (req, res, next) => {
     const origin = String(req.headers.origin || '').replace(/\/+$/, '');
     if (origin && allowedOrigins.has(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
     }
     if (req.method === 'OPTIONS') {
       res.status(204).end();
       return;
     }
+
+    // Public read-only status probe (no AI execution, no user data)
+    if (req.method === 'GET' && req.path === '/tp-atp/status') {
+      next();
+      return;
+    }
+
+    if (!FIREBASE_PROJECT_ID) {
+      res.status(503).json({
+        error: 'Konfigurasi autentikasi server belum lengkap. Silakan hubungi pengelola aplikasi.',
+      });
+      return;
+    }
+
+    const authHeader = String(req.headers.authorization || '').trim();
+    const match = authHeader.match(/^Bearer\s+(.+)$/i);
+    const idToken = match ? match[1].trim() : '';
+    if (!idToken) {
+      res.status(401).json({
+        error: 'Sesi login Google diperlukan untuk menggunakan fitur AI.',
+      });
+      return;
+    }
+
+    let verified: { uid: string; email?: string } | null = null;
+    try {
+      verified = await verifyFirebaseIdToken(idToken);
+    } catch (err) {
+      console.error('Firebase ID token verification error:', err);
+      res.status(503).json({
+        error: 'Gagal memverifikasi sesi login Google saat ini. Coba ulangi beberapa saat lagi.',
+      });
+      return;
+    }
+    if (!verified) {
+      res.status(401).json({
+        error: 'Sesi login Google tidak valid atau telah berakhir. Silakan masuk ulang.',
+      });
+      return;
+    }
+
+    res.locals.authUid = verified.uid;
+    res.locals.authEmail = verified.email || '';
+
+    const ip = getClientIp(req);
+    const isPost = req.method === 'POST';
+    const uidLimit = isPost ? 25 : 120;
+    const ipLimit = isPost ? 40 : 180;
+    const scope = isPost ? 'post' : 'get';
+
+    if (
+      isRateLimited(`${scope}:uid:${verified.uid}`, uidLimit) ||
+      isRateLimited(`${scope}:ip:${ip}`, ipLimit)
+    ) {
+      res.status(429).json({
+        error: 'Terlalu banyak permintaan AI. Tunggu sebentar lalu coba lagi.',
+      });
+      return;
+    }
+
     next();
   });
 
@@ -1673,6 +1930,7 @@ async function startServer() {
       const jobId = crypto.randomUUID();
       const job: CalendarJobRecord = {
         id: jobId,
+        ownerUid: String(res.locals.authUid || ''),
         status: 'processing',
         createdAt: Date.now(),
       };
@@ -1719,6 +1977,12 @@ async function startServer() {
       });
       return;
     }
+    if (job.ownerUid && res.locals.authUid && job.ownerUid !== res.locals.authUid) {
+      res.status(403).json({
+        error: 'Anda tidak memiliki akses ke sesi analisis ini.',
+      });
+      return;
+    }
     const elapsedMs = (job.finishedAt || Date.now()) - job.createdAt;
     if (job.status === 'processing') {
       res.json({ status: 'processing', elapsedMs });
@@ -1760,6 +2024,7 @@ async function startServer() {
       const jobId = crypto.randomUUID();
       SCHEDULE_JOBS.set(jobId, {
         id: jobId,
+        ownerUid: String(res.locals.authUid || ''),
         status: 'processing',
         stageMessage: 'Memulai analisis dokumen jadwal...',
         createdAt: Date.now(),
@@ -1804,6 +2069,12 @@ async function startServer() {
     if (!job) {
       res.status(404).json({
         error: 'Sesi analisis jadwal tidak ditemukan atau telah kedaluwarsa. Silakan ulangi analisis.',
+      });
+      return;
+    }
+    if (job.ownerUid && res.locals.authUid && job.ownerUid !== res.locals.authUid) {
+      res.status(403).json({
+        error: 'Anda tidak memiliki akses ke sesi analisis jadwal ini.',
       });
       return;
     }
@@ -2365,7 +2636,12 @@ async function startServer() {
     }
     pruneTpAtpJobs();
     const jobId = crypto.randomUUID();
-    TP_ATP_JOBS.set(jobId, { id: jobId, status: 'processing', createdAt: Date.now() });
+    TP_ATP_JOBS.set(jobId, {
+      id: jobId,
+      ownerUid: String(res.locals.authUid || ''),
+      status: 'processing',
+      createdAt: Date.now(),
+    });
     res.status(202).json({ jobId, status: 'processing' });
 
     runner(ai)
@@ -2400,6 +2676,10 @@ async function startServer() {
     const job = TP_ATP_JOBS.get(req.params.jobId);
     if (!job) {
       res.status(404).json({ error: 'Sesi pemrosesan AI tidak ditemukan atau telah kedaluwarsa. Silakan ulangi.' });
+      return;
+    }
+    if (job.ownerUid && res.locals.authUid && job.ownerUid !== res.locals.authUid) {
+      res.status(403).json({ error: 'Anda tidak memiliki akses ke sesi pemrosesan AI ini.' });
       return;
     }
     const elapsedMs = (job.finishedAt || Date.now()) - job.createdAt;

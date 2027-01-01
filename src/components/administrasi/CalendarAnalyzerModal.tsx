@@ -20,6 +20,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { getAuthBearerHeaders } from '../../lib/firebase';
 import {
   createSafeId,
   formatDateIndo,
@@ -336,9 +337,10 @@ export function CalendarAnalyzerModal({
       }
 
       const fileBase64 = await fileToBase64(blob);
+      const authHeaders = await getAuthBearerHeaders();
       const startRes = await fetch('/api/calendar/analyze/start', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           fileName: record.fileName,
           mimeType: record.mimeType,
@@ -372,7 +374,10 @@ export function CalendarAnalyzerModal({
           await new Promise((r) => window.setTimeout(r, 2000));
           setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
 
-          const pollRes = await fetch(`/api/calendar/analyze/status/${encodeURIComponent(jobId)}`);
+          const pollAuthHeaders = await getAuthBearerHeaders();
+          const pollRes = await fetch(`/api/calendar/analyze/status/${encodeURIComponent(jobId)}`, {
+            headers: pollAuthHeaders,
+          });
           const pollData = await pollRes.json().catch(() => null);
           if (!pollRes.ok) {
             throw new Error(

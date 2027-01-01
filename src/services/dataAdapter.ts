@@ -45,6 +45,7 @@ import {
   type MasterClass,
   type MasterStudent,
   type OfficialScheduleFile,
+  type ProtaPromesCloudRecord,
   type PublicDeveloperProfile,
   type PublicHeroConfig,
   type School,
@@ -226,6 +227,10 @@ export function loadLocalSnapshot(): AppDataSnapshot {
         }
         if (!Array.isArray(parsed.learningMaterials)) {
           parsed.learningMaterials = [];
+          needsSave = true;
+        }
+        if (!Array.isArray(parsed.protaPromesConfigs)) {
+          parsed.protaPromesConfigs = [];
           needsSave = true;
         }
         if (!Array.isArray(parsed.schools)) {
@@ -580,8 +585,8 @@ export async function setSchoolAdminRole(params: {
         });
       }
     }
-  } catch {
-    // non-fatal; users & admins registry already updated
+  } catch (err) {
+    console.warn('[dataAdapter] Sinkronisasi tambahan role admin sekolah gagal:', err);
   }
 }
 
@@ -1017,6 +1022,7 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
     documentRevisions,
     tpAtpMappings,
     learningMaterials,
+    protaPromesConfigs,
   ] = await Promise.all([
     fetchCloudGlobalSettings(),
     fetchPublicSchools(),
@@ -1089,6 +1095,7 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
     isBk ? Promise.resolve<DocumentRevision[]>([]) : loadPersonalSafe<DocumentRevision>('documentRevisions', 200),
     isBk ? Promise.resolve<TpAtpMappingDoc[]>([]) : loadPersonalSafe<TpAtpMappingDoc>('tpAtpMappings', 60),
     isBk ? Promise.resolve<LearningMaterial[]>([]) : loadPersonalSafe<LearningMaterial>('learningMaterials', 150),
+    isBk ? Promise.resolve<ProtaPromesCloudRecord[]>([]) : loadPersonalSafe<ProtaPromesCloudRecord>('protaPromesConfigs', 50),
   ]);
 
   const scheduleMap = new Map<string, TeachingSchedule>();
@@ -1129,6 +1136,7 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
     documentRevisions,
     tpAtpMappings,
     learningMaterials,
+    protaPromesConfigs,
   };
 }
 
@@ -1230,8 +1238,8 @@ export async function appendCloudAuditLog(
   };
   try {
     await setDoc(doc(db, 'auditLogs', entry.id), entry);
-  } catch {
-    // non-fatal for user UX
+  } catch (err) {
+    console.warn('[dataAdapter] Gagal menulis audit log ke cloud:', err);
   }
   return entry;
 }
@@ -1342,8 +1350,8 @@ export async function deleteCloudBackupRecord(backupId: string): Promise<void> {
 export async function appendCloudSyncLog(entry: HybridActivityLog): Promise<void> {
   try {
     await setDoc(doc(db, 'syncLogs', entry.id), stripUndefinedDeep(entry));
-  } catch {
-    // non-fatal telemetry write
+  } catch (err) {
+    console.warn('[dataAdapter] Gagal menulis sync log ke cloud:', err);
   }
 }
 

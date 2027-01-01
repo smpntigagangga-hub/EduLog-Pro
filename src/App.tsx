@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import {
   auth,
@@ -56,18 +56,46 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { LandingAuth } from './components/LandingAuth';
 import { LayoutShell } from './components/LayoutShell';
 import { DashboardView } from './components/DashboardView';
-import { ClassesStudentsView } from './components/ClassesStudentsView';
-import { AttendanceView } from './components/AttendanceView';
-import { GradebookView } from './components/GradebookView';
-import { JournalsView } from './components/JournalsView';
-import { LetterheadSettingsView } from './components/LetterheadSettingsView';
-import { RapotView } from './components/RapotView';
-import { AdministrasiGuruHub } from './components/administrasi/AdministrasiGuruHub';
-import { AdminView } from './components/AdminView';
-import { BkView } from './components/BkView';
-import { CetakPusatView } from './components/CetakPusatView';
-import { HybridSummaryView } from './components/HybridSummaryView';
-import { ResetDataView } from './components/ResetDataView';
+import { ViewLoadingFallback } from './components/ViewLoadingFallback';
+
+const ClassesStudentsView = lazy(() =>
+  import('./components/ClassesStudentsView').then((m) => ({ default: m.ClassesStudentsView })),
+);
+const AttendanceView = lazy(() =>
+  import('./components/AttendanceView').then((m) => ({ default: m.AttendanceView })),
+);
+const GradebookView = lazy(() =>
+  import('./components/GradebookView').then((m) => ({ default: m.GradebookView })),
+);
+const JournalsView = lazy(() =>
+  import('./components/JournalsView').then((m) => ({ default: m.JournalsView })),
+);
+const LetterheadSettingsView = lazy(() =>
+  import('./components/LetterheadSettingsView').then((m) => ({ default: m.LetterheadSettingsView })),
+);
+const RapotView = lazy(() =>
+  import('./components/RapotView').then((m) => ({ default: m.RapotView })),
+);
+const AdministrasiGuruHub = lazy(() =>
+  import('./components/administrasi/AdministrasiGuruHub').then((m) => ({
+    default: m.AdministrasiGuruHub,
+  })),
+);
+const AdminView = lazy(() =>
+  import('./components/AdminView').then((m) => ({ default: m.AdminView })),
+);
+const BkView = lazy(() =>
+  import('./components/BkView').then((m) => ({ default: m.BkView })),
+);
+const CetakPusatView = lazy(() =>
+  import('./components/CetakPusatView').then((m) => ({ default: m.CetakPusatView })),
+);
+const HybridSummaryView = lazy(() =>
+  import('./components/HybridSummaryView').then((m) => ({ default: m.HybridSummaryView })),
+);
+const ResetDataView = lazy(() =>
+  import('./components/ResetDataView').then((m) => ({ default: m.ResetDataView })),
+);
 import { ConfirmModal, ToastContainer, type ToastItem, type ToastType } from './components/Toast';
 import { mapExtractedToLegacyEvent } from './utils/calendarAnalyzerEngine';
 import {
@@ -82,6 +110,8 @@ import {
   sanitizeLessonPlanForFirestore,
 } from './utils/rppModels';
 import { appendCloudSyncLog } from './services/dataAdapter';
+import { applyCloudProtaPromesToLocalCache } from './services/protaPromesCloudSync';
+import type { ProtaPromesCloudRecord } from './types/edulog';
 import {
   appendHybridActivityLog,
   deleteLocalDraftRecord,
@@ -353,15 +383,15 @@ function EduLogApp() {
                   cloudSnap.schools = [defaultSchool];
                   setPublicSchools([defaultSchool]);
                   saveCachedSchools([defaultSchool]);
-                } catch {
-                  // non-fatal; Admin Pusat can add schools manually
+                } catch (err) {
+                  console.warn('Gagal inisialisasi sekolah default:', err);
                 }
               } else if (cloudSnap.schools && cloudSnap.schools.length > 0) {
                 setPublicSchools(cloudSnap.schools);
                 saveCachedSchools(cloudSnap.schools);
               }
               setSnapshot(cloudSnap);
-              if (profile.role === 'admin' || profile.email === ADMIN_EMAIL) {
+              if (profile.email === ADMIN_EMAIL) {
                 const { profile: pubDev, existsInCloud } = await fetchPublicDeveloperProfile();
                 const settingsDev = extractPublicDeveloperProfile(cloudSnap.settings);
                 if (!existsInCloud || !pubDev || settingsDev.updatedAt > pubDev.updatedAt) {
@@ -754,7 +784,7 @@ function EduLogApp() {
         if (profile.status === 'active') {
           const cloudSnap = await fetchCloudSnapshotForUser(profile);
           setSnapshot(cloudSnap);
-          if (profile.role === 'admin' || profile.email === ADMIN_EMAIL) {
+          if (profile.email === ADMIN_EMAIL) {
             const { profile: pubDev, existsInCloud } = await fetchPublicDeveloperProfile();
             const settingsDev = extractPublicDeveloperProfile(cloudSnap.settings);
             if (!existsInCloud || !pubDev || settingsDev.updatedAt > pubDev.updatedAt) {
@@ -1697,8 +1727,8 @@ function EduLogApp() {
           uid,
           `Mereset ${deletedCount} data pembelajaran milik ${currentUser.fullName}.`,
         );
-      } catch {
-        // non-fatal audit log write
+      } catch (err) {
+        console.warn('Gagal mencatat audit log reset data:', err);
       }
     } else {
       const countOwned = (arr?: { ownerId?: string }[]) =>
@@ -1764,8 +1794,8 @@ function EduLogApp() {
           await deleteSyncQueueItem(q.operationId);
         }
       }
-    } catch {
-      // non-fatal IndexedDB cleanup
+    } catch (err) {
+      console.warn('Gagal membersihkan cache file IndexedDB:', err);
     }
 
     // Clear per-user draft keys in localStorage while preserving theme
@@ -3817,6 +3847,7 @@ function EduLogApp() {
           />
         )}
 
+        <Suspense fallback={<ViewLoadingFallback />}>
         {activeTab === 'classes' && (
           <ClassesStudentsView
             user={currentUser}
@@ -4107,6 +4138,7 @@ function EduLogApp() {
                   'schoolCalendars',
                   'teacherCalendarEvents',
                   'effectiveWeeks',
+                  'protaPromesConfigs',
                   'lessonPlans',
                   'teachingSchedules',
                   'documentTemplates',
@@ -4152,6 +4184,11 @@ function EduLogApp() {
                     byId.values(),
                   );
 
+                  if (modKey === 'protaPromesConfigs') {
+                    for (const rec of toWrite) {
+                      applyCloudProtaPromesToLocalCache(rec as unknown as ProtaPromesCloudRecord);
+                    }
+                  }
                   if (mode === 'cloud' && writableCollections.has(modKey)) {
                     for (let i = 0; i < toWrite.length; i += 5) {
                       const chunk = toWrite.slice(i, i + 5);
@@ -4221,6 +4258,7 @@ function EduLogApp() {
             notify={notify}
           />
         )}
+        </Suspense>
       </LayoutShell>
 
       <ConfirmModal

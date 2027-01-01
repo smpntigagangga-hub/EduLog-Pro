@@ -27,13 +27,22 @@ export class ErrorBoundary extends Component<Props, State> {
   render() {
     if (this.state.hasError) {
       let friendly = this.state.message;
-      try {
-        const parsed = JSON.parse(this.state.message);
-        if (parsed && parsed.error) {
-          friendly = `Kendala akses data (${parsed.operationType || 'operasi'}): ${parsed.error}`;
+      const isChunkError =
+        /ChunkLoadError|Failed to fetch dynamically imported module|Importing a module script failed/i.test(
+          this.state.message,
+        );
+      if (isChunkError) {
+        friendly =
+          'Versi terbaru aplikasi tersedia atau koneksi terputus saat memuat halaman. Klik "Muat Ulang Aplikasi" untuk menyinkronkan.';
+      } else {
+        try {
+          const parsed = JSON.parse(this.state.message);
+          if (parsed && parsed.error) {
+            friendly = `Kendala akses data (${parsed.operationType || 'operasi'}): ${parsed.error}`;
+          }
+        } catch {
+          // plain error text
         }
-      } catch {
-        // plain error text
       }
 
       return (

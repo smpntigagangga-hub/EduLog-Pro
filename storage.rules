@@ -8,8 +8,12 @@ service firebase.storage {
       return request.auth != null;
     }
 
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
     function isAdmin() {
-      return isSignedIn() && (
+      return isVerifiedUser() && (
         request.auth.token.email == 'indrakusuma07@guru.smp.belajar.id'
       );
     }
@@ -32,8 +36,10 @@ service firebase.storage {
     }
 
     // Official calendar source documents scoped by schoolId
+    // Note: cross-service firestore.get() requires the (default) Firestore DB;
+    // to enforce per-school read isolation at Storage level on a named DB, attach schoolId via Firebase Auth custom claims.
     match /calendars/{schoolId}/{fileName} {
-      allow read: if isSignedIn() && schoolId.matches('^[a-zA-Z0-9_-]{1,80}$');
+      allow read: if isVerifiedUser() && schoolId.matches('^[a-zA-Z0-9_-]{1,80}$');
       allow create, update: if isAdmin()
         && schoolId.matches('^[a-zA-Z0-9_-]{1,80}$')
         && fileName.size() <= 160
@@ -43,7 +49,7 @@ service firebase.storage {
 
     // Official school schedule documents scoped by schoolId
     match /schools/{schoolId}/officialSchedules/{fileName} {
-      allow read: if isSignedIn() && schoolId.matches('^[a-zA-Z0-9_-]{1,80}$');
+      allow read: if isVerifiedUser() && schoolId.matches('^[a-zA-Z0-9_-]{1,80}$');
       allow create, update: if isAdmin()
         && schoolId.matches('^[a-zA-Z0-9_-]{1,80}$')
         && fileName.size() <= 160

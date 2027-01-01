@@ -15,6 +15,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import { getAuthBearerHeaders } from '../../lib/firebase';
 import {
   createSafeId,
   type ScheduleAnalysisResult,
@@ -240,9 +241,10 @@ export function ScheduleAnalyzerModal({
     setErrorMsg('');
 
     try {
+      const authHeaders = await getAuthBearerHeaders();
       const res = await fetch('/api/schedule/generate-from-prompt', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           prompt: cleaned,
           titleHint: titleHint.trim(),

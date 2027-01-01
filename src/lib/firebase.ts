@@ -347,3 +347,18 @@ export const logOutFirebase = async () => {
   clearInMemoryDriveAccessToken();
   await signOut(auth);
 };
+
+/**
+ * Returns an Authorization Bearer header containing the signed-in user's Firebase ID token.
+ * Returns an empty object when no Firebase session is active (e.g. Demo mode).
+ */
+export async function getAuthBearerHeaders(): Promise<Record<string, string>> {
+  const user = auth.currentUser;
+  if (!user) return {};
+  try {
+    const token = await user.getIdToken();
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  } catch {
+    return {};
+  }
+}
