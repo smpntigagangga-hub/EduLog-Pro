@@ -81,10 +81,28 @@ service cloud.firestore {
       );
     }
 
+    function isMemberOfSchool(schoolId) {
+      return isActiveUser() && (
+        (
+          ('schoolId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolId == schoolId
+        ) || (
+          !('schoolId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+          && schoolId == 'school_default'
+        )
+      );
+    }
+
     function isSchoolAdminOf(schoolId) {
       return isSuperAdmin() || (
         isAdmin() && isSameSchool(schoolId)
       );
+    }
+
+    // Strict per-school ownership (no cross-school override for Admin Pusat):
+    // used for calendars so each school admin directly owns and approves their own school's calendar.
+    function isOwnSchoolAdmin(schoolId) {
+      return (isSuperAdmin() || isAdmin()) && isMemberOfSchool(schoolId);
     }
 
     function docInUserSchool(data) {
@@ -1019,31 +1037,31 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Shared Official School Calendar (Admin Sekolah writes own school; same-school teachers read ONLY published)
+    // Shared Official School Calendar (STRICT: each school's own Admin writes & approves directly; same-school teachers read ONLY published)
     match /schoolCalendars/{calendarId} {
-      allow get: if isValidId(calendarId) && (isSchoolAdminOf(existing().schoolId) || (isActiveUser() && isSameSchool(existing().schoolId) && existing().status == 'published'));
-      allow list: if isSchoolAdminOf(existing().schoolId) || (isActiveUser() && isSameSchool(existing().schoolId) && existing().status == 'published');
-      allow create: if isValidId(calendarId) && isSchoolAdminOf(incoming().schoolId) && isValidSchoolCalendar(incoming()) && incoming().id == calendarId;
-      allow update: if isValidId(calendarId) && isSchoolAdminOf(existing().schoolId) && isValidSchoolCalendar(incoming()) && incoming().id == existing().id && incoming().schoolId == existing().schoolId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['schoolName', 'academicYear', 'semester', 'startDate', 'endDate', 'schoolDays', 'status', 'version', 'changeSummary', 'events', 'updatedByUid', 'updatedByName', 'approvalStatus', 'approvedByUid', 'approvedByName', 'approvedAt', 'analysisId', 'sourceFileName', 'calcConfig', 'updatedAt']);
-      allow delete: if isValidId(calendarId) && isSchoolAdminOf(existing().schoolId);
+      allow get: if isValidId(calendarId) && (isOwnSchoolAdmin(existing().schoolId) || (isMemberOfSchool(existing().schoolId) && existing().status == 'published'));
+      allow list: if isOwnSchoolAdmin(existing().schoolId) || (isMemberOfSchool(existing().schoolId) && existing().status == 'published');
+      allow create: if isValidId(calendarId) && isOwnSchoolAdmin(incoming().schoolId) && isValidSchoolCalendar(incoming()) && incoming().id == calendarId;
+      allow update: if isValidId(calendarId) && isOwnSchoolAdmin(existing().schoolId) && isValidSchoolCalendar(incoming()) && incoming().id == existing().id && incoming().schoolId == existing().schoolId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['schoolName', 'academicYear', 'semester', 'startDate', 'endDate', 'schoolDays', 'status', 'version', 'changeSummary', 'events', 'updatedByUid', 'updatedByName', 'approvalStatus', 'approvedByUid', 'approvedByName', 'approvedAt', 'analysisId', 'sourceFileName', 'calcConfig', 'updatedAt']);
+      allow delete: if isValidId(calendarId) && isOwnSchoolAdmin(existing().schoolId);
     }
 
-    // AI Calendar Analyzer records (School Admin of that school or Admin Pusat only)
+    // AI Calendar Analyzer records (STRICT: own School Admin only — never routed to Admin Pusat)
     match /calendarAnalyses/{analysisId} {
-      allow get: if isValidId(analysisId) && isSchoolAdminOf(existing().schoolId);
-      allow list: if isSchoolAdminOf(existing().schoolId);
-      allow create: if isValidId(analysisId) && isSchoolAdminOf(incoming().schoolId) && isValidCalendarAnalysisRecord(incoming()) && incoming().id == analysisId;
-      allow update: if isValidId(analysisId) && isSchoolAdminOf(existing().schoolId) && isValidCalendarAnalysisRecord(incoming()) && incoming().id == existing().id && incoming().schoolId == existing().schoolId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['storageMode', 'storagePath', 'downloadUrl', 'localFileId', 'pageCount', 'issuerName', 'region', 'academicYear', 'semesterScope', 'schoolYearStart', 'schoolYearEnd', 'semesterSpans', 'extractedEvents', 'conflicts', 'warnings', 'rawAiSummary', 'calcConfig', 'analysisStatus', 'reviewedByUid', 'reviewedByName', 'reviewedAt', 'approvedByUid', 'approvedByName', 'approvedAt', 'rejectionNote', 'revisionNote', 'version', 'previousCalendarId', 'linkedCalendarId', 'updatedAt']);
-      allow delete: if isValidId(analysisId) && isSchoolAdminOf(existing().schoolId);
+      allow get: if isValidId(analysisId) && isOwnSchoolAdmin(existing().schoolId);
+      allow list: if isOwnSchoolAdmin(existing().schoolId);
+      allow create: if isValidId(analysisId) && isOwnSchoolAdmin(incoming().schoolId) && isValidCalendarAnalysisRecord(incoming()) && incoming().id == analysisId;
+      allow update: if isValidId(analysisId) && isOwnSchoolAdmin(existing().schoolId) && isValidCalendarAnalysisRecord(incoming()) && incoming().id == existing().id && incoming().schoolId == existing().schoolId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['storageMode', 'storagePath', 'downloadUrl', 'localFileId', 'pageCount', 'issuerName', 'region', 'academicYear', 'semesterScope', 'schoolYearStart', 'schoolYearEnd', 'semesterSpans', 'extractedEvents', 'conflicts', 'warnings', 'rawAiSummary', 'calcConfig', 'analysisStatus', 'reviewedByUid', 'reviewedByName', 'reviewedAt', 'approvedByUid', 'approvedByName', 'approvedAt', 'rejectionNote', 'revisionNote', 'version', 'previousCalendarId', 'linkedCalendarId', 'updatedAt']);
+      allow delete: if isValidId(analysisId) && isOwnSchoolAdmin(existing().schoolId);
     }
 
-    // Calendar Events (School Admin of that school or Admin Pusat only)
+    // Calendar Events (STRICT: own School Admin only)
     match /teacherCalendarEvents/{eventId} {
-      allow get: if isValidId(eventId) && isSignedIn() && (isSchoolAdminOf(existing().schoolId) || existing().ownerId == request.auth.uid);
-      allow list: if isSignedIn() && (isSchoolAdminOf(existing().schoolId) || existing().ownerId == request.auth.uid);
-      allow create: if isValidId(eventId) && isSchoolAdminOf(incoming().schoolId) && isValidTeacherCalendarEvent(incoming()) && incoming().ownerId == request.auth.uid && incoming().id == eventId;
-      allow update: if isValidId(eventId) && isSchoolAdminOf(existing().schoolId) && isValidTeacherCalendarEvent(incoming()) && incoming().ownerId == existing().ownerId && incoming().schoolId == existing().schoolId && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['academicYear', 'semester', 'title', 'category', 'startDate', 'endDate', 'description', 'updatedAt']);
-      allow delete: if isValidId(eventId) && isSchoolAdminOf(existing().schoolId);
+      allow get: if isValidId(eventId) && isSignedIn() && (isOwnSchoolAdmin(existing().schoolId) || existing().ownerId == request.auth.uid);
+      allow list: if isSignedIn() && (isOwnSchoolAdmin(existing().schoolId) || existing().ownerId == request.auth.uid);
+      allow create: if isValidId(eventId) && isOwnSchoolAdmin(incoming().schoolId) && isValidTeacherCalendarEvent(incoming()) && incoming().ownerId == request.auth.uid && incoming().id == eventId;
+      allow update: if isValidId(eventId) && isOwnSchoolAdmin(existing().schoolId) && isValidTeacherCalendarEvent(incoming()) && incoming().ownerId == existing().ownerId && incoming().schoolId == existing().schoolId && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['academicYear', 'semester', 'title', 'category', 'startDate', 'endDate', 'description', 'updatedAt']);
+      allow delete: if isValidId(eventId) && isOwnSchoolAdmin(existing().schoolId);
     }
 
     // Effective Week Plans (owner or admin only)

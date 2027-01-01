@@ -498,8 +498,8 @@ export function KalenderPendidikanView({
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {isAdmin
-                ? 'Sebagai Admin Sekolah, Anda mengelola satu kalender resmi yang dibaca seluruh guru & BK di sekolah yang sama.'
-                : 'Kalender Pendidikan resmi dikelola oleh Admin Sekolah. Guru Mapel & BK hanya dapat melihat dan mengunduh.'}
+                ? `Sebagai Admin Sekolah ${user.schoolName}, Anda memiliki kendali penuh untuk meninjau dan mengesahkan kalender resmi sekolah Anda sendiri (terpisah dari sekolah lain).`
+                : 'Kalender Pendidikan resmi dikelola dan disahkan langsung oleh Admin Sekolah Anda. Guru Mapel & BK hanya dapat melihat dan mengunduh.'}
             </p>
           </div>
 

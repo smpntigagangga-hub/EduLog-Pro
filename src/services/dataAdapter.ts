@@ -960,6 +960,15 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
       return snap.docs.map((d) => d.data() as T);
     });
 
+  // Always scoped to the signed-in user's own schoolId (including Admin Pusat),
+  // so each school admin independently owns and approves their own school's calendar.
+  const loadOwnSchoolOnly = async <T,>(colName: string, cap = 100): Promise<T[]> =>
+    loadOptionalSafe(async () => {
+      const q = query(collection(db, colName), where('schoolId', '==', schoolId), limit(cap));
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => d.data() as T);
+    });
+
   let users: UserProfile[] = [user];
   if (isSuperAdmin) {
     try {
@@ -1040,7 +1049,7 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
     isBk ? Promise.resolve<TeachingJournal[]>([]) : loadScoped<TeachingJournal>('journals', 150),
     isAdmin || isBk ? loadSchoolIsolated<BkCase>('bkCases', 200) : Promise.resolve<BkCase[]>([]),
     isAdmin
-      ? loadSchoolIsolated<SchoolCalendar>('schoolCalendars', 50)
+      ? loadOwnSchoolOnly<SchoolCalendar>('schoolCalendars', 50)
       : loadOptionalSafe(async () => {
           const q = query(
             collection(db, 'schoolCalendars'),
@@ -1052,10 +1061,10 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
           return snap.docs.map((d) => d.data() as SchoolCalendar);
         }),
     isAdmin
-      ? loadSchoolIsolated<CalendarAnalysisRecord>('calendarAnalyses', 50)
+      ? loadOwnSchoolOnly<CalendarAnalysisRecord>('calendarAnalyses', 50)
       : Promise.resolve<CalendarAnalysisRecord[]>([]),
     isAdmin
-      ? loadSchoolIsolated<TeacherCalendarEvent>('teacherCalendarEvents', 150)
+      ? loadOwnSchoolOnly<TeacherCalendarEvent>('teacherCalendarEvents', 150)
       : Promise.resolve<TeacherCalendarEvent[]>([]),
     isBk ? Promise.resolve<EffectiveWeekPlan[]>([]) : loadPersonalSafe<EffectiveWeekPlan>('effectiveWeeks', 50),
     isBk ? Promise.resolve<CurriculumPlan[]>([]) : loadPersonalSafe<CurriculumPlan>('curriculumPlans', 150),
@@ -1112,6 +1121,8 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
   // In-memory safety filter so even legacy docs never cross school boundaries for non-Super Admin
   const sameSchoolFilter = <T extends { schoolId?: string }>(items: T[]): T[] =>
     isSuperAdmin ? items : items.filter((item) => (item.schoolId || DEFAULT_SCHOOL_ID) === schoolId);
+  const ownSchoolOnly = <T extends { schoolId?: string }>(items: T[]): T[] =>
+    items.filter((item) => (item.schoolId || DEFAULT_SCHOOL_ID) === schoolId);
 
   return {
     users,
@@ -1127,9 +1138,9 @@ export async function fetchCloudSnapshotForUser(user: UserProfile): Promise<AppD
     journals,
     bkCases: sameSchoolFilter(bkCases),
     auditLogs,
-    schoolCalendars: sameSchoolFilter(schoolCalendars),
-    calendarAnalyses: sameSchoolFilter(calendarAnalyses),
-    teacherCalendarEvents: sameSchoolFilter(teacherCalendarEvents),
+    schoolCalendars: ownSchoolOnly(schoolCalendars),
+    calendarAnalyses: ownSchoolOnly(calendarAnalyses),
+    teacherCalendarEvents: ownSchoolOnly(teacherCalendarEvents),
     effectiveWeeks,
     curriculumPlans,
     lessonPlans,

@@ -621,16 +621,21 @@ function EduLogApp() {
   const userSchoolId = useMemo(() => resolveSchoolId(currentUser), [currentUser]);
   const visibleCalendars = useMemo(
     () =>
-      (snapshot.schoolCalendars || []).filter((c) =>
-        currentUser?.role === 'admin'
-          ? true
-          : c.schoolId === userSchoolId && c.status === 'published',
-      ),
+      (snapshot.schoolCalendars || []).filter((c) => {
+        const sameSchool = (c.schoolId || DEFAULT_SCHOOL_ID) === userSchoolId;
+        if (!sameSchool) return false;
+        return currentUser?.role === 'admin' ? true : c.status === 'published';
+      }),
     [snapshot.schoolCalendars, currentUser, userSchoolId],
   );
   const visibleAnalyses = useMemo(
-    () => (currentUser?.role === 'admin' ? snapshot.calendarAnalyses || [] : []),
-    [snapshot.calendarAnalyses, currentUser],
+    () =>
+      currentUser?.role === 'admin'
+        ? (snapshot.calendarAnalyses || []).filter(
+            (a) => (a.schoolId || DEFAULT_SCHOOL_ID) === userSchoolId,
+          )
+        : [],
+    [snapshot.calendarAnalyses, currentUser, userSchoolId],
   );
   const userPersonalEvents = useMemo(
     () =>
@@ -727,8 +732,8 @@ function EduLogApp() {
         ? (snapshot.documentRevisions || []).filter(
             (r) =>
               r.ownerId === currentUser.uid ||
-              (r.docType === 'kalender' && r.schoolId === userSchoolId) ||
-              currentUser.role === 'admin',
+              (r.docType === 'kalender' && (r.schoolId || DEFAULT_SCHOOL_ID) === userSchoolId) ||
+              (currentUser.role === 'admin' && (r.schoolId || DEFAULT_SCHOOL_ID) === userSchoolId),
           )
         : [],
     [snapshot.documentRevisions, currentUser, userSchoolId],
@@ -2199,6 +2204,10 @@ function EduLogApp() {
       notify('error', 'Hanya Admin sekolah yang dapat mengubah kalender resmi.');
       return;
     }
+    if ((cal.schoolId || DEFAULT_SCHOOL_ID) !== userSchoolId) {
+      notify('error', 'Anda hanya dapat mengelola kalender resmi sekolah Anda sendiri.');
+      return;
+    }
     const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
       ...prev,
       schoolCalendars: upsertArrayItem(prev.schoolCalendars, cal),
@@ -2221,6 +2230,10 @@ function EduLogApp() {
   const handleDeleteCalendar = async (cal: SchoolCalendar) => {
     if (!currentUser || currentUser.role !== 'admin') {
       notify('error', 'Hanya Admin sekolah yang dapat menghapus kalender resmi.');
+      return;
+    }
+    if ((cal.schoolId || DEFAULT_SCHOOL_ID) !== userSchoolId) {
+      notify('error', 'Anda hanya dapat menghapus kalender resmi sekolah Anda sendiri.');
       return;
     }
     setConfirmState({
@@ -2374,6 +2387,10 @@ function EduLogApp() {
       return false;
     }
     const sanitized = sanitizeCalendarAnalysisRecord(record);
+    if ((sanitized.schoolId || DEFAULT_SCHOOL_ID) !== userSchoolId) {
+      notify('error', 'Anda hanya dapat menyimpan analisis kalender untuk sekolah Anda sendiri.');
+      return false;
+    }
     const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
       ...prev,
       calendarAnalyses: upsertArrayItem(prev.calendarAnalyses, sanitized),
@@ -2413,6 +2430,10 @@ function EduLogApp() {
     }
     const now = new Date().toISOString();
     const sanitizedInput = sanitizeCalendarAnalysisRecord(record);
+    if ((sanitizedInput.schoolId || DEFAULT_SCHOOL_ID) !== userSchoolId) {
+      notify('error', 'Anda hanya dapat mengesahkan kalender resmi untuk sekolah Anda sendiri.');
+      return false;
+    }
     const mappedEvents = sanitizedInput.extractedEvents
       .filter((e) => e.semester === 'Tahunan' || e.semester === targetSemester)
       .filter((e) => isYmdDate(e.startDate) && e.name.trim())
@@ -2556,6 +2577,11 @@ function EduLogApp() {
     localFileId?: string,
   ) => {
     if (!currentUser || currentUser.role !== 'admin') return;
+    const target = (snapshot.calendarAnalyses || []).find((a) => a.id === id);
+    if (target && (target.schoolId || DEFAULT_SCHOOL_ID) !== userSchoolId) {
+      notify('error', 'Anda hanya dapat menghapus analisis kalender sekolah Anda sendiri.');
+      return;
+    }
     if (mode === 'cloud') {
       await cloudDeleteDoc('calendarAnalyses', id);
       if (storagePath) {
