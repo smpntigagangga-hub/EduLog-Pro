@@ -409,7 +409,11 @@ export function CalendarAnalyzerModal({
           );
         }
       } else {
-        payload = startPayload as Record<string, unknown>;
+        payload = (
+          startPayload?.result && typeof startPayload.result === 'object'
+            ? startPayload.result
+            : startPayload
+        ) as Record<string, unknown>;
       }
 
       const extractedEvents: CalendarExtractedEvent[] = Array.isArray(payload?.events)

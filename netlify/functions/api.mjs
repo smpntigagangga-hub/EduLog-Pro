@@ -2640,6 +2640,356 @@ export default async (req) => {
       return jsonResponse(req, { status: 'done', result });
     }
 
+    // 7. AI Calendar Analyzer (serverless synchronous handler for Netlify/Vercel)
+    if (pathname === '/api/calendar/analyze/start' || pathname === '/api/calendar/analyze') {
+      const fileName = String(body.fileName ?? '').trim().slice(0, 200);
+      const mimeType = String(body.mimeType ?? '').trim().slice(0, 120);
+      const base64Data =
+        typeof body.base64Data === 'string' && body.base64Data.trim()
+          ? body.base64Data.trim()
+          : typeof body.fileBase64 === 'string'
+            ? body.fileBase64.trim()
+            : '';
+      const extractedText =
+        typeof body.extractedText === 'string' ? body.extractedText.trim().slice(0, 48000) : '';
+      const academicYearHint = String(body.academicYearHint ?? '').trim().slice(0, 20);
+      const semesterHint = String(body.semesterHint ?? '').trim().slice(0, 20);
+
+      if (!fileName || (!base64Data && !extractedText)) {
+        return jsonResponse(
+          req,
+          { error: 'Dokumen kalender tidak lengkap. Silakan pilih ulang file Kalender Pendidikan.' },
+          400,
+        );
+      }
+
+      const parts = fileName.toLowerCase().split('.');
+      const ext = parts.length > 1 ? parts[parts.length - 1] : '';
+      const allowed = new Set(['pdf', 'docx', 'xlsx', 'xls', 'csv', 'jpg', 'jpeg', 'png']);
+      if (!allowed.has(ext)) {
+        return jsonResponse(
+          req,
+          { error: `Format file ".${ext || '?'}" tidak didukung. Gunakan PDF, JPG, PNG, CSV, DOCX, XLSX, atau XLS.` },
+          415,
+        );
+      }
+
+      const CALENDAR_DETAIL_CATEGORIES = [
+        'hari_belajar_efektif',
+        'libur_nasional',
+        'libur_keagamaan',
+        'libur_daerah',
+        'libur_sekolah',
+        'asesmen',
+        'ujian',
+        'kegiatan_sekolah',
+        'pembagian_rapor',
+        'kegiatan_lainnya',
+      ];
+      const CALENDAR_ANALYSIS_SCHEMA = {
+        type: 'object',
+        properties: {
+          issuerName: { type: 'string', description: 'Nama instansi penerbit dokumen bila tertulis' },
+          region: { type: 'string', description: 'Wilayah/daerah pemberlakuan bila tertulis' },
+          academicYear: { type: 'string', description: 'Contoh: 2026/2027' },
+          schoolYearStart: { type: 'string', description: 'Tanggal YYYY-MM-DD atau string kosong jika tidak tertulis' },
+          schoolYearEnd: { type: 'string', description: 'Tanggal YYYY-MM-DD atau string kosong jika tidak tertulis' },
+          pageCount: { type: 'integer', description: 'Perkiraan jumlah halaman atau sheet yang terbaca' },
+          summary: { type: 'string', description: 'Ringkasan singkat isi kalender pendidikan yang terbaca' },
+          semesters: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                semester: { type: 'string', enum: ['Ganjil', 'Genap'] },
+                startDate: { type: 'string', description: 'YYYY-MM-DD atau kosong' },
+                endDate: { type: 'string', description: 'YYYY-MM-DD atau kosong' },
+              },
+              required: ['semester', 'startDate', 'endDate'],
+            },
+          },
+          events: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                name: { type: 'string' },
+                startDate: { type: 'string', description: 'YYYY-MM-DD atau string kosong jika tidak terbaca' },
+                endDate: { type: 'string', description: 'YYYY-MM-DD atau string kosong jika tidak terbaca' },
+                category: { type: 'string', enum: CALENDAR_DETAIL_CATEGORIES },
+                description: { type: 'string' },
+                semester: { type: 'string', enum: ['Ganjil', 'Genap', 'Tahunan'] },
+                sourcePage: { type: 'integer', description: 'Nomor halaman atau sheet (1-indexed), 0 jika tidak diketahui' },
+                sourceQuote: { type: 'string', description: 'Kutipan singkat baris asli dari dokumen sebagai bukti' },
+                confidence: { type: 'number', description: 'Tingkat keyakinan 0 sampai 1' },
+                impactLevel: { type: 'string', enum: ['none', 'partial', 'full'] },
+                verificationStatus: { type: 'string', enum: ['ok', 'needs_verification', 'conflict'] },
+              },
+              required: [
+                'name',
+                'startDate',
+                'endDate',
+                'category',
+                'semester',
+                'sourcePage',
+                'confidence',
+                'impactLevel',
+                'verificationStatus',
+              ],
+            },
+          },
+          conflicts: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                message: { type: 'string' },
+                sourcePage: { type: 'integer' },
+              },
+              required: ['message'],
+            },
+          },
+          warnings: {
+            type: 'array',
+            items: { type: 'string' },
+          },
+        },
+        required: ['academicYear', 'summary', 'semesters', 'events', 'conflicts', 'warnings'],
+      };
+
+      const systemInstruction = [
+        'Anda adalah AI Calendar Analyzer untuk EduLog Pro (Kurikulum Merdeka Indonesia).',
+        'Tugas Anda HANYA membaca, mengekstrak, mengklasifikasikan tanggal/kegiatan, menandai konflik, dan menyebutkan bukti halaman/sheet sumber.',
+        'DILARANG KERAS mengarang tanggal libur nasional, awal/akhir semester, atau kegiatan yang tidak tertulis di dokumen.',
+        'Jika suatu tanggal tidak terbaca atau ambigu, kosongkan startDate/endDate ("") dan beri verificationStatus="needs_verification".',
+        'Jika terdapat dua informasi tanggal yang saling bertentangan, beri verificationStatus="conflict" dan cantumkan di array conflicts.',
+        'Gunakan impactLevel: "full" untuk libur penuh/ujian penuh yang meniadakan KBM reguler, "partial" untuk kegiatan sebagian hari, "none" untuk kegiatan yang tidak mengurangi JP.',
+        'Jangan melakukan penghitungan jumlah minggu efektif atau total JP — perhitungan aritmetika dilakukan oleh mesin aplikasi.',
+        'Seluruh deskripsi, ringkasan, konflik, dan peringatan wajib dalam Bahasa Indonesia baku dan ringkas.',
+      ].join('\n');
+
+      const basePrompt = [
+        `Dokumen: ${fileName}`,
+        academicYearHint ? `Petunjuk Tahun Pelajaran dari Admin: ${academicYearHint}` : '',
+        semesterHint ? `Petunjuk Semester dari Admin: ${semesterHint}` : '',
+        'Ekstrak seluruh informasi kalender pendidikan resmi dari dokumen ini ke dalam format JSON sesuai skema: instansi penerbit, wilayah, tahun pelajaran, rentang semester ganjil/genap, seluruh kegiatan (hari pertama masuk, hari belajar efektif, libur nasional, libur keagamaan, libur daerah, libur sekolah/semester, asesmen, ujian, kegiatan sekolah, pembagian rapor, kegiatan lainnya), konflik data, dan peringatan keterbacaan.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const inputBlocks = [];
+      let detectedPageCount = 0;
+
+      if (extractedText) {
+        detectedPageCount = 1;
+        inputBlocks.push({
+          type: 'text',
+          text: `${basePrompt}\n\n=== ISI DOKUMEN KALENDER (${fileName}) ===\n${extractedText}`,
+        });
+      } else if (ext === 'pdf') {
+        inputBlocks.push({ type: 'document', mime_type: 'application/pdf', data: base64Data });
+        inputBlocks.push({
+          type: 'text',
+          text: `${basePrompt}\nCatatan: PDF dapat berupa teks digital maupun hasil scan/gambar. Baca seluruh halaman secara visual dan cantumkan sourcePage (1-indexed).`,
+        });
+      } else if (ext === 'jpg' || ext === 'jpeg' || ext === 'png') {
+        const imgMime = ext === 'png' ? 'image/png' : 'image/jpeg';
+        detectedPageCount = 1;
+        inputBlocks.push({
+          type: 'image',
+          mime_type: mimeType.startsWith('image/') ? mimeType : imgMime,
+          data: base64Data,
+        });
+        inputBlocks.push({
+          type: 'text',
+          text: `${basePrompt}\nCatatan: Dokumen adalah gambar kalender pendidikan. Lakukan OCR teliti dan isi sourcePage = 1.`,
+        });
+      } else if (ext === 'csv') {
+        const csvText = Buffer.from(base64Data, 'base64').toString('utf-8').trim().slice(0, 48000);
+        if (!csvText) {
+          return jsonResponse(req, { error: 'File CSV kosong atau tidak terbaca.' }, 422);
+        }
+        detectedPageCount = 1;
+        inputBlocks.push({
+          type: 'text',
+          text: `${basePrompt}\n\n=== ISI CSV ===\n${csvText}`,
+        });
+      } else {
+        return jsonResponse(
+          req,
+          {
+            error:
+              'Pada mode serverless (Netlify/Vercel), unggah kalender dalam format PDF, JPG, PNG, atau CSV — atau gunakan tombol "Impor Excel/CSV".',
+          },
+          422,
+        );
+      }
+
+      const withTimeout = (promise, ms) => {
+        let t;
+        return Promise.race([
+          promise,
+          new Promise((_, reject) => {
+            t = setTimeout(() => reject(new Error(`Timeout setelah ${Math.round(ms / 1000)} detik (calendar).`)), ms);
+          }),
+        ]).finally(() => clearTimeout(t));
+      };
+
+      let interaction = null;
+      let lastErr = null;
+      const attempts = [
+        { model: 'gemini-helium', generation_config: { thinking_level: 'low' } },
+        { model: 'gemini-3.5-flash-lite' },
+      ];
+      for (const attempt of attempts) {
+        try {
+          const res = await withTimeout(
+            ai.interactions.create({
+              ...attempt,
+              system_instruction: systemInstruction,
+              input: inputBlocks,
+              store: false,
+              response_format: {
+                type: 'text',
+                mime_type: 'application/json',
+                schema: CALENDAR_ANALYSIS_SCHEMA,
+              },
+            }),
+            52000,
+          );
+          if (res && String(res.output_text || '').trim()) {
+            interaction = res;
+            break;
+          }
+          lastErr = new Error(`Model ${attempt.model} mengembalikan respons kosong.`);
+        } catch (err) {
+          lastErr = err;
+          const raw = String(err?.message || '');
+          const status = Number(err?.status || 0);
+          if (status === 401 || status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(raw)) {
+            throw err;
+          }
+          console.warn(`Calendar AI attempt failed (${attempt.model}):`, raw.slice(0, 180));
+        }
+      }
+
+      if (!interaction) {
+        throw lastErr || new Error('AI tidak mengembalikan hasil analisis kalender.');
+      }
+
+      const rawJson = String(interaction.output_text || '').trim();
+      let parsed;
+      try {
+        parsed = JSON.parse(rawJson);
+      } catch {
+        return jsonResponse(
+          req,
+          { error: 'Respons AI tidak dalam format struktur yang valid. Silakan coba analisis ulang.' },
+          502,
+        );
+      }
+
+      const isValidYmd = (val) => {
+        const s = String(val ?? '').trim();
+        return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
+      };
+
+      const rawEvents = Array.isArray(parsed.events) ? parsed.events : [];
+      const validCatSet = new Set(CALENDAR_DETAIL_CATEGORIES);
+      const nowStamp = Date.now().toString(36);
+      const events = rawEvents.slice(0, 150).map((item, idx) => {
+        const e = item || {};
+        const startDate = isValidYmd(e.startDate);
+        const endDate = isValidYmd(e.endDate) || startDate;
+        const catRaw = String(e.category ?? 'kegiatan_lainnya');
+        const category = validCatSet.has(catRaw) ? catRaw : 'kegiatan_lainnya';
+        const impactRaw = String(e.impactLevel ?? 'none');
+        const impactLevel = impactRaw === 'full' || impactRaw === 'partial' ? impactRaw : 'none';
+        const verifRaw = String(e.verificationStatus ?? 'needs_verification');
+        const verificationStatus = !startDate
+          ? 'needs_verification'
+          : verifRaw === 'ok' || verifRaw === 'conflict' || verifRaw === 'needs_verification'
+            ? verifRaw
+            : 'needs_verification';
+        const confNum = Number(e.confidence);
+        const confidence = Number.isFinite(confNum) ? Math.max(0, Math.min(1, confNum)) : 0.5;
+        const pageNum = Number(e.sourcePage);
+        const semRaw = String(e.semester ?? 'Tahunan');
+        const semester = semRaw === 'Ganjil' || semRaw === 'Genap' ? semRaw : 'Tahunan';
+        return {
+          id: `ev_ai_${nowStamp}_${idx}`,
+          name: String(e.name ?? `Kegiatan ${idx + 1}`).trim().slice(0, 140) || `Kegiatan ${idx + 1}`,
+          startDate,
+          endDate: endDate && startDate && endDate < startDate ? startDate : endDate,
+          category,
+          description: String(e.description ?? '').trim().slice(0, 300),
+          semester,
+          sourcePage: Number.isFinite(pageNum) && pageNum > 0 ? Math.round(pageNum) : 0,
+          sourceQuote: String(e.sourceQuote ?? '').trim().slice(0, 220),
+          confidence,
+          impactLevel,
+          verificationStatus:
+            confidence < 0.65 && verificationStatus === 'ok'
+              ? 'needs_verification'
+              : verificationStatus,
+        };
+      });
+
+      const rawSemesters = Array.isArray(parsed.semesters) ? parsed.semesters : [];
+      const semesters = rawSemesters
+        .map((item) => {
+          const s = item || {};
+          return {
+            semester: s.semester === 'Genap' ? 'Genap' : 'Ganjil',
+            startDate: isValidYmd(s.startDate),
+            endDate: isValidYmd(s.endDate),
+          };
+        })
+        .filter((s) => s.startDate || s.endDate);
+
+      const rawConflicts = Array.isArray(parsed.conflicts) ? parsed.conflicts : [];
+      const conflicts = rawConflicts
+        .slice(0, 30)
+        .map((c, idx) => {
+          const obj = c || {};
+          return {
+            id: `cnf_${nowStamp}_${idx}`,
+            message: String(obj.message ?? '').trim().slice(0, 300),
+            eventIds: [],
+            sourcePage: Number.isFinite(Number(obj.sourcePage))
+              ? Math.round(Number(obj.sourcePage))
+              : undefined,
+          };
+        })
+        .filter((c) => c.message.length > 0);
+
+      const rawWarnings = Array.isArray(parsed.warnings) ? parsed.warnings : [];
+      const warnings = rawWarnings
+        .map((w) => String(w ?? '').trim().slice(0, 250))
+        .filter(Boolean)
+        .slice(0, 25);
+
+      const result = {
+        issuerName: String(parsed.issuerName ?? '').trim().slice(0, 160),
+        region: String(parsed.region ?? '').trim().slice(0, 120),
+        academicYear: String(parsed.academicYear ?? academicYearHint).trim().slice(0, 20),
+        schoolYearStart: isValidYmd(parsed.schoolYearStart),
+        schoolYearEnd: isValidYmd(parsed.schoolYearEnd),
+        pageCount:
+          detectedPageCount ||
+          (Number.isFinite(Number(parsed.pageCount)) && Number(parsed.pageCount) > 0
+            ? Math.round(Number(parsed.pageCount))
+            : 1),
+        summary: String(parsed.summary ?? '').trim().slice(0, 1200),
+        semesters,
+        semesterSpans: semesters,
+        events,
+        conflicts,
+        warnings,
+      };
+      return jsonResponse(req, { status: 'done', result });
+    }
+
     return jsonResponse(req, { error: 'Endpoint AI tidak ditemukan di Netlify Functions.' }, 404);
   } catch (err) {
     console.error('Netlify/Vercel AI function error:', err);
