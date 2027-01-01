@@ -56,6 +56,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { LandingAuth } from './components/LandingAuth';
 import { LayoutShell } from './components/LayoutShell';
 import { DashboardView } from './components/DashboardView';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { ViewLoadingFallback } from './components/ViewLoadingFallback';
 
 const ClassesStudentsView = lazy(() =>
@@ -4269,6 +4270,8 @@ function EduLogApp() {
         onConfirm={confirmState.onConfirm}
         onCancel={() => setConfirmState((s) => ({ ...s, open: false }))}
       />
+
+      <OfflineIndicator />
 
       <ToastContainer
         toasts={toasts}

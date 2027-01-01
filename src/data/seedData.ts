@@ -22,10 +22,10 @@ import {
   type UserProfile,
 } from '../types/edulog';
 
-import heroClassroomImg from '../assets/images/hero_edulog_classroom_1797636426422.jpg';
-import avatarAdminImg from '../assets/images/avatar_admin_indrakusuma_1797636426350.jpg';
-import avatarSitiImg from '../assets/images/avatar_guru_siti_1797636426552.jpg';
-import avatarBudiImg from '../assets/images/avatar_guru_budi_1797636427069.jpg';
+import heroClassroomImg from '../assets/images/hero_edulog_classroom_1797636426422.webp';
+import avatarAdminImg from '../assets/images/avatar_admin_indrakusuma_1797636426350.webp';
+import avatarSitiImg from '../assets/images/avatar_guru_siti_1797636426552.webp';
+import avatarBudiImg from '../assets/images/avatar_guru_budi_1797636427069.webp';
 
 export const SEED_ADMIN_UID = 'admin_indra_kusuma';
 export const SEED_GURU_1_UID = 'guru_siti_rahma';

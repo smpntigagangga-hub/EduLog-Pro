@@ -1,5 +1,10 @@
 import { GoogleGenAI } from '@google/genai';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __fnDir = path.dirname(fileURLToPath(import.meta.url));
 
 const MATRIX_ATP_SCHEMA = {
   type: 'object',
@@ -507,9 +512,148 @@ function getCorsHeaders(req) {
     headers['Access-Control-Allow-Origin'] = origin;
     headers['Vary'] = 'Origin';
     headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
-    headers['Access-Control-Allow-Headers'] = 'Content-Type';
+    headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization';
   }
   return headers;
+}
+
+function loadFirebaseProjectId() {
+  const fromEnv = String(process.env.FIREBASE_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT || '').trim();
+  if (fromEnv) return fromEnv;
+  try {
+    const cfgPath = path.resolve(__fnDir, '../../firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      if (typeof parsed?.projectId === 'string' && parsed.projectId.trim()) {
+        return parsed.projectId.trim();
+      }
+    }
+  } catch {
+    // Fallback below
+  }
+  return '';
+}
+
+const FIREBASE_PROJECT_ID = loadFirebaseProjectId();
+const FIREBASE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+let cachedFirebaseCerts = {};
+let firebaseCertsExpiresAt = 0;
+let firebaseCertsLastFetchedAt = 0;
+
+async function getFirebasePublicCerts(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && now < firebaseCertsExpiresAt && Object.keys(cachedFirebaseCerts).length > 0) {
+    return cachedFirebaseCerts;
+  }
+  if (forceRefresh && now - firebaseCertsLastFetchedAt < 30_000 && Object.keys(cachedFirebaseCerts).length > 0) {
+    return cachedFirebaseCerts;
+  }
+  const resp = await fetch(FIREBASE_CERTS_URL, { signal: AbortSignal.timeout(8_000) });
+  if (!resp.ok) {
+    throw new Error(`Failed to fetch Firebase public certs (HTTP ${resp.status})`);
+  }
+  const certs = await resp.json();
+  const cacheControl = String(resp.headers.get('cache-control') || '');
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeSec = maxAgeMatch ? Math.max(60, Math.min(86_400, Number(maxAgeMatch[1]))) : 3600;
+  cachedFirebaseCerts = certs;
+  firebaseCertsLastFetchedAt = now;
+  firebaseCertsExpiresAt = now + maxAgeSec * 1000;
+  return cachedFirebaseCerts;
+}
+
+function decodeJwtPart(segment) {
+  try {
+    const raw = Buffer.from(segment, 'base64url').toString('utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+async function verifyFirebaseIdToken(token) {
+  if (!FIREBASE_PROJECT_ID) return null;
+  const parts = String(token || '').split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
+  if (!headerB64 || !payloadB64 || !sigB64) return null;
+
+  const header = decodeJwtPart(headerB64);
+  const payload = decodeJwtPart(payloadB64);
+  if (!header || !payload) return null;
+  if (header.alg !== 'RS256') return null;
+
+  const kid = typeof header.kid === 'string' ? header.kid : '';
+  if (!kid) return null;
+
+  const expectedIssuer = `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const exp = typeof payload.exp === 'number' ? payload.exp : NaN;
+  const iat = typeof payload.iat === 'number' ? payload.iat : NaN;
+  const authTime = typeof payload.auth_time === 'number' ? payload.auth_time : undefined;
+  const uid = typeof payload.sub === 'string' ? payload.sub.trim() : '';
+
+  if (payload.iss !== expectedIssuer) return null;
+  if (payload.aud !== FIREBASE_PROJECT_ID) return null;
+  if (!uid || uid.length > 128) return null;
+  if (!Number.isFinite(exp) || exp <= nowSec) return null;
+  if (!Number.isFinite(iat) || iat > nowSec + 60) return null;
+  if (authTime !== undefined && (!Number.isFinite(authTime) || authTime > nowSec + 60)) return null;
+
+  let certs = await getFirebasePublicCerts(false);
+  let certPem = certs[kid];
+  if (!certPem) {
+    certs = await getFirebasePublicCerts(true);
+    certPem = certs[kid];
+  }
+  if (!certPem) return null;
+
+  try {
+    const signingInput = Buffer.from(`${headerB64}.${payloadB64}`, 'utf8');
+    const signature = Buffer.from(sigB64, 'base64url');
+    const valid = crypto.verify('RSA-SHA256', signingInput, certPem, signature);
+    if (!valid) return null;
+  } catch {
+    return null;
+  }
+
+  return {
+    uid,
+    email: typeof payload.email === 'string' ? payload.email : undefined,
+  };
+}
+
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMIT_BUCKETS = new Map();
+let lastRateLimitPruneAt = 0;
+
+function isRateLimited(key, maxRequests) {
+  const now = Date.now();
+  if (now - lastRateLimitPruneAt > 60_000) {
+    lastRateLimitPruneAt = now;
+    for (const [k, timestamps] of RATE_LIMIT_BUCKETS.entries()) {
+      const recent = timestamps.filter((t) => now - t < RATE_LIMIT_WINDOW_MS);
+      if (recent.length === 0) RATE_LIMIT_BUCKETS.delete(k);
+      else RATE_LIMIT_BUCKETS.set(k, recent);
+    }
+  }
+  const existing = RATE_LIMIT_BUCKETS.get(key) || [];
+  const recent = existing.filter((t) => now - t < RATE_LIMIT_WINDOW_MS);
+  if (recent.length >= maxRequests) {
+    RATE_LIMIT_BUCKETS.set(key, recent);
+    return true;
+  }
+  recent.push(now);
+  RATE_LIMIT_BUCKETS.set(key, recent);
+  return false;
+}
+
+function getClientIp(req) {
+  const forwarded = String(req.headers.get('x-forwarded-for') || '').split(',')[0].trim();
+  return forwarded || String(req.headers.get('x-nf-client-connection-ip') || '').trim() || 'unknown';
 }
 
 function jsonResponse(req, body, status = 200) {
@@ -627,6 +771,56 @@ export default async (req) => {
 
   if (req.method !== 'POST') {
     return jsonResponse(req, { error: 'Endpoint atau metode HTTP tidak didukung.' }, 404);
+  }
+
+  if (!FIREBASE_PROJECT_ID) {
+    return jsonResponse(
+      req,
+      { error: 'Konfigurasi autentikasi server belum lengkap (FIREBASE_PROJECT_ID).' },
+      503,
+    );
+  }
+
+  const authHeader = String(req.headers.get('authorization') || '').trim();
+  const tokenMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+  const idToken = tokenMatch ? tokenMatch[1].trim() : '';
+  if (!idToken) {
+    return jsonResponse(
+      req,
+      { error: 'Sesi login Google diperlukan untuk menggunakan fitur AI.' },
+      401,
+    );
+  }
+
+  let verified = null;
+  try {
+    verified = await verifyFirebaseIdToken(idToken);
+  } catch (err) {
+    console.error('Firebase ID token verification error:', err);
+    return jsonResponse(
+      req,
+      { error: 'Gagal memverifikasi sesi login Google saat ini. Coba ulangi beberapa saat lagi.' },
+      503,
+    );
+  }
+  if (!verified) {
+    return jsonResponse(
+      req,
+      { error: 'Sesi login Google tidak valid atau telah berakhir. Silakan masuk ulang.' },
+      401,
+    );
+  }
+
+  const ip = getClientIp(req);
+  if (
+    isRateLimited(`post:uid:${verified.uid}`, 25) ||
+    isRateLimited(`post:ip:${ip}`, 40)
+  ) {
+    return jsonResponse(
+      req,
+      { error: 'Terlalu banyak permintaan AI. Tunggu sebentar lalu coba lagi.' },
+      429,
+    );
   }
 
   const ai = createAiClient();

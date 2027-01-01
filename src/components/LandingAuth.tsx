@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { motion } from 'framer-motion';
+import { PWAInstallButton } from './PWAInstallButton';
 import {
   ArrowRight,
   BookOpenCheck,
@@ -491,6 +492,7 @@ export function LandingAuth({
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton compact />
             <button
               onClick={onToggleDark}
               className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"

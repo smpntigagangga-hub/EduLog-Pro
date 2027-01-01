@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
+import { PWAInstallButton } from './PWAInstallButton';
 import {
   LayoutDashboard,
   Users,
@@ -490,6 +491,8 @@ export function LayoutShell({
                   ))}
                 </select>
               )}
+
+            <PWAInstallButton compact />
 
             <button
               onClick={onToggleDark}
