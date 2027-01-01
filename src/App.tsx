@@ -2289,20 +2289,110 @@ function EduLogApp() {
     });
   };
 
-  const handleSaveCalendarAnalysis = async (record: CalendarAnalysisRecord) => {
+  const isYmdDate = (val?: string) => typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val);
+
+  const clampOptionalString = (val: string | undefined, max: number): string | undefined => {
+    if (typeof val !== 'string') return undefined;
+    return val.length > max ? val.slice(0, max) : val;
+  };
+
+  const clampAcademicYear = (val?: string): string => {
+    const trimmed = String(val ?? '').trim().slice(0, 20);
+    return trimmed.length >= 4 ? trimmed : '2026/2027';
+  };
+
+  const sanitizeCalendarAnalysisRecord = (record: CalendarAnalysisRecord): CalendarAnalysisRecord => {
+    const nowIso = new Date().toISOString();
+    const safeIso = (val?: string) =>
+      typeof val === 'string' && val.length >= 10 && val.length <= 40 ? val : nowIso;
+    const safeSpans = (Array.isArray(record.semesterSpans) ? record.semesterSpans : [])
+      .filter((s) => (s?.semester === 'Ganjil' || s?.semester === 'Genap') && isYmdDate(s?.startDate) && isYmdDate(s?.endDate))
+      .slice(0, 6);
+    const safeEvents = (Array.isArray(record.extractedEvents) ? record.extractedEvents : []).slice(0, 150);
+    const safeConflicts = (Array.isArray(record.conflicts) ? record.conflicts : []).slice(0, 50);
+    const safeWarnings = (Array.isArray(record.warnings) ? record.warnings : [])
+      .filter((w): w is string => typeof w === 'string')
+      .slice(0, 40);
+    const rawPageCount = Number(record.pageCount);
+    const safePageCount =
+      record.pageCount !== undefined && Number.isFinite(rawPageCount)
+        ? Math.min(500, Math.max(0, Math.round(rawPageCount)))
+        : undefined;
+
+    return {
+      ...record,
+      schoolName: record.schoolName.length > 160 ? record.schoolName.slice(0, 160) : record.schoolName || 'Sekolah',
+      fileName: record.fileName.length > 200 ? record.fileName.slice(0, 200) : record.fileName || 'kalender.pdf',
+      fileSize: Math.min(10485760, Math.max(0, Number.isFinite(Number(record.fileSize)) ? Math.round(Number(record.fileSize)) : 0)),
+      mimeType: (record.mimeType || 'application/octet-stream').slice(0, 120),
+      fileExt: (record.fileExt || 'pdf').slice(0, 16),
+      storagePath: clampOptionalString(record.storagePath, 320),
+      downloadUrl: clampOptionalString(record.downloadUrl, 1000),
+      localFileId: clampOptionalString(record.localFileId, 160),
+      pageCount: safePageCount,
+      uploadedByName: record.uploadedByName.length > 120 ? record.uploadedByName.slice(0, 120) : record.uploadedByName || 'Admin',
+      uploadedAt: safeIso(record.uploadedAt),
+      issuerName: clampOptionalString(record.issuerName, 160),
+      region: clampOptionalString(record.region, 120),
+      academicYear: clampAcademicYear(record.academicYear),
+      schoolYearStart:
+        record.schoolYearStart === undefined
+          ? undefined
+          : record.schoolYearStart === '' || isYmdDate(record.schoolYearStart)
+            ? record.schoolYearStart
+            : '',
+      schoolYearEnd:
+        record.schoolYearEnd === undefined
+          ? undefined
+          : record.schoolYearEnd === '' || isYmdDate(record.schoolYearEnd)
+            ? record.schoolYearEnd
+            : '',
+      semesterSpans: safeSpans,
+      extractedEvents: safeEvents,
+      conflicts: safeConflicts,
+      warnings: safeWarnings,
+      rawAiSummary: clampOptionalString(record.rawAiSummary, 1200),
+      reviewedByUid: clampOptionalString(record.reviewedByUid, 128),
+      reviewedByName: clampOptionalString(record.reviewedByName, 120),
+      reviewedAt: record.reviewedAt ? safeIso(record.reviewedAt) : undefined,
+      approvedByUid: clampOptionalString(record.approvedByUid, 128),
+      approvedByName: clampOptionalString(record.approvedByName, 120),
+      approvedAt: record.approvedAt ? safeIso(record.approvedAt) : undefined,
+      rejectionNote: clampOptionalString(record.rejectionNote, 1000),
+      revisionNote: clampOptionalString(record.revisionNote, 1000),
+      version: Math.min(10000, Math.max(1, Math.round(Number(record.version) || 1))),
+      previousCalendarId: clampOptionalString(record.previousCalendarId, 160),
+      linkedCalendarId: clampOptionalString(record.linkedCalendarId, 160),
+      createdAt: safeIso(record.createdAt),
+      updatedAt: safeIso(record.updatedAt),
+    };
+  };
+
+  const handleSaveCalendarAnalysis = async (record: CalendarAnalysisRecord): Promise<boolean> => {
     if (!currentUser || currentUser.role !== 'admin') {
       notify('error', 'Hanya Admin sekolah yang dapat menyimpan analisis kalender.');
-      return;
+      return false;
     }
+    const sanitized = sanitizeCalendarAnalysisRecord(record);
     const apply = (prev: AppDataSnapshot): AppDataSnapshot => ({
       ...prev,
-      calendarAnalyses: upsertArrayItem(prev.calendarAnalyses, record),
+      calendarAnalyses: upsertArrayItem(prev.calendarAnalyses, sanitized),
     });
-    if (mode === 'cloud') {
-      await cloudPutDoc('calendarAnalyses', record);
-      setSnapshot(apply);
-    } else {
-      updateLocal(apply);
+    try {
+      if (mode === 'cloud') {
+        await cloudPutDoc('calendarAnalyses', sanitized);
+        setSnapshot(apply);
+      } else {
+        updateLocal(apply);
+      }
+      return true;
+    } catch (err) {
+      console.error('Gagal menyimpan analisis kalender:', err);
+      notify(
+        'error',
+        formatSaveErrorMessage(err, 'Gagal menyimpan analisis kalender. Periksa koneksi atau hak akses Admin sekolah Anda.'),
+      );
+      return false;
     }
   };
 
@@ -2312,61 +2402,73 @@ function EduLogApp() {
     startDate: string,
     endDate: string,
     previousCalendar: SchoolCalendar | null,
-  ) => {
+  ): Promise<boolean> => {
     if (!currentUser || currentUser.role !== 'admin') {
       notify('error', 'Hanya Admin sekolah yang dapat mengesahkan kalender resmi.');
-      return;
+      return false;
+    }
+    if (!isYmdDate(startDate) || !isYmdDate(endDate) || endDate < startDate) {
+      notify('warning', 'Rentang tanggal mulai dan akhir semester harus valid (YYYY-MM-DD).');
+      return false;
     }
     const now = new Date().toISOString();
-    const mappedEvents = record.extractedEvents
+    const sanitizedInput = sanitizeCalendarAnalysisRecord(record);
+    const mappedEvents = sanitizedInput.extractedEvents
       .filter((e) => e.semester === 'Tahunan' || e.semester === targetSemester)
-      .filter((e) => e.startDate && e.name.trim())
-      .map(mapExtractedToLegacyEvent)
+      .filter((e) => isYmdDate(e.startDate) && e.name.trim())
+      .map((e) =>
+        mapExtractedToLegacyEvent({
+          ...e,
+          endDate: isYmdDate(e.endDate) && e.endDate >= e.startDate ? e.endDate : e.startDate,
+        }),
+      )
       .sort((a, b) => a.startDate.localeCompare(b.startDate))
       .slice(0, 150);
 
-    const nextVersion = previousCalendar ? previousCalendar.version + 1 : 1;
+    const nextVersion = Math.min(10000, Math.max(1, previousCalendar ? previousCalendar.version + 1 : 1));
     const calId = previousCalendar?.id || createSafeId('cal');
-    const summary = record.revisionNote?.trim()
-      ? `Pengesahan AI Calendar Analyzer v${nextVersion}: ${record.revisionNote.trim()}`
-      : `Pengesahan Kalender Resmi v${nextVersion} dari dokumen ${record.fileName}`;
+    const summaryRaw = sanitizedInput.revisionNote?.trim()
+      ? `Pengesahan AI Calendar Analyzer v${nextVersion}: ${sanitizedInput.revisionNote.trim()}`
+      : `Pengesahan Kalender Resmi v${nextVersion} dari dokumen ${sanitizedInput.fileName}`;
+    const summary = summaryRaw.slice(0, 500);
+
+    const safeSchoolDays = Array.isArray(sanitizedInput.calcConfig?.schoolDays) && sanitizedInput.calcConfig.schoolDays.length > 0
+      ? [...sanitizedInput.calcConfig.schoolDays].filter((d) => typeof d === 'number' && d >= 1 && d <= 7).sort((a, b) => a - b)
+      : [1, 2, 3, 4, 5];
 
     const publishedCal: SchoolCalendar = {
       id: calId,
-      schoolId: record.schoolId,
-      schoolName: record.schoolName,
-      academicYear: record.academicYear,
+      schoolId: sanitizedInput.schoolId,
+      schoolName: sanitizedInput.schoolName.slice(0, 160),
+      academicYear: sanitizedInput.academicYear,
       semester: targetSemester,
       startDate,
       endDate,
-      schoolDays:
-        record.calcConfig.schoolDays.length > 0
-          ? [...record.calcConfig.schoolDays].sort((a, b) => a - b)
-          : [1, 2, 3, 4, 5],
+      schoolDays: safeSchoolDays.length > 0 ? safeSchoolDays.slice(0, 7) : [1, 2, 3, 4, 5],
       status: 'published',
       version: nextVersion,
       changeSummary: summary,
       events: mappedEvents,
       updatedByUid: currentUser.uid,
-      updatedByName: currentUser.fullName,
+      updatedByName: (currentUser.fullName || 'Admin').slice(0, 120),
       approvalStatus: 'approved',
       approvedByUid: currentUser.uid,
-      approvedByName: currentUser.fullName,
+      approvedByName: (currentUser.fullName || 'Admin').slice(0, 120),
       approvedAt: now,
-      analysisId: record.id,
-      sourceFileName: record.fileName,
-      calcConfig: record.calcConfig,
+      analysisId: sanitizedInput.id.slice(0, 160),
+      sourceFileName: sanitizedInput.fileName.slice(0, 200),
+      calcConfig: sanitizedInput.calcConfig,
       createdAt: previousCalendar?.createdAt || now,
       updatedAt: now,
     };
 
-    const approvedRecord: CalendarAnalysisRecord = {
-      ...record,
+    const approvedRecord: CalendarAnalysisRecord = sanitizeCalendarAnalysisRecord({
+      ...sanitizedInput,
       analysisStatus: 'approved',
       linkedCalendarId: publishedCal.id,
       version: nextVersion,
       updatedAt: now,
-    };
+    });
 
     const supersededList = (snapshot.calendarAnalyses || []).filter(
       (a) =>
@@ -2389,38 +2491,63 @@ function EduLogApp() {
       };
     };
 
-    if (mode === 'cloud') {
-      await cloudPutDoc('schoolCalendars', publishedCal);
-      await cloudPutDoc('calendarAnalyses', approvedRecord);
-      for (const oldA of supersededList) {
-        await cloudPutDoc('calendarAnalyses', {
-          ...oldA,
-          analysisStatus: 'superseded',
-          updatedAt: now,
-        });
+    try {
+      if (mode === 'cloud') {
+        await cloudPutDoc('schoolCalendars', publishedCal);
+        await cloudPutDoc('calendarAnalyses', approvedRecord);
+        setSnapshot(apply);
+        for (const oldA of supersededList) {
+          try {
+            await cloudPutDoc(
+              'calendarAnalyses',
+              sanitizeCalendarAnalysisRecord({
+                ...oldA,
+                analysisStatus: 'superseded',
+                updatedAt: now,
+              }),
+            );
+          } catch (supErr) {
+            console.warn('Could not mark superseded calendar analysis:', supErr);
+          }
+        }
+        try {
+          await appendCloudAuditLog(
+            currentUser,
+            'APPROVE_CALENDAR',
+            publishedCal.id,
+            `Mengesahkan kalender TA ${publishedCal.academicYear} Semester ${publishedCal.semester} v${nextVersion} dari ${sanitizedInput.fileName}.`,
+          );
+        } catch (auditErr) {
+          console.warn('Could not append audit log for calendar approval:', auditErr);
+        }
+      } else {
+        updateLocal(apply);
+        addLocalAudit(
+          currentUser,
+          'APPROVE_CALENDAR',
+          publishedCal.id,
+          `Mengesahkan kalender TA ${publishedCal.academicYear} Semester ${publishedCal.semester} v${nextVersion} dari ${sanitizedInput.fileName}.`,
+        );
       }
-      setSnapshot(apply);
-      await appendCloudAuditLog(
-        currentUser,
-        'APPROVE_CALENDAR',
-        publishedCal.id,
-        `Mengesahkan kalender TA ${publishedCal.academicYear} Semester ${publishedCal.semester} v${nextVersion} dari ${record.fileName}.`,
-      );
-    } else {
-      updateLocal(apply);
-      addLocalAudit(
-        currentUser,
-        'APPROVE_CALENDAR',
-        publishedCal.id,
-        `Mengesahkan kalender TA ${publishedCal.academicYear} Semester ${publishedCal.semester} v${nextVersion} dari ${record.fileName}.`,
-      );
-    }
 
-    await appendRevision('kalender', publishedCal.id, publishedCal.version, summary);
-    notify(
-      'success',
-      `Kalender Pendidikan TA ${publishedCal.academicYear} Semester ${publishedCal.semester} (v${nextVersion}) resmi disahkan dan tersedia untuk seluruh guru.`,
-    );
+      try {
+        await appendRevision('kalender', publishedCal.id, publishedCal.version, summary);
+      } catch (revErr) {
+        console.warn('Could not append calendar revision:', revErr);
+      }
+      notify(
+        'success',
+        `Kalender Pendidikan TA ${publishedCal.academicYear} Semester ${publishedCal.semester} (v${nextVersion}) resmi disahkan dan tersedia untuk seluruh guru.`,
+      );
+      return true;
+    } catch (err) {
+      console.error('Gagal mengesahkan kalender resmi:', err);
+      notify(
+        'error',
+        formatSaveErrorMessage(err, 'Gagal mengesahkan kalender resmi. Periksa koneksi atau hak akses Admin sekolah Anda.'),
+      );
+      return false;
+    }
   };
 
   const handleDeleteCalendarAnalysis = async (

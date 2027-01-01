@@ -20,7 +20,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { getAuthBearerHeaders } from '../../lib/firebase';
+import { formatSaveErrorMessage, getAuthBearerHeaders } from '../../lib/firebase';
 import {
   createSafeId,
   formatDateIndo,
@@ -62,14 +62,14 @@ interface CalendarAnalyzerModalProps {
   mode: 'cloud' | 'demo';
   initialAnalysis?: CalendarAnalysisRecord | null;
   existingCalendars: SchoolCalendar[];
-  onSaveAnalysis: (record: CalendarAnalysisRecord) => Promise<void>;
+  onSaveAnalysis: (record: CalendarAnalysisRecord) => Promise<boolean | void>;
   onApproveAnalysis: (
     record: CalendarAnalysisRecord,
     targetSemester: Semester,
     startDate: string,
     endDate: string,
     previousCalendar: SchoolCalendar | null,
-  ) => Promise<void>;
+  ) => Promise<boolean | void>;
   notify: (type: 'success' | 'error' | 'info' | 'warning', msg: string) => void;
 }
 
@@ -105,6 +105,11 @@ export function CalendarAnalyzerModal({
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [processError, setProcessError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [savingAction, setSavingAction] = useState<
+    'analyzed' | 'awaiting_approval' | 'rejected' | 'approve' | null
+  >(null);
+  const [actionError, setActionError] = useState('');
+  const [actionSuccess, setActionSuccess] = useState('');
 
   const [targetSemester, setTargetSemester] = useState<Semester>('Ganjil');
   const [semStart, setSemStart] = useState('2026-07-13');
@@ -115,6 +120,9 @@ export function CalendarAnalyzerModal({
   useEffect(() => {
     if (!open) return;
     setProcessError('');
+    setActionError('');
+    setActionSuccess('');
+    setSavingAction(null);
     setStorageNotice('');
     setSelectedFile(null);
     setPreviewPage(1);
@@ -525,11 +533,18 @@ export function CalendarAnalyzerModal({
         setSemStart(chosen.startDate);
         setSemEnd(chosen.endDate);
       }
-      await onSaveAnalysis(updated);
-      notify(
-        'success',
-        `Analisis AI selesai: ${extractedEvents.length} agenda diekstrak (${hasVerificationFlag ? 'perlu verifikasi' : 'siap ditinjau'}).`,
-      );
+      const saved = await onSaveAnalysis(updated);
+      if (saved === false) {
+        const msg =
+          'Hasil ekstraksi AI berhasil dibaca, tetapi belum tersimpan ke database. Periksa hak akses Admin sekolah atau koneksi internet lalu coba simpan ulang di tahap 5.';
+        setProcessError(msg);
+        setActionError(msg);
+      } else {
+        notify(
+          'success',
+          `Analisis AI selesai: ${extractedEvents.length} agenda diekstrak (${hasVerificationFlag ? 'perlu verifikasi' : 'siap ditinjau'}).`,
+        );
+      }
       setStep('verify');
     } catch (err) {
       const msg =
@@ -619,8 +634,14 @@ export function CalendarAnalyzerModal({
   };
 
   const persistWithStatus = async (status: CalendarAnalysisStatus, note?: string) => {
-    if (!record) return;
+    if (!record || isSaving) return;
+    const trimmedNote = (note ?? revisionNote).slice(0, 1000);
+    setActionError('');
+    setActionSuccess('');
     setIsSaving(true);
+    setSavingAction(
+      status === 'awaiting_approval' || status === 'rejected' ? status : 'analyzed',
+    );
     try {
       const updated: CalendarAnalysisRecord = {
         ...record,
@@ -629,38 +650,61 @@ export function CalendarAnalyzerModal({
           { semester: targetSemester, startDate: semStart, endDate: semEnd },
         ],
         analysisStatus: status,
-        revisionNote: note ?? revisionNote,
-        rejectionNote: status === 'rejected' ? note ?? revisionNote : record.rejectionNote,
+        revisionNote: trimmedNote,
+        rejectionNote: status === 'rejected' ? trimmedNote : record.rejectionNote,
         reviewedByUid: user.uid,
-        reviewedByName: user.fullName,
+        reviewedByName: (user.fullName || 'Admin').slice(0, 120),
         reviewedAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
+      const saved = await onSaveAnalysis(updated);
+      if (saved === false) {
+        setActionError(
+          user.role !== 'admin'
+            ? 'Hanya Admin sekolah yang dapat menyimpan atau mengubah status analisis kalender.'
+            : 'Gagal menyimpan ke database. Pastikan akun Anda memiliki akses Admin sekolah yang terverifikasi, lalu coba ulang.',
+        );
+        return;
+      }
       setRecord(updated);
-      await onSaveAnalysis(updated);
-      notify('success', `Status analisis diperbarui: ${ANALYSIS_STATUS_META[status].label}.`);
+      const successMsg = `Status analisis diperbarui: ${ANALYSIS_STATUS_META[status].label}.`;
+      setActionSuccess(successMsg);
+      notify('success', successMsg);
+    } catch (err) {
+      const msg = formatSaveErrorMessage(
+        err,
+        'Gagal menyimpan perubahan status analisis kalender. Silakan coba ulang.',
+      );
+      setActionError(msg);
+      notify('error', msg);
     } finally {
       setIsSaving(false);
+      setSavingAction(null);
     }
   };
 
   const handleApproveAndPublish = async () => {
-    if (!record) return;
-    if (semEnd < semStart) {
-      notify('warning', 'Tanggal akhir semester tidak boleh sebelum tanggal mulai.');
+    if (!record || isSaving) return;
+    setActionError('');
+    setActionSuccess('');
+    const ymdRegex = /^\d{4}-\d{2}-\d{2}$/;
+    if (!ymdRegex.test(semStart) || !ymdRegex.test(semEnd) || semEnd < semStart) {
+      const msg = 'Tanggal mulai dan akhir semester harus valid serta tanggal akhir tidak boleh sebelum tanggal mulai.';
+      setActionError(msg);
+      notify('warning', msg);
       return;
     }
-    const invalidDates = activeEvents.filter((e) => !e.startDate || !e.name.trim());
+    const invalidDates = activeEvents.filter((e) => !ymdRegex.test(e.startDate) || !e.name.trim());
     if (invalidDates.length > 0) {
-      notify(
-        'warning',
-        `Masih ada ${invalidDates.length} agenda tanpa nama atau tanggal valid. Lengkapi atau hapus sebelum pengesahan.`,
-      );
+      const msg = `Masih ada ${invalidDates.length} agenda tanpa nama atau tanggal valid (YYYY-MM-DD). Lengkapi atau hapus sebelum pengesahan.`;
+      setActionError(msg);
+      notify('warning', msg);
       setStep('verify');
       return;
     }
 
     setIsSaving(true);
+    setSavingAction('approve');
     try {
       const now = new Date().toISOString();
       const approvedRecord: CalendarAnalysisRecord = {
@@ -671,24 +715,40 @@ export function CalendarAnalyzerModal({
         ],
         analysisStatus: 'approved',
         reviewedByUid: user.uid,
-        reviewedByName: user.fullName,
+        reviewedByName: (user.fullName || 'Admin').slice(0, 120),
         reviewedAt: now,
         approvedByUid: user.uid,
-        approvedByName: user.fullName,
+        approvedByName: (user.fullName || 'Admin').slice(0, 120),
         approvedAt: now,
-        revisionNote: revisionNote.trim(),
+        revisionNote: revisionNote.trim().slice(0, 1000),
         updatedAt: now,
       };
-      await onApproveAnalysis(
+      const approved = await onApproveAnalysis(
         approvedRecord,
         targetSemester,
         semStart,
         semEnd,
         previousOfficialCalendar,
       );
+      if (approved === false) {
+        setActionError(
+          user.role !== 'admin'
+            ? 'Hanya Admin sekolah yang dapat mengesahkan dan menerbitkan kalender resmi.'
+            : 'Gagal mengesahkan kalender resmi ke database. Pastikan akun Anda memiliki akses Admin sekolah yang terverifikasi, lalu coba ulang.',
+        );
+        return;
+      }
       onClose();
+    } catch (err) {
+      const msg = formatSaveErrorMessage(
+        err,
+        'Gagal mengesahkan dan menerbitkan kalender resmi. Silakan coba ulang.',
+      );
+      setActionError(msg);
+      notify('error', msg);
     } finally {
       setIsSaving(false);
+      setSavingAction(null);
     }
   };
 
@@ -1623,11 +1683,17 @@ export function CalendarAnalyzerModal({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold mb-1">
-                  Catatan Revisi / Pengesahan / Alasan Penolakan
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-semibold">
+                    Catatan Revisi / Pengesahan / Alasan Penolakan
+                  </label>
+                  <span className="text-[10px] text-slate-400 tabular-nums">
+                    {revisionNote.length}/1000
+                  </span>
+                </div>
                 <textarea
                   rows={2}
+                  maxLength={1000}
                   value={revisionNote}
                   onChange={(e) => setRevisionNote(e.target.value)}
                   placeholder="Contoh: Telah diverifikasi sesuai SK Dinas Pendidikan Provinsi Nomor..."
@@ -1635,42 +1701,84 @@ export function CalendarAnalyzerModal({
                 />
               </div>
 
+              {actionError && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 px-3.5 py-2.5 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2"
+                >
+                  <XCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
+                  <div className="flex-1 leading-relaxed">{actionError}</div>
+                </div>
+              )}
+
+              {actionSuccess && !actionError && (
+                <div
+                  role="status"
+                  className="rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-3.5 py-2.5 text-xs text-emerald-800 dark:text-emerald-200 flex items-start gap-2"
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
+                  <div className="flex-1 leading-relaxed">{actionSuccess}</div>
+                </div>
+              )}
+
+              {user.role !== 'admin' && (
+                <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200">
+                  Akun Anda bukan Admin sekolah sehingga tidak dapat menyimpan atau mengesahkan kalender resmi.
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
                 <button
                   type="button"
                   disabled={isSaving}
                   onClick={() => void persistWithStatus('analyzed')}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                 >
-                  <Save className="w-3.5 h-3.5" />
-                  Simpan Draf
+                  {savingAction === 'analyzed' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  {savingAction === 'analyzed' ? 'Menyimpan...' : 'Simpan Draf'}
                 </button>
                 <button
                   type="button"
                   disabled={isSaving}
                   onClick={() => void persistWithStatus('awaiting_approval')}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                 >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  Tandai Menunggu Pengesahan
+                  {savingAction === 'awaiting_approval' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                  )}
+                  {savingAction === 'awaiting_approval' ? 'Menyimpan...' : 'Tandai Menunggu Pengesahan'}
                 </button>
                 <button
                   type="button"
                   disabled={isSaving}
                   onClick={() => void persistWithStatus('rejected', revisionNote)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                 >
-                  <XCircle className="w-3.5 h-3.5" />
-                  Tolak / Minta Revisi
+                  {savingAction === 'rejected' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <XCircle className="w-3.5 h-3.5" />
+                  )}
+                  {savingAction === 'rejected' ? 'Menyimpan...' : 'Tolak / Minta Revisi'}
                 </button>
                 <button
                   type="button"
                   disabled={isSaving}
                   onClick={() => void handleApproveAndPublish()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                 >
-                  <ShieldCheck className="w-4 h-4" />
-                  {isSaving ? 'Menyimpan...' : 'Sahkan & Terbitkan Kalender Resmi'}
+                  {savingAction === 'approve' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <ShieldCheck className="w-4 h-4" />
+                  )}
+                  {savingAction === 'approve' ? 'Mengesahkan...' : 'Sahkan & Terbitkan Kalender Resmi'}
                 </button>
               </div>
             </div>
