@@ -760,6 +760,95 @@ async function callFastGemini(ai, params) {
   throw lastErr || new Error('Layanan Gemini AI tidak mengembalikan hasil.');
 }
 
+function resolveStimulusArtStyle(raw) {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (s === 'anime' || s === 'manga') return 'anime';
+  if (s === 'flat' || s === 'diagram') return 'flat';
+  return 'chibi';
+}
+
+function getStimulusArtStyleLabel(style) {
+  if (style === 'anime') return 'Anime / Manga Edukasi';
+  if (style === 'flat') return 'Flat Edukasi / Diagram';
+  return 'Anime Chibi';
+}
+
+function buildStimulusArtStyleGuide(style, isComicPanel) {
+  const outlineSpec =
+    style === 'flat'
+      ? 'stroke="#1e293b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"'
+      : 'stroke="#231942" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"';
+
+  if (style === 'chibi') {
+    return [
+      'GAYA VISUAL WAJIB: ANIME CHIBI JEPANG YANG IMUT, CERAH, DETAIL & EKSPRESIF (bukan gambar datar/kaku/stick-figure!).',
+      `- Lineart lembut warna ungu-navy gelap (${outlineSpec}) dengan sudut membulat.`,
+      '- PROPORSI CHIBI: Kepala besar bulat pipi tembam (45–50% tinggi total karakter), badan mungil membulat, tangan & kaki pendek imut.',
+      '- MATA ANIME CHIBI BERKILAU: bulu mata atas tebal gelap, sklera oval putih besar dengan bayangan tipis di atas, iris besar bergradasi (`linearGradient`), pupil gelap, 2–3 highlight putih (1 oval besar kiri atas + 1 titik kecil kanan bawah + kilau bintang opsional).',
+      '- EKSPRESI & BLUSH: pipi merona pink pastel (`ellipse fill="#ff8fb1" opacity="0.48"`) + garis blush mungil, alis & mulut imut.',
+      '- RAMBUT / HIJAB ANIME: poni berlapis berujung halus, helai ahoge imut, PITA KILAU RAMBUT terang (`opacity="0.55"`), atau hijab pastel dengan lipatan cel-shading.',
+      '- PAKAIAN & CEL-SHADING: seragam sekolah Indonesia atau pakaian kontekstual dengan kerah, dasi/badge, cel-shading 2 tingkat.',
+      '- EMOTE & EFEK: bintang sparkle kuning `#fde047`, tetes keringat, `!`/`?`, hati, puff asap.',
+      '- LATAR ANIME PASTEL: gradasi pastel harmonis, awan fluffy, bokeh cahaya, sinar matahari diagonal (`opacity="0.22"`), bayangan elips di kaki (`opacity="0.18"`).',
+      isComicPanel
+        ? '- JANGAN menulis dialog/balon kata di dalam SVG panel komik.'
+        : '- Label konsep Indonesia (jika ada) dibuat dalam kapsul membulat mungil yang bersih (maks 4–5 label).',
+    ];
+  }
+
+  if (style === 'anime') {
+    return [
+      'GAYA VISUAL WAJIB: ANIME / MANGA EDUKASI JEPANG YANG DINAMIS, HIDUP & BERKARAKTER.',
+      `- Lineart tegas berwarna gelap lembut (${outlineSpec}).`,
+      '- PROPORSI ANIME: proporsi remaja anime (3.5–4 kepala), dagu tirus halus, postur aktif.',
+      '- MATA ANIME DETAIL: bulu mata melengkung tegas, iris bergradasi vertikal (`linearGradient`), pupil tajam, 2 highlight putih kontras.',
+      '- RAMBUT & HIJAB BERALUN: helaian rambut berlapis dengan halo highlight & bayangan rambut.',
+      '- CEL-SHADING & RIM LIGHT: dua tingkat warna tegas + highlight tepi tipis hangat.',
+      '- LATAR SINEMATIK ANIME: gradasi langit indah, awan berlapis, sinar diagonal, bokeh lembut, garis fokus manga tipis bila seru.',
+      isComicPanel
+        ? '- JANGAN menulis dialog/balon kata di dalam SVG panel komik.'
+        : '- Label konsep Indonesia singkat & rapi dalam kapsul putih semi-transparan.',
+    ];
+  }
+
+  return [
+    'GAYA VISUAL: Ilustrasi vektor flat-design edukasi modern yang rapi, berwarna harmonis, dan jelas.',
+    `- Outline rapi tipis (${outlineSpec}), bentuk halus, label bahasa Indonesia singkat (font-family="system-ui,sans-serif").`,
+    isComicPanel ? '- JANGAN menggambar balon kata / teks dialog di dalam SVG.' : '- Komposisi seimbang dan informatif.',
+  ];
+}
+
+async function callCreativeSvgGemini(ai, params, preferredThinking = 'low') {
+  const { model: _ignored, generation_config: _cfg, ...baseParams } = params;
+  const attempts = [
+    { model: 'gemini-helium', generation_config: { thinking_level: preferredThinking } },
+    { model: 'gemini-helium', generation_config: { thinking_level: 'minimal' } },
+  ];
+  let lastErr = null;
+  for (const attempt of attempts) {
+    try {
+      const interaction = await ai.interactions.create({
+        ...baseParams,
+        ...attempt,
+        store: false,
+      });
+      if (interaction && String(interaction.output_text || '').trim()) {
+        return interaction;
+      }
+      lastErr = new Error(`Model ${attempt.model} mengembalikan respons kosong.`);
+    } catch (err) {
+      lastErr = err;
+      const raw = String(err?.message || '');
+      const status = Number(err?.status || 0);
+      if (status === 401 || status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(raw)) {
+        throw err;
+      }
+      console.warn(`Creative SVG attempt failed (${attempt.model}):`, raw.slice(0, 180));
+    }
+  }
+  throw lastErr || new Error('Layanan Gemini AI tidak mengembalikan ilustrasi.');
+}
+
 export default async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: getCorsHeaders(req) });
@@ -1170,6 +1259,8 @@ export default async (req) => {
         body.chartType === 'bar' || body.chartType === 'line' || body.chartType === 'pie'
           ? body.chartType
           : undefined;
+      const artStyle = resolveStimulusArtStyle(body.artStyle);
+      const artStyleLabel = getStimulusArtStyleLabel(artStyle);
       if (!title && !brief) {
         return jsonResponse(req, { error: 'Isi judul atau gambaran singkat stimulus terlebih dahulu.' }, 400);
       }
@@ -1261,20 +1352,16 @@ export default async (req) => {
       }
 
       if (stimulusType === 'comic') {
-        const interaction = await callFastGemini(ai, {
+        const scriptInteraction = await callFastGemini(ai, {
           model: 'gemini-helium',
           generation_config: { thinking_level: 'low' },
           system_instruction: [
-            'Anda adalah kreator dan ilustrator komik edukasi Indonesia untuk EduLog Pro.',
-            'Tugas: Susun STRIP KOMIK 4 panel yang seru, kontekstual bagi siswa Indonesia, jenaka ringan namun bermakna, selaras dengan materi/TP, DAN lengkapi SETIAP panel dengan ilustrasi vektor kartun (`svgMarkup`) seperti komik sesungguhnya.',
-            '- Buat TEPAT 4 panel runtut dengan setting singkat, characters, visualDescription hidup, 1–2 baris dialogue pendek & natural, caption singkat, dan svgMarkup.',
+            'Anda adalah penulis skenario komik edukasi Indonesia bergaya anime/chibi untuk EduLog Pro.',
+            'Tugas: Rancang NASKAH STRIP KOMIK 4 panel yang seru, lucu ringan, bermakna, dekat dengan siswa Indonesia, dan selaras dengan materi/TP.',
+            `- Gaya visual komik: ${artStyleLabel}.`,
+            '- Isi characterSheet: deskripsi visual KONSISTEN tiap tokoh (warna/model rambut atau hijab, warna mata, warna kulit, seragam/pakaian, aksesori) agar keempat panel seragam.',
+            '- Buat TEPAT 4 panel runtut dengan setting singkat, characters, emotion, visualDescription detail (pose, ekspresi, kamera, properti), caption singkat, dan 1–2 baris dialogue.',
             '- Di content, tulis pengantar singkat + 2 pertanyaan diskusi setelah membaca komik (tanpa markdown ** atau #).',
-            'ATURAN KETAT svgMarkup SETIAP PANEL:',
-            '- Root tag: <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 220">...</svg>.',
-            '- Gaya: kartun flat ceria bergaris tepi gelap tipis (stroke="#1e293b" stroke-width="2"), warna harmonis, latar sesuai setting, 1–3 karakter ekspresif (kepala, rambut/hijab/seragam, mata, mulut, tangan, properti materi).',
-            '- JANGAN menggambar balon kata / teks dialog di dalam SVG.',
-            '- Elemen vektor murni (rect, circle, ellipse, path, polygon, line, polyline, g). DILARANG script, foreignObject, image, URL eksternal, on*, atau @import.',
-            '- Ringkas (15–35 elemen vektor per panel, sekitar 1.5–4 KB per panel).',
             `- ID variasi real-time: ${variationId}.`,
           ].join('\n'),
           input: inputPayload,
@@ -1291,6 +1378,7 @@ export default async (req) => {
                   properties: {
                     title: { type: 'string' },
                     style: { type: 'string' },
+                    characterSheet: { type: 'string' },
                     panels: {
                       type: 'array',
                       items: {
@@ -1299,9 +1387,9 @@ export default async (req) => {
                           panelNumber: { type: 'integer' },
                           setting: { type: 'string' },
                           characters: { type: 'string' },
+                          emotion: { type: 'string' },
                           visualDescription: { type: 'string' },
                           caption: { type: 'string' },
-                          svgMarkup: { type: 'string' },
                           dialogue: {
                             type: 'array',
                             items: {
@@ -1311,71 +1399,143 @@ export default async (req) => {
                             },
                           },
                         },
-                        required: ['panelNumber', 'setting', 'characters', 'visualDescription', 'svgMarkup', 'dialogue'],
+                        required: ['panelNumber', 'setting', 'characters', 'emotion', 'visualDescription', 'dialogue'],
                       },
                     },
                   },
-                  required: ['title', 'panels'],
+                  required: ['title', 'characterSheet', 'panels'],
                 },
               },
               required: ['content', 'comicData'],
             },
           },
         });
-        const parsed = safeParseJsonObject(interaction.output_text);
+        const parsed = safeParseJsonObject(scriptInteraction.output_text);
         if (!parsed?.comicData || !Array.isArray(parsed.comicData.panels) || parsed.comicData.panels.length === 0) {
           return jsonResponse(req, { error: 'Respons AI komik belum valid. Silakan coba lagi.' }, 502);
         }
-        const safePanels = parsed.comicData.panels.slice(0, 6).map((p, idx) => {
-          const safeSvg = sanitizeServerSvg(String(p?.svgMarkup ?? ''));
-          return {
-            panelNumber: Math.max(1, Math.round(Number(p?.panelNumber) || idx + 1)),
-            setting: String(p?.setting ?? '').trim(),
-            characters: String(p?.characters ?? '').trim(),
-            visualDescription: String(p?.visualDescription ?? '').trim(),
-            caption: String(p?.caption ?? '').trim() || undefined,
-            dialogue: Array.isArray(p?.dialogue) ? p.dialogue : [],
-            ...(safeSvg ? { svgMarkup: safeSvg } : {}),
-          };
-        });
+        const characterSheet = String(parsed.comicData.characterSheet ?? '').trim().slice(0, 1200);
+        const rawPanels = parsed.comicData.panels.slice(0, 4);
+        const artRules = buildStimulusArtStyleGuide(artStyle, true);
+
+        const safePanels = await Promise.all(
+          rawPanels.map(async (p, idx) => {
+            const panelNumber = Math.max(1, Math.round(Number(p?.panelNumber) || idx + 1));
+            const setting = String(p?.setting ?? '').trim();
+            const characters = String(p?.characters ?? '').trim();
+            const emotion = String(p?.emotion ?? 'ceria').trim();
+            const visualDescription = String(p?.visualDescription ?? '').trim();
+            const caption = String(p?.caption ?? '').trim() || undefined;
+            const dialogue = Array.isArray(p?.dialogue) ? p.dialogue : [];
+            let safeSvg = '';
+            try {
+              const panelInteraction = await callCreativeSvgGemini(
+                ai,
+                {
+                  model: 'gemini-helium',
+                  system_instruction: [
+                    `Anda adalah ilustrator ${artStyleLabel} profesional untuk panel komik edukasi Indonesia EduLog Pro.`,
+                    'Tugas: Gambar SATU panel komik SVG detail & ekspresif dengan root tag: <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 260">...</svg>.',
+                    ...artRules,
+                    '- Elemen vektor murni (defs, linearGradient, radialGradient, clipPath, stop, g, rect, circle, ellipse, path, polygon, line, polyline). DILARANG script, foreignObject, image, URL eksternal, on*, atau @import.',
+                    '- Layer: latar gradasi & awan/ruangan → properti → karakter ber-layer (cel-shading, mata anime berlapis + highlight, blush, rambut/hijab berlapis) → emote/sparkle.',
+                    '- Pastikan seluruh karakter dan sparkle aman di dalam viewBox (padding minimal 12px).',
+                  ].join('\n'),
+                  input: JSON.stringify({
+                    comicTitle: String(parsed.comicData.title ?? title),
+                    subject,
+                    className,
+                    panelNumber,
+                    totalPanels: rawPanels.length,
+                    characterSheet,
+                    setting,
+                    characters,
+                    emotion,
+                    visualDescription,
+                    dialogueContext: dialogue.slice(0, 2),
+                    artStyle,
+                  }),
+                  store: false,
+                  response_format: {
+                    type: 'text',
+                    mime_type: 'application/json',
+                    schema: {
+                      type: 'object',
+                      properties: { svgMarkup: { type: 'string' } },
+                      required: ['svgMarkup'],
+                    },
+                  },
+                },
+                'low',
+              );
+              const panelParsed = safeParseJsonObject(panelInteraction.output_text);
+              safeSvg = sanitizeServerSvg(String(panelParsed?.svgMarkup ?? ''));
+            } catch (panelErr) {
+              console.warn(`Comic panel ${panelNumber} SVG generation failed:`, panelErr?.message || String(panelErr));
+            }
+            return {
+              panelNumber,
+              setting,
+              characters,
+              visualDescription,
+              caption,
+              dialogue,
+              ...(safeSvg ? { svgMarkup: safeSvg } : {}),
+            };
+          }),
+        );
+
         return jsonResponse(req, {
           status: 'done',
           result: {
             type: 'comic',
             content: String(parsed.content ?? '').trim(),
-            comicData: { ...parsed.comicData, panels: safePanels },
+            comicData: {
+              title: String(parsed.comicData.title ?? title).trim() || undefined,
+              style: artStyleLabel,
+              panels: safePanels,
+            },
           },
         });
       }
 
       if (stimulusType === 'image') {
-        const interaction = await callFastGemini(ai, {
-          model: 'gemini-helium',
-          generation_config: { thinking_level: 'low' },
-          system_instruction: [
-            'Anda adalah ilustrator vektor edukasi untuk EduLog Pro.',
-            'Tugas: Buat ILUSTRASI SVG flat-design yang rapi, berwarna harmonis, mudah dipahami siswa, dengan viewBox="0 0 640 360" dan xmlns="http://www.w3.org/2000/svg".',
-            '- Gunakan elemen vektor murni (rect, circle, ellipse, path, polygon, line, polyline, text, g, defs, linearGradient, stop).',
-            '- DILARANG script, foreignObject, image, URL eksternal, on*, atau @import.',
-            '- Di content, tulis pengantar singkat + 2 pertanyaan pengamatan gambar (tanpa markdown ** atau #).',
-            `- ID variasi real-time: ${variationId}.`,
-          ].join('\n'),
-          input: inputPayload,
-          store: false,
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: {
-              type: 'object',
-              properties: {
-                imageAlt: { type: 'string' },
-                content: { type: 'string' },
-                svgMarkup: { type: 'string' },
+        const artRules = buildStimulusArtStyleGuide(artStyle, false);
+        const interaction = await callCreativeSvgGemini(
+          ai,
+          {
+            model: 'gemini-helium',
+            system_instruction: [
+              `Anda adalah ilustrator vektor ${artStyleLabel} profesional untuk EduLog Pro.`,
+              'Tugas: Buat SATU ILUSTRASI SVG yang memukau, kaya detail, imut/ekspresif, dengan viewBox="0 0 640 360" dan xmlns="http://www.w3.org/2000/svg".',
+              ...artRules,
+              '- Elemen vektor murni (defs, linearGradient, radialGradient, clipPath, stop, rect, circle, ellipse, path, polygon, line, polyline, text, g). DILARANG script, foreignObject, image, URL eksternal, on*, atau @import.',
+              '- Utamakan keindahan visual dan kurva path halus (~60–110 elemen vektor, ≤ 35 KB).',
+              '- Di content, tulis pengantar singkat + 2 pertanyaan pengamatan gambar (tanpa markdown ** atau #).',
+              `- ID variasi real-time: ${variationId}.`,
+            ].join('\n'),
+            input: JSON.stringify({
+              ...JSON.parse(inputPayload),
+              artStyle,
+              artStyleLabel,
+            }),
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  imageAlt: { type: 'string' },
+                  content: { type: 'string' },
+                  svgMarkup: { type: 'string' },
+                },
+                required: ['imageAlt', 'content', 'svgMarkup'],
               },
-              required: ['imageAlt', 'content', 'svgMarkup'],
             },
           },
-        });
+          'medium',
+        );
         const parsed = safeParseJsonObject(interaction.output_text);
         const safeSvg = sanitizeServerSvg(String(parsed?.svgMarkup ?? ''));
         if (!safeSvg) {

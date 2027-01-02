@@ -236,7 +236,7 @@ export const StimulusPreviewCard: React.FC<StimulusPreviewCardProps> = ({
                           <img
                             src={panel.imageDataUrl}
                             alt={panel.visualDescription || panel.setting || `Ilustrasi panel ${panel.panelNumber}`}
-                            className={printable ? '' : 'w-full h-auto block object-cover aspect-[16/10]'}
+                            className={printable ? '' : 'w-full h-auto block object-contain'}
                             style={printable ? { width: '100%', height: 'auto', display: 'block' } : undefined}
                           />
                         </div>

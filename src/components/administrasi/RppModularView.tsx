@@ -222,6 +222,7 @@ export function RppModularView({
   const [generatingStimulus, setGeneratingStimulus] = useState(false);
   const [uploadingStimulusImage, setUploadingStimulusImage] = useState(false);
   const [preferredChartType, setPreferredChartType] = useState<'auto' | RpmStimulusChartType>('auto');
+  const [preferredArtStyle, setPreferredArtStyle] = useState<'chibi' | 'anime' | 'flat'>('chibi');
   const [lkpdTeacherBrief, setLkpdTeacherBrief] = useState('');
   const [lkpdPreferredApproach, setLkpdPreferredApproach] = useState('');
   const isLkpdSystemAdmin = isSuperAdminUser(user);
@@ -1900,6 +1901,7 @@ export function RppModularView({
         brief,
         stimulusType,
         chartType: stimulusType === 'chart' && preferredChartType !== 'auto' ? preferredChartType : undefined,
+        artStyle: stimulusType === 'image' || stimulusType === 'comic' ? preferredArtStyle : undefined,
         subject: base.subject,
         className: base.className || '',
         materialNames: base.materialNames || [],
@@ -3017,6 +3019,19 @@ export function RppModularView({
                       <option value="bar">Grafik Batang</option>
                       <option value="line">Grafik Garis</option>
                       <option value="pie">Diagram Lingkaran</option>
+                    </select>
+                  )}
+
+                  {(stimType === 'image' || stimType === 'comic') && (
+                    <select
+                      value={preferredArtStyle}
+                      onChange={(e) => setPreferredArtStyle(e.target.value as 'chibi' | 'anime' | 'flat')}
+                      className="px-2.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                      aria-label="Gaya Ilustrasi AI"
+                    >
+                      <option value="chibi">Gaya: Anime Chibi (Imut)</option>
+                      <option value="anime">Gaya: Anime / Manga</option>
+                      <option value="flat">Gaya: Flat / Diagram</option>
                     </select>
                   )}
 
