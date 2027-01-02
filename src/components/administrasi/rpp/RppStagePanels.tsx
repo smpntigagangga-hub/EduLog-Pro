@@ -16,6 +16,7 @@ import type {
   RpmLearningExperience,
   RpmLkpdModule,
   RpmMeetingExperience,
+  RpmMeetingScheduleItem,
   RpmModuleHistoryEntry,
   RpmModuleKey,
   RpmRubricCriterion,
@@ -64,18 +65,22 @@ function principleBadgeClass(tag: string): string {
 export function ExperienceStagePanel({
   experience,
   totalMinutes,
+  meetingSchedules,
   selectedModelLabel,
   onChange,
   stage,
 }: {
   experience?: RpmLearningExperience;
   totalMinutes: number;
+  meetingSchedules?: RpmMeetingScheduleItem[];
   selectedModelLabel: string;
   onChange: (next: RpmLearningExperience) => void;
   stage: CommonStageProps;
 }) {
   const [previewOpen, setPreviewOpen] = useState(false);
-  const balance = computeTimeBalance(experience, totalMinutes);
+  const activeSchedules =
+    Array.isArray(meetingSchedules) && meetingSchedules.length >= 2 ? meetingSchedules : undefined;
+  const balance = computeTimeBalance(experience, totalMinutes, activeSchedules);
   const meetings =
     Array.isArray(experience?.meetingExperiences) && experience.meetingExperiences.length >= 2
       ? experience.meetingExperiences
@@ -150,7 +155,7 @@ export function ExperienceStagePanel({
 
   const handleAutoBalance = () => {
     if (!experience) return;
-    onChange(normalizeExperienceMinutes(experience, totalMinutes));
+    onChange(normalizeExperienceMinutes(experience, totalMinutes, activeSchedules));
   };
 
   const phaseMeta: Array<{ key: 'memahami' | 'mengaplikasi' | 'merefleksi'; tone: string }> = [
@@ -449,8 +454,9 @@ export function ExperienceStagePanel({
                 Total Alokasi Waktu{meetings ? ` (${meetings.length} Pertemuan)` : ''}: {balance.usedMinutes} / {balance.targetMinutes} menit
                 {!balance.isBalanced && (
                   <span className="ml-1.5 font-normal">
-                    (selisih {balance.diffMinutes > 0 ? '+' : ''}
-                    {balance.diffMinutes} menit)
+                    {balance.diffMinutes !== 0
+                      ? `(selisih ${balance.diffMinutes > 0 ? '+' : ''}${balance.diffMinutes} menit)`
+                      : '(durasi per pertemuan belum sesuai Tahap 2)'}
                   </span>
                 )}
               </span>
@@ -460,6 +466,14 @@ export function ExperienceStagePanel({
               <strong>{balance.mengaplikasiMinutes} mnt</strong> · Merefleksi:{' '}
               <strong>{balance.merefleksiMinutes} mnt</strong>
             </p>
+            {activeSchedules && (
+              <p className="text-[11px] opacity-90">
+                Jadwal Tahap 2:{' '}
+                {activeSchedules
+                  .map((s) => `P${s.meetingNumber}: ${s.jp} JP × ${s.minutesPerJp} mnt (${s.targetMinutes} mnt)`)
+                  .join(' · ')}
+              </p>
+            )}
           </div>
           {!balance.isBalanced && experience && (
             <button
@@ -478,7 +492,8 @@ export function ExperienceStagePanel({
             {meetings
               ? meetings.map((m, idx) => {
                   const mMinutes = sumBlock(m.memahami) + sumBlock(m.mengaplikasi) + sumBlock(m.merefleksi);
-                  const mTarget = m.targetMinutes || Math.round(totalMinutes / meetings.length);
+                  const mSchedule = activeSchedules?.[idx];
+                  const mTarget = mSchedule?.targetMinutes ?? m.targetMinutes ?? Math.round(totalMinutes / meetings.length);
                   return (
                     <div
                       key={idx}
@@ -522,7 +537,7 @@ export function ExperienceStagePanel({
                               : 'bg-amber-50 text-amber-800 border-amber-300'
                           }`}
                         >
-                          {mMinutes} / {mTarget} menit
+                          {mSchedule ? `${mSchedule.jp} JP × ${mSchedule.minutesPerJp} mnt · ` : ''}{mMinutes} / {mTarget} menit
                         </span>
                       </div>
                       {renderPhaseBlocks(m, idx)}

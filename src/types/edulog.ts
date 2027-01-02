@@ -769,6 +769,13 @@ export interface RpmStimulus {
   engine?: 'ai' | 'manual';
 }
 
+export interface RpmMeetingScheduleItem {
+  meetingNumber: number;
+  jp: number;
+  minutesPerJp: number;
+  targetMinutes: number;
+}
+
 export interface RpmModularData {
   workflowStatus?: 'draf' | 'sedang_ai' | 'siap_tinjau' | 'disetujui' | 'perlu_revisi';
   approvedAt?: string;
@@ -778,6 +785,7 @@ export interface RpmModularData {
   teacherName?: string;
   effectiveWeeksRef?: string;
   jpPerMeeting?: number;
+  meetingSchedules?: RpmMeetingScheduleItem[];
   stimulus?: RpmStimulus;
   learningDesign?: RpmLearningDesign;
   learningExperience?: RpmLearningExperience;

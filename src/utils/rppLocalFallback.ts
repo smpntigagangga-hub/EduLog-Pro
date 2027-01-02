@@ -5,6 +5,8 @@ import type {
   RpmLearningDesign,
   RpmLearningExperience,
   RpmLkpdModule,
+  RpmMeetingExperience,
+  RpmMeetingScheduleItem,
   RpmModelKey,
   RpmRubricCriterion,
   RpmRubricModule,
@@ -36,6 +38,7 @@ export interface RppModuleGenContext {
   minutesPerJp: number;
   totalMinutes: number;
   meetingCount: number;
+  meetingSchedules?: RpmMeetingScheduleItem[];
   meetingLabel?: string;
   stimulus?: {
     title: string;
@@ -300,7 +303,130 @@ export function generateExperienceLocally(ctx: RppModuleGenContext): RpmLearning
     remedialEnrichment: `Remedial: Pendampingan kelompok kecil menggunakan contoh sederhana dan pertanyaan panduan bertahap hingga siswa menguasai indikator inti ${tpLabel}.\nPengayaan: Tantangan eksplorasi lanjutan dengan sumber teks/kasus yang lebih kompleks terkait ${matLabel}.`,
   };
 
-  return normalizeExperienceMinutes(exp, ctx.totalMinutes);
+  if (ctx.meetingCount >= 2) {
+    const schedules =
+      Array.isArray(ctx.meetingSchedules) && ctx.meetingSchedules.length >= ctx.meetingCount
+        ? ctx.meetingSchedules.slice(0, ctx.meetingCount)
+        : Array.from({ length: ctx.meetingCount }, (_, idx) => {
+            const perJp = Math.max(1, Math.round(ctx.jpPerMeeting || ctx.jpCount / ctx.meetingCount || 2));
+            const perMin = Math.max(10, Math.round(ctx.minutesPerJp || 40));
+            return {
+              meetingNumber: idx + 1,
+              jp: perJp,
+              minutesPerJp: perMin,
+              targetMinutes: perJp * perMin,
+            };
+          });
+    const meetingExperiences: RpmMeetingExperience[] = schedules.map((sched, idx) => {
+      const mSplit = buildPhaseMinutesSplit(sched.targetMinutes);
+      const mOpen1 = Math.max(4, Math.round(mSplit.memahami * 0.45));
+      const mOpen2 = Math.max(4, mSplit.memahami - mOpen1);
+      const mClose1 = Math.max(4, Math.round(mSplit.merefleksi * 0.55));
+      const mClose2 = Math.max(3, mSplit.merefleksi - mClose1);
+      const focusTp = ctx.tps[idx % Math.max(1, ctx.tps.length)]?.code || tpLabel;
+      const mCore = spec.syntax.map((syntaxLabel, sIdx) => {
+        const share = spec.defaultMinuteShares[sIdx] || 1 / spec.syntax.length;
+        return {
+          id: createSafeId(`stp-p${sched.meetingNumber}`),
+          syntaxLabel,
+          teacherActivity: `Guru memfasilitasi tahap "${syntaxLabel}" pada Pertemuan ${sched.meetingNumber} materi ${matLabel} sesuai target ${sched.targetMinutes} menit (${sched.jp} JP × ${sched.minutesPerJp} menit).`,
+          studentActivity: `Peserta didik melaksanakan tahap "${syntaxLabel}" secara aktif dan kolaboratif pada fokus ${focusTp}.`,
+          mediaResource: `LKPD Pertemuan ${sched.meetingNumber}, buku teks ${ctx.subject}, papan tulis`,
+          durationMinutes: Math.max(5, Math.round(mSplit.mengaplikasi * share)),
+          tpLink: focusTp,
+          assessmentLink: sIdx === spec.syntax.length - 1 ? 'Asesmen Formatif/Sumatif' : 'Observasi Formatif',
+          principleTag:
+            sIdx === 0
+              ? ('Meaningful' as const)
+              : sIdx === spec.syntax.length - 1
+                ? ('Mindful & Joyful' as const)
+                : ('Mindful & Meaningful' as const),
+        };
+      });
+      return {
+        meetingNumber: sched.meetingNumber,
+        title: `${matLabel} — Fokus ${focusTp}`,
+        focusTp,
+        targetMinutes: sched.targetMinutes,
+        memahami: {
+          title: 'Memahami (Pendahuluan)',
+          subtitle: `Kesiapan belajar & apersepsi Pertemuan ${sched.meetingNumber}`,
+          principleFocus: 'Mindful & Meaningful',
+          steps: [
+            {
+              id: createSafeId(`stp-p${sched.meetingNumber}`),
+              syntaxLabel: 'Pembukaan, Doa & Kesiapan Mindful',
+              teacherActivity: `Guru menyapa hangat, memimpin doa, mengecek kehadiran, dan memandu fokus singkat untuk memulai Pertemuan ${sched.meetingNumber}.`,
+              studentActivity: 'Peserta didik menjawab salam, berdoa, dan menyiapkan diri mengikuti pembelajaran.',
+              mediaResource: 'Suasana kelas yang rapi',
+              durationMinutes: mOpen1,
+              tpLink: focusTp,
+              assessmentLink: 'Observasi kesiapan belajar',
+              principleTag: 'Mindful & Joyful',
+            },
+            {
+              id: createSafeId(`stp-p${sched.meetingNumber}`),
+              syntaxLabel: 'Apersepsi & Tujuan Pembelajaran',
+              teacherActivity: `Guru mengaitkan materi pertemuan sebelumnya dengan fokus ${focusTp} (${sched.jp} JP × ${sched.minutesPerJp} mnt) dan menyampaikan tujuan belajar.`,
+              studentActivity: 'Peserta didik menjawab pertanyaan pemantik dan memahami target aktivitas hari ini.',
+              mediaResource: 'Papan tulis / kartu pemantik',
+              durationMinutes: mOpen2,
+              tpLink: focusTp,
+              assessmentLink: 'Asesmen Awal / Diagnostik',
+              principleTag: 'Meaningful',
+            },
+          ],
+        },
+        mengaplikasi: {
+          title: 'Mengaplikasi (Kegiatan Inti)',
+          subtitle: `Sintaks ${spec.label} (Pertemuan ${sched.meetingNumber})`,
+          principleFocus: 'Meaningful & Joyful',
+          steps: mCore,
+        },
+        merefleksi: {
+          title: 'Merefleksi (Penutup)',
+          subtitle: `Simpulan & refleksi Pertemuan ${sched.meetingNumber}`,
+          principleFocus: 'Mindful & Joyful',
+          steps: [
+            {
+              id: createSafeId(`stp-p${sched.meetingNumber}`),
+              syntaxLabel: 'Simpulan & Refleksi Metakognitif',
+              teacherActivity: `Guru memandu simpulan konsep Pertemuan ${sched.meetingNumber} dan refleksi singkat siswa terkait ${focusTp}.`,
+              studentActivity: 'Peserta didik menyimpulkan temuan inti dan menuliskan refleksi pemahaman.',
+              mediaResource: 'Bagian refleksi LKPD / buku catatan',
+              durationMinutes: mClose1,
+              tpLink: focusTp,
+              assessmentLink: 'Refleksi Diri Siswa',
+              principleTag: 'Mindful & Meaningful',
+            },
+            {
+              id: createSafeId(`stp-p${sched.meetingNumber}`),
+              syntaxLabel: 'Apresiasi & Tindak Lanjut',
+              teacherActivity: 'Guru memberi apresiasi, menyampaikan tindak lanjut menuju pertemuan berikutnya, lalu menutup pembelajaran.',
+              studentActivity: 'Peserta didik mencatat tindak lanjut dan menjawab salam penutup.',
+              mediaResource: 'Agenda kelas',
+              durationMinutes: mClose2,
+              tpLink: focusTp,
+              assessmentLink: 'Umpan Balik Apresiatif',
+              principleTag: 'Joyful',
+            },
+          ],
+        },
+      };
+    });
+    const first = meetingExperiences[0];
+    const multiExp: RpmLearningExperience = {
+      memahami: first.memahami,
+      mengaplikasi: first.mengaplikasi,
+      merefleksi: first.merefleksi,
+      meetingExperiences,
+      teacherReflection: exp.teacherReflection,
+      remedialEnrichment: exp.remedialEnrichment,
+    };
+    return normalizeExperienceMinutes(multiExp, ctx.totalMinutes, schedules);
+  }
+
+  return normalizeExperienceMinutes(exp, ctx.totalMinutes, ctx.meetingSchedules);
 }
 
 export function generateAssessmentLocally(ctx: RppModuleGenContext): RpmAssessmentModule {

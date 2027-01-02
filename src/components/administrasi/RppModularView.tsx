@@ -62,6 +62,7 @@ import {
 import { loadLessonPlanFromDrive } from '../../services/googleDriveBackup';
 import {
   buildEmptyExperienceForModel,
+  buildMeetingSchedules,
   computeTotalMinutes,
   createEmptyRpmData,
   detectDefaultMinutesPerJp,
@@ -79,6 +80,7 @@ import {
   normalizeExperienceMinutes,
   pushModuleHistory,
   resolvePhaseFromGradeLevel,
+  summarizeMeetingSchedules,
   syncRpmToFlatLessonPlanFields,
   toFirestoreSafeTableRows,
   type GradeLevel,
@@ -884,13 +886,22 @@ export function RppModularView({
     const design = draft.rpmData?.learningDesign;
     const selectedModel: RpmModelKey = design?.selectedModel || 'PBL';
     const meetingCount = Math.max(1, Math.round(Number(draft.meetingCount) || 1));
-    const minutesPerJp = Math.max(10, Math.round(Number(draft.minutesPerJp) || defaultMinutesPerJp));
-    const jpPerMeeting = Math.max(
+    const fallbackMinPerJp = Math.max(10, Math.round(Number(draft.minutesPerJp) || defaultMinutesPerJp));
+    const fallbackJpPerMeet = Math.max(
       1,
       Math.round(Number(draft.rpmData?.jpPerMeeting) || ((Number(draft.jpCount) || 2) / meetingCount) || 2),
     );
-    const totalJp = Math.max(1, jpPerMeeting * meetingCount);
-    const totalMinutes = computeTotalMinutes(totalJp, minutesPerJp);
+    const meetingSchedules = buildMeetingSchedules(
+      meetingCount,
+      fallbackJpPerMeet,
+      fallbackMinPerJp,
+      draft.rpmData?.meetingSchedules,
+    );
+    const scheduleSummary = summarizeMeetingSchedules(meetingSchedules);
+    const totalJp = scheduleSummary.totalJp;
+    const totalMinutes = scheduleSummary.totalMinutes;
+    const jpPerMeeting = scheduleSummary.avgJpPerMeeting;
+    const minutesPerJp = scheduleSummary.firstMinutesPerJp;
     const stim = draft.rpmData?.stimulus;
     const hasStimulus = Boolean(stim && (stim.title?.trim() || stim.brief?.trim() || stim.content?.trim()));
     return {
@@ -921,6 +932,7 @@ export function RppModularView({
       minutesPerJp,
       totalMinutes,
       meetingCount,
+      ...(meetingCount >= 2 ? { meetingSchedules } : {}),
       meetingLabel: draft.meetingNumber,
       stimulus: hasStimulus && stim
         ? {
@@ -1008,6 +1020,10 @@ export function RppModularView({
             principleFocus: phase?.principleFocus || principleFocus,
             steps: Array.isArray(phase?.steps) ? phase.steps : [],
           });
+          const activeSchedules =
+            Array.isArray(rpmPrev.meetingSchedules) && rpmPrev.meetingSchedules.length >= 2
+              ? rpmPrev.meetingSchedules
+              : undefined;
           const rawMeetings = Array.isArray(e.meetingExperiences) ? e.meetingExperiences : [];
           const meetingExperiences =
             rawMeetings.length >= 2
@@ -1015,14 +1031,17 @@ export function RppModularView({
                   meetingNumber: Math.max(1, Math.round(Number(m?.meetingNumber) || idx + 1)),
                   title: String(m?.title ?? `Pertemuan ${idx + 1}`).trim(),
                   focusTp: String(m?.focusTp ?? '').trim() || undefined,
-                  targetMinutes: Math.max(20, Math.round(Number(m?.targetMinutes) || 0)) || undefined,
+                  targetMinutes:
+                    activeSchedules?.[idx]?.targetMinutes ||
+                    Math.max(20, Math.round(Number(m?.targetMinutes) || 0)) ||
+                    undefined,
                   memahami: ensurePhase(m?.memahami, 'Memahami (Pendahuluan)', 'Menghadirkan kesadaran penuh dan kesiapan belajar', 'Mindful & Meaningful'),
                   mengaplikasi: ensurePhase(m?.mengaplikasi, 'Mengaplikasi (Kegiatan Inti)', 'Penerapan sintaks pembelajaran', 'Meaningful & Joyful'),
                   merefleksi: ensurePhase(m?.merefleksi, 'Merefleksi (Penutup)', 'Penguatan makna dan refleksi diri', 'Mindful & Joyful'),
                 }))
               : undefined;
           const firstMeeting = meetingExperiences?.[0];
-          nextRpm.learningExperience = {
+          const rawExperience: RpmLearningExperience = {
             memahami: firstMeeting
               ? firstMeeting.memahami
               : ensurePhase(e.memahami, 'Memahami (Pendahuluan)', 'Menghadirkan kesadaran penuh dan kesiapan belajar', 'Mindful & Meaningful'),
@@ -1036,6 +1055,11 @@ export function RppModularView({
             teacherReflection: String(e.teacherReflection ?? ''),
             remedialEnrichment: String(e.remedialEnrichment ?? ''),
           };
+          nextRpm.learningExperience = normalizeExperienceMinutes(
+            rawExperience,
+            baseDraft.totalMinutes || 80,
+            activeSchedules,
+          );
         } else if (moduleKey === 'assessment') {
           const a = obj as unknown as Partial<RpmAssessmentModule>;
           nextRpm.assessmentModule = {
@@ -1567,6 +1591,34 @@ export function RppModularView({
     });
   };
 
+  const applyMeetingSchedules = (
+    prev: LessonPlan,
+    schedules: ReturnType<typeof buildMeetingSchedules>,
+  ): LessonPlan => {
+    const summary = summarizeMeetingSchedules(schedules);
+    const nextExp = prev.rpmData?.learningExperience
+      ? normalizeExperienceMinutes(
+          prev.rpmData.learningExperience,
+          summary.totalMinutes,
+          schedules,
+        )
+      : undefined;
+    return {
+      ...prev,
+      meetingCount: summary.meetingCount,
+      jpCount: summary.totalJp,
+      minutesPerJp: summary.firstMinutesPerJp,
+      totalMinutes: summary.totalMinutes,
+      timeAllocation: summary.allocationLabel,
+      rpmData: {
+        ...(prev.rpmData || {}),
+        jpPerMeeting: summary.avgJpPerMeeting,
+        meetingSchedules: summary.meetingCount >= 2 ? schedules : undefined,
+        learningExperience: nextExp,
+      },
+    };
+  };
+
   const handleTimeChange = (jpPerMeeting: number, minutesPerJp: number, meetingCount?: number) => {
     mutateDraft((prev) => {
       const safeMeetings = Math.max(
@@ -1575,27 +1627,72 @@ export function RppModularView({
       );
       const safeJpPerMeeting = Math.max(1, Math.min(20, Math.round(jpPerMeeting) || 1));
       const safeMin = Math.max(10, Math.min(120, Math.round(minutesPerJp) || 40));
-      const totalJp = safeJpPerMeeting * safeMeetings;
-      const total = computeTotalMinutes(totalJp, safeMin);
-      const nextExp = prev.rpmData?.learningExperience
-        ? normalizeExperienceMinutes(prev.rpmData.learningExperience, total)
-        : undefined;
-      return {
-        ...prev,
-        meetingCount: safeMeetings,
-        jpCount: totalJp,
-        minutesPerJp: safeMin,
-        totalMinutes: total,
-        timeAllocation:
-          safeMeetings > 1
-            ? `${totalJp} JP × ${safeMin} mnt (${safeMeetings}×${safeJpPerMeeting} JP, ${total} mnt)`
-            : `${totalJp} JP × ${safeMin} menit (${total} menit)`,
-        rpmData: {
-          ...(prev.rpmData || {}),
-          jpPerMeeting: safeJpPerMeeting,
-          learningExperience: nextExp,
-        },
-      };
+      const prevMeetings = Math.max(1, Math.round(Number(prev.meetingCount) || 1));
+      const schedules = buildMeetingSchedules(
+        safeMeetings,
+        safeJpPerMeeting,
+        safeMin,
+        safeMeetings !== prevMeetings ? prev.rpmData?.meetingSchedules : undefined,
+      );
+      return applyMeetingSchedules(prev, schedules);
+    });
+  };
+
+  const handleMeetingScheduleChange = (
+    meetingIndex: number,
+    patch: { jp?: number; minutesPerJp?: number },
+  ) => {
+    mutateDraft((prev) => {
+      const curMeetings = Math.max(1, Math.round(Number(prev.meetingCount) || 1));
+      const fallbackMin = Math.max(10, Math.round(Number(prev.minutesPerJp) || defaultMinutesPerJp));
+      const fallbackJp = Math.max(
+        1,
+        Math.round(Number(prev.rpmData?.jpPerMeeting) || ((Number(prev.jpCount) || 2) / curMeetings) || 2),
+      );
+      const current = buildMeetingSchedules(
+        curMeetings,
+        fallbackJp,
+        fallbackMin,
+        prev.rpmData?.meetingSchedules,
+      );
+      const updated = current.map((item, idx) => {
+        if (idx !== meetingIndex) return item;
+        const nextJp =
+          patch.jp !== undefined
+            ? Math.max(1, Math.min(20, Math.round(Number(patch.jp) || 1)))
+            : item.jp;
+        const nextMin =
+          patch.minutesPerJp !== undefined
+            ? Math.max(10, Math.min(120, Math.round(Number(patch.minutesPerJp) || fallbackMin)))
+            : item.minutesPerJp;
+        return {
+          ...item,
+          jp: nextJp,
+          minutesPerJp: nextMin,
+          targetMinutes: computeTotalMinutes(nextJp, nextMin),
+        };
+      });
+      return applyMeetingSchedules(prev, updated);
+    });
+  };
+
+  const handleApplyUniformMeetingSchedule = () => {
+    mutateDraft((prev) => {
+      const curMeetings = Math.max(1, Math.round(Number(prev.meetingCount) || 1));
+      const fallbackMin = Math.max(10, Math.round(Number(prev.minutesPerJp) || defaultMinutesPerJp));
+      const fallbackJp = Math.max(
+        1,
+        Math.round(Number(prev.rpmData?.jpPerMeeting) || ((Number(prev.jpCount) || 2) / curMeetings) || 2),
+      );
+      const current = buildMeetingSchedules(
+        curMeetings,
+        fallbackJp,
+        fallbackMin,
+        prev.rpmData?.meetingSchedules,
+      );
+      const first = current[0];
+      const uniform = buildMeetingSchedules(curMeetings, first.jp, first.minutesPerJp);
+      return applyMeetingSchedules(prev, uniform);
     });
   };
 
@@ -2742,57 +2839,184 @@ export function RppModularView({
               1,
               Math.round(Number(draft.rpmData?.jpPerMeeting) || ((Number(draft.jpCount) || 2) / curMeetings) || 2),
             );
-            const curTotalJp = curJpPerMeeting * curMeetings;
-            const curTotalMin = computeTotalMinutes(curTotalJp, curMinPerJp);
-            const curMinPerMeeting = curJpPerMeeting * curMinPerJp;
+            const schedules = buildMeetingSchedules(
+              curMeetings,
+              curJpPerMeeting,
+              curMinPerJp,
+              draft.rpmData?.meetingSchedules,
+            );
+            const summary = summarizeMeetingSchedules(schedules);
             return (
-              <div className="space-y-2.5">
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-                  <label className="space-y-1">
-                    <span className="font-semibold text-slate-700">JP per Pertemuan</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={20}
-                      value={curJpPerMeeting}
-                      onChange={(e) => handleTimeChange(Number(e.target.value), curMinPerJp, curMeetings)}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="font-semibold text-slate-700">Jumlah Pertemuan</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={20}
-                      value={curMeetings}
-                      onChange={(e) => handleTimeChange(curJpPerMeeting, curMinPerJp, Number(e.target.value))}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="font-semibold text-slate-700">Menit per JP</span>
-                    <input
-                      type="number"
-                      min={10}
-                      max={120}
-                      value={curMinPerJp}
-                      onChange={(e) => handleTimeChange(curJpPerMeeting, Number(e.target.value), curMeetings)}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="font-semibold text-slate-700">Total JP &amp; Menit (Otomatis)</span>
-                    <input
-                      type="text"
-                      readOnly
-                      value={`${curTotalJp} JP · ${curTotalMin} menit`}
-                      className="w-full px-3 py-2 border border-emerald-200 bg-emerald-50 text-emerald-900 font-bold rounded-lg"
-                    />
-                  </label>
-                </div>
+              <div className="space-y-3">
+                {curMeetings === 1 ? (
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                    <label className="space-y-1">
+                      <span className="font-semibold text-slate-700">Jumlah Pertemuan</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={20}
+                        value={curMeetings}
+                        onChange={(e) => handleTimeChange(curJpPerMeeting, curMinPerJp, Number(e.target.value))}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-semibold text-slate-700">JP per Pertemuan</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={20}
+                        value={schedules[0].jp}
+                        onChange={(e) => handleTimeChange(Number(e.target.value), schedules[0].minutesPerJp, 1)}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-semibold text-slate-700">Menit per JP</span>
+                      <input
+                        type="number"
+                        min={10}
+                        max={120}
+                        value={schedules[0].minutesPerJp}
+                        onChange={(e) => handleTimeChange(schedules[0].jp, Number(e.target.value), 1)}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-semibold text-slate-700">Total JP &amp; Menit (Otomatis)</span>
+                      <input
+                        type="text"
+                        readOnly
+                        value={`${summary.totalJp} JP · ${summary.totalMinutes} menit`}
+                        className="w-full px-3 py-2 border border-emerald-200 bg-emerald-50 text-emerald-900 font-bold rounded-lg"
+                      />
+                    </label>
+                  </div>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                      <label className="space-y-1">
+                        <span className="font-semibold text-slate-700">Jumlah Pertemuan</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={20}
+                          value={curMeetings}
+                          onChange={(e) => handleTimeChange(schedules[0].jp, schedules[0].minutesPerJp, Number(e.target.value))}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="font-semibold text-slate-700">Total JP (Otomatis)</span>
+                        <input
+                          type="text"
+                          readOnly
+                          value={`${summary.totalJp} JP`}
+                          className="w-full px-3 py-2 border border-emerald-200 bg-emerald-50 text-emerald-900 font-bold rounded-lg"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="font-semibold text-slate-700">Total Menit (Otomatis)</span>
+                        <input
+                          type="text"
+                          readOnly
+                          value={`${summary.totalMinutes} menit`}
+                          className="w-full px-3 py-2 border border-emerald-200 bg-emerald-50 text-emerald-900 font-bold rounded-lg"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5 space-y-2.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="font-bold text-indigo-950">
+                            Rincian JP &amp; Menit per Pertemuan ({curMeetings} Pertemuan)
+                          </p>
+                          <p className="text-[11px] text-indigo-800/80">
+                            Atur JP dan menit tiap pertemuan secara fleksibel. Total &amp; pengaturan Pengalaman Belajar ikut berubah otomatis.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleApplyUniformMeetingSchedule}
+                          className="px-2.5 py-1.5 rounded-lg bg-white border border-indigo-200 text-indigo-700 text-[11px] font-semibold hover:bg-indigo-100/60 cursor-pointer shrink-0"
+                        >
+                          Samakan Semua (= Pertemuan 1)
+                        </button>
+                      </div>
+
+                      <div className="space-y-2">
+                        {schedules.map((item, idx) => (
+                          <div
+                            key={item.meetingNumber}
+                            className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end bg-white border border-indigo-100 rounded-xl p-2.5"
+                          >
+                            <div className="sm:col-span-3 flex items-center sm:pb-2">
+                              <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-bold">
+                                Pertemuan {item.meetingNumber}
+                              </span>
+                            </div>
+                            <label className="sm:col-span-3 space-y-1">
+                              <span className="font-semibold text-slate-700">JP per Pertemuan</span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={20}
+                                value={item.jp}
+                                onChange={(e) =>
+                                  handleMeetingScheduleChange(idx, { jp: Number(e.target.value) })
+                                }
+                                className="w-full px-3 py-1.5 border border-slate-200 rounded-lg"
+                              />
+                            </label>
+                            <label className="sm:col-span-3 space-y-1">
+                              <span className="font-semibold text-slate-700">Menit per JP</span>
+                              <input
+                                type="number"
+                                min={10}
+                                max={120}
+                                value={item.minutesPerJp}
+                                onChange={(e) =>
+                                  handleMeetingScheduleChange(idx, { minutesPerJp: Number(e.target.value) })
+                                }
+                                className="w-full px-3 py-1.5 border border-slate-200 rounded-lg"
+                              />
+                            </label>
+                            <label className="sm:col-span-3 space-y-1">
+                              <span className="font-semibold text-slate-700">Durasi (Otomatis)</span>
+                              <input
+                                type="text"
+                                readOnly
+                                value={`${item.targetMinutes} menit`}
+                                className="w-full px-3 py-1.5 border border-emerald-200 bg-emerald-50 text-emerald-900 font-bold rounded-lg"
+                              />
+                            </label>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
                 <p className="text-[11px] bg-emerald-50/70 border border-emerald-200 text-emerald-900 rounded-lg px-3 py-2">
-                  Perhitungan otomatis: <strong>{curJpPerMeeting} JP/pertemuan × {curMeetings} pertemuan = {curTotalJp} JP</strong> ({curTotalMin} menit total · {curMinPerMeeting} menit/pertemuan). Seluruh proses AI pada tahap berikutnya akan membagi materi dan aktivitas untuk <strong>{curMeetings} pertemuan</strong>.
+                  Perhitungan otomatis:{' '}
+                  {curMeetings === 1 ? (
+                    <>
+                      <strong>
+                        {summary.totalJp} JP × {summary.firstMinutesPerJp} menit = {summary.totalMinutes} menit
+                      </strong>
+                      .
+                    </>
+                  ) : (
+                    <>
+                      <strong>
+                        {schedules
+                          .map((s) => `P${s.meetingNumber} (${s.jp} JP × ${s.minutesPerJp} mnt = ${s.targetMinutes} mnt)`)
+                          .join(' + ')}
+                      </strong>{' '}
+                      → Total <strong>{summary.totalJp} JP ({summary.totalMinutes} menit)</strong>. Pengaturan durasi tiap pertemuan terkoneksi otomatis ke Pengalaman Belajar RPM/RPP.
+                    </>
+                  )}
                 </p>
               </div>
             );
@@ -3023,6 +3247,16 @@ export function RppModularView({
         <ExperienceStagePanel
           experience={draft.rpmData?.learningExperience}
           totalMinutes={draft.totalMinutes || computeTotalMinutes(draft.jpCount || 2, draft.minutesPerJp || defaultMinutesPerJp)}
+          meetingSchedules={
+            Math.max(1, Math.round(Number(draft.meetingCount) || 1)) >= 2
+              ? buildMeetingSchedules(
+                  Math.max(1, Math.round(Number(draft.meetingCount) || 1)),
+                  Math.max(1, Math.round(Number(draft.rpmData?.jpPerMeeting) || ((Number(draft.jpCount) || 2) / Math.max(1, Math.round(Number(draft.meetingCount) || 1))) || 2)),
+                  Math.max(10, Math.round(Number(draft.minutesPerJp) || defaultMinutesPerJp)),
+                  draft.rpmData?.meetingSchedules,
+                )
+              : undefined
+          }
           selectedModelLabel={selectedModelKey === 'Lainnya' ? design?.customModelName || 'Model Kustom' : modelSpec.label}
           onChange={(next) => mutateDraft((p) => ({ ...p, rpmData: { ...(p.rpmData || {}), learningExperience: next } }))}
           stage={{

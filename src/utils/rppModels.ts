@@ -7,6 +7,7 @@ import type {
   RpmActivityStep,
   RpmAtpLink,
   RpmLearningExperience,
+  RpmMeetingScheduleItem,
   RpmModularData,
   RpmModuleHistoryEntry,
   RpmModuleKey,
@@ -260,6 +261,96 @@ export function computeTotalMinutes(jpCount: number, minutesPerJp: number): numb
   return jp * mins;
 }
 
+export function buildMeetingSchedules(
+  meetingCount: number,
+  fallbackJp: number,
+  fallbackMinutesPerJp: number,
+  existing?: RpmMeetingScheduleItem[],
+): RpmMeetingScheduleItem[] {
+  const safeCount = Math.max(1, Math.min(20, Math.round(Number(meetingCount) || 1)));
+  const safeFallbackJp = Math.max(1, Math.min(20, Math.round(Number(fallbackJp) || 2)));
+  const safeFallbackMin = Math.max(10, Math.min(120, Math.round(Number(fallbackMinutesPerJp) || 40)));
+  const prevList = Array.isArray(existing) ? existing : [];
+
+  const result: RpmMeetingScheduleItem[] = [];
+  for (let i = 0; i < safeCount; i += 1) {
+    const prev = prevList[i];
+    const last = result.length > 0 ? result[result.length - 1] : undefined;
+    const jp = Math.max(
+      1,
+      Math.min(20, Math.round(Number(prev?.jp) || last?.jp || safeFallbackJp)),
+    );
+    const minutesPerJp = Math.max(
+      10,
+      Math.min(120, Math.round(Number(prev?.minutesPerJp) || last?.minutesPerJp || safeFallbackMin)),
+    );
+    result.push({
+      meetingNumber: i + 1,
+      jp,
+      minutesPerJp,
+      targetMinutes: computeTotalMinutes(jp, minutesPerJp),
+    });
+  }
+  return result;
+}
+
+export interface MeetingScheduleSummary {
+  meetingCount: number;
+  totalJp: number;
+  totalMinutes: number;
+  allSameJp: boolean;
+  allSameMinutes: boolean;
+  firstJp: number;
+  firstMinutesPerJp: number;
+  avgJpPerMeeting: number;
+  allocationLabel: string;
+}
+
+export function summarizeMeetingSchedules(
+  schedules: RpmMeetingScheduleItem[],
+): MeetingScheduleSummary {
+  const safeList =
+    Array.isArray(schedules) && schedules.length > 0
+      ? schedules
+      : buildMeetingSchedules(1, 2, 40);
+  const meetingCount = safeList.length;
+  const totalJp = safeList.reduce((acc, s) => acc + Math.max(1, Math.round(Number(s.jp) || 1)), 0);
+  const totalMinutes = safeList.reduce(
+    (acc, s) => acc + Math.max(10, Math.round(Number(s.targetMinutes) || computeTotalMinutes(s.jp, s.minutesPerJp))),
+    0,
+  );
+  const firstJp = safeList[0].jp;
+  const firstMinutesPerJp = safeList[0].minutesPerJp;
+  const allSameJp = safeList.every((s) => s.jp === firstJp);
+  const allSameMinutes = safeList.every((s) => s.minutesPerJp === firstMinutesPerJp);
+  const avgJpPerMeeting = Math.max(1, Math.round(totalJp / meetingCount));
+
+  let allocationLabel = '';
+  if (meetingCount === 1) {
+    allocationLabel = `${totalJp} JP × ${firstMinutesPerJp} menit (${totalMinutes} menit)`;
+  } else if (allSameJp && allSameMinutes) {
+    allocationLabel = `${totalJp} JP × ${firstMinutesPerJp} mnt (${meetingCount}×${firstJp} JP, ${totalMinutes} mnt)`;
+  } else {
+    const detail = allSameMinutes
+      ? safeList.map((s) => `P${s.meetingNumber}:${s.jp}JP`).join(', ')
+      : safeList.map((s) => `P${s.meetingNumber}:${s.jp}×${s.minutesPerJp}m`).join(', ');
+    const full = `${totalJp} JP (${detail}; ${totalMinutes} mnt)`;
+    allocationLabel = full.length <= 80 ? full : `${totalJp} JP (${meetingCount} pertemuan; ${totalMinutes} mnt)`;
+  }
+
+  return {
+    meetingCount,
+    totalJp,
+    totalMinutes,
+    allSameJp,
+    allSameMinutes,
+    firstJp,
+    firstMinutesPerJp,
+    avgJpPerMeeting,
+    allocationLabel,
+  };
+}
+
 export interface TimeBalanceSummary {
   memahamiMinutes: number;
   mengaplikasiMinutes: number;
@@ -268,11 +359,13 @@ export interface TimeBalanceSummary {
   targetMinutes: number;
   diffMinutes: number;
   isBalanced: boolean;
+  allMeetingsBalanced: boolean;
 }
 
 export function computeTimeBalance(
   exp: RpmLearningExperience | undefined,
   targetMinutes: number,
+  meetingSchedules?: RpmMeetingScheduleItem[],
 ): TimeBalanceSummary {
   const sum = (steps?: RpmActivityStep[]) =>
     (steps || []).reduce((acc, s) => acc + Math.max(0, Math.round(Number(s.durationMinutes) || 0)), 0);
@@ -290,8 +383,27 @@ export function computeTimeBalance(
       ? meetings.reduce((acc, m) => acc + sum(m.merefleksi?.steps), 0)
       : sum(exp?.merefleksi?.steps);
   const usedMinutes = memahamiMinutes + mengaplikasiMinutes + merefleksiMinutes;
-  const target = Math.max(0, Math.round(Number(targetMinutes) || 0));
+
+  const scheduleTargetSum =
+    Array.isArray(meetingSchedules) && meetingSchedules.length >= 2
+      ? meetingSchedules.reduce((acc, s) => acc + Math.max(0, Math.round(Number(s.targetMinutes) || 0)), 0)
+      : 0;
+  const target = scheduleTargetSum > 0 ? scheduleTargetSum : Math.max(0, Math.round(Number(targetMinutes) || 0));
   const diffMinutes = usedMinutes - target;
+
+  let allMeetingsBalanced = true;
+  if (meetings.length >= 2) {
+    const perMeetingDefault = Math.round(target / meetings.length);
+    allMeetingsBalanced = meetings.every((m, idx) => {
+      const mUsed = sum(m.memahami?.steps) + sum(m.mengaplikasi?.steps) + sum(m.merefleksi?.steps);
+      const mTarget = Math.max(
+        0,
+        Math.round(Number(meetingSchedules?.[idx]?.targetMinutes ?? m.targetMinutes ?? perMeetingDefault) || 0),
+      );
+      return mTarget > 0 && mUsed === mTarget;
+    });
+  }
+
   return {
     memahamiMinutes,
     mengaplikasiMinutes,
@@ -299,7 +411,8 @@ export function computeTimeBalance(
     usedMinutes,
     targetMinutes: target,
     diffMinutes,
-    isBalanced: target > 0 && diffMinutes === 0,
+    isBalanced: target > 0 && diffMinutes === 0 && allMeetingsBalanced,
+    allMeetingsBalanced,
   };
 }
 
@@ -366,12 +479,21 @@ function normalizePhaseSetMinutes(
 export function normalizeExperienceMinutes(
   exp: RpmLearningExperience,
   targetMinutes: number,
+  meetingSchedules?: RpmMeetingScheduleItem[],
 ): RpmLearningExperience {
   const meetings = Array.isArray(exp.meetingExperiences) ? exp.meetingExperiences : [];
   if (meetings.length >= 2) {
     const perMeetingDefault = Math.max(20, Math.round((Number(targetMinutes) || 80) / meetings.length));
-    const normalizedMeetings = meetings.map((m) => {
-      const mTarget = Math.max(20, Math.round(Number(m.targetMinutes) || perMeetingDefault));
+    const normalizedMeetings = meetings.map((m, idx) => {
+      const schedTarget = Number(meetingSchedules?.[idx]?.targetMinutes);
+      const mTarget = Math.max(
+        20,
+        Math.round(
+          (Number.isFinite(schedTarget) && schedTarget > 0 ? schedTarget : 0) ||
+            Number(m.targetMinutes) ||
+            perMeetingDefault,
+        ),
+      );
       const normalized = normalizePhaseSetMinutes(m, mTarget);
       return {
         ...m,
@@ -388,7 +510,11 @@ export function normalizeExperienceMinutes(
       meetingExperiences: normalizedMeetings,
     };
   }
-  const normalized = normalizePhaseSetMinutes(exp, targetMinutes);
+  const singleTarget =
+    Array.isArray(meetingSchedules) && meetingSchedules.length === 1 && meetingSchedules[0].targetMinutes > 0
+      ? meetingSchedules[0].targetMinutes
+      : targetMinutes;
+  const normalized = normalizePhaseSetMinutes(exp, singleTarget);
   return {
     ...exp,
     ...normalized,
@@ -757,11 +883,18 @@ export function syncRpmToFlatLessonPlanFields(plan: LessonPlan): LessonPlan {
   const lkpd = rpm.lkpd;
   const rubric = rpm.rubric;
 
-  const totalMins = computeTotalMinutes(plan.jpCount || 0, plan.minutesPerJp || 0);
   const meetings = Math.max(1, Math.round(Number(plan.meetingCount) || 1));
+  const hasSchedules = Array.isArray(rpm.meetingSchedules) && rpm.meetingSchedules.length >= 2;
+  const scheduleSummary = hasSchedules
+    ? summarizeMeetingSchedules(rpm.meetingSchedules!)
+    : null;
+  const totalMins = scheduleSummary
+    ? scheduleSummary.totalMinutes
+    : computeTotalMinutes(plan.jpCount || 0, plan.minutesPerJp || 0);
   const jpPerMeet = Math.max(1, Math.round(Number(rpm.jpPerMeeting) || (plan.jpCount ? plan.jpCount / meetings : 0)));
-  const timeAllocation =
-    plan.jpCount && plan.minutesPerJp
+  const timeAllocation = scheduleSummary
+    ? scheduleSummary.allocationLabel
+    : plan.jpCount && plan.minutesPerJp
       ? meetings > 1
         ? `${plan.jpCount} JP × ${plan.minutesPerJp} mnt (${meetings}×${jpPerMeet} JP, ${totalMins} mnt)`
         : `${plan.jpCount} JP × ${plan.minutesPerJp} menit (${totalMins} menit)`

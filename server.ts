@@ -4180,9 +4180,28 @@ async function startServer() {
       1,
       Math.min(20, Math.round(Number(ctx.jpPerMeeting) || ((Number(ctx.jpCount) || 2) / meetingCount) || 2)),
     );
-    const totalJp = Math.max(1, Math.round(Number(ctx.jpCount) || jpPerMeeting * meetingCount));
-    const totalMinutes = Math.max(20, Math.min(4000, Math.round(Number(ctx.totalMinutes) || totalJp * minutesPerJp)));
+    const rawSchedules = Array.isArray(ctx.meetingSchedules) ? ctx.meetingSchedules : [];
+    const meetingSchedules =
+      meetingCount > 1
+        ? Array.from({ length: meetingCount }, (_, idx) => {
+            const o = (rawSchedules[idx] || {}) as Record<string, unknown>;
+            const jp = Math.max(1, Math.min(20, Math.round(Number(o.jp) || jpPerMeeting)));
+            const mPerJp = Math.max(10, Math.min(120, Math.round(Number(o.minutesPerJp) || minutesPerJp)));
+            return { meetingNumber: idx + 1, jp, minutesPerJp: mPerJp, targetMinutes: jp * mPerJp };
+          })
+        : null;
+    const totalJp = meetingSchedules
+      ? meetingSchedules.reduce((acc, s) => acc + s.jp, 0)
+      : Math.max(1, Math.round(Number(ctx.jpCount) || jpPerMeeting * meetingCount));
+    const totalMinutes = meetingSchedules
+      ? meetingSchedules.reduce((acc, s) => acc + s.targetMinutes, 0)
+      : Math.max(20, Math.min(4000, Math.round(Number(ctx.totalMinutes) || totalJp * minutesPerJp)));
     const minutesPerMeeting = jpPerMeeting * minutesPerJp;
+    const scheduleBreakdownText = meetingSchedules
+      ? meetingSchedules
+          .map((s) => `Pertemuan ${s.meetingNumber}: ${s.jp} JP × ${s.minutesPerJp} menit = ${s.targetMinutes} menit`)
+          .join('; ')
+      : '';
     const rawStimulus = (ctx.stimulus && typeof ctx.stimulus === 'object')
       ? (ctx.stimulus as Record<string, unknown>)
       : null;
@@ -4230,7 +4249,7 @@ async function startServer() {
     startTpAtpJob(res, async (ai) => {
       const meetingRule =
         meetingCount > 1
-          ? `ATURAN PERTEMUAN (${meetingCount} PERTEMUAN — WAJIB DIPISAH UTUH): Seluruh TP diajarkan dalam ${meetingCount} pertemuan (${jpPerMeeting} JP/pertemuan × ${minutesPerJp} menit = ${minutesPerMeeting} menit per pertemuan; total ${totalJp} JP = ${totalMinutes} menit). Setiap pertemuan WAJIB berdiri sendiri secara lengkap dan TIDAK BOLEH dicampur antara pertemuan ke-1, ke-2, dst.`
+          ? `ATURAN PERTEMUAN (${meetingCount} PERTEMUAN — WAJIB DIPISAH UTUH): Seluruh TP diajarkan dalam ${meetingCount} pertemuan (${scheduleBreakdownText}; total ${totalJp} JP = ${totalMinutes} menit). Setiap pertemuan WAJIB berdiri sendiri secara lengkap dan TIDAK BOLEH dicampur antara pertemuan ke-1, ke-2, dst.`
           : `ATURAN PERTEMUAN: 1 kali pertemuan (${jpPerMeeting} JP × ${minutesPerJp} menit = ${totalMinutes} menit).`;
 
       const atpRule = atpSteps.length > 0
@@ -4279,13 +4298,13 @@ async function startServer() {
           stimulusRule,
           meetingCount > 1
             ? `ATURAN PEMISAHAN PERTEMUAN (WAJIB):
-- Selesaikan dulu seluruh rangkaian Pertemuan 1 (\`memahami\` → \`mengaplikasi\` → \`merefleksi\` sampai tuntas, total TEPAT ${minutesPerMeeting} menit), BARU kemudian objek Pertemuan 2 (\`memahami\` → \`mengaplikasi\` → \`merefleksi\` sampai tuntas, total TEPAT ${minutesPerMeeting} menit), dst.
+- Selesaikan dulu seluruh rangkaian tiap pertemuan (\`memahami\` → \`mengaplikasi\` → \`merefleksi\` sampai tuntas sesuai durasi masing-masing: ${scheduleBreakdownText}).
 - DILARANG mencampur langkah Pertemuan 1 dan Pertemuan 2 dalam satu fase/tabel.
 - Isi \`title\` (fokus materi pertemuan tersebut) dan \`focusTp\` (kode TP yang disasar pertemuan tersebut).
 - Pada setiap pertemuan, fase \`mengaplikasi\` mengikuti sintaks model "${selectedModel === 'Lainnya' ? customModelName || 'Model Kustom' : selectedModel}" yang relevan untuk pertemuan itu (boleh menyelesaikan siklus sintaks penuh tiap pertemuan dengan pendalaman bertahap, atau membagi sintaks logis tanpa membingungkan guru).`
             : `ATURAN SINTAKS: Fase \`mengaplikasi\` WAJIB mengikuti urutan sintaks model "${selectedModel === 'Lainnya' ? customModelName || 'Model Kustom' : selectedModel}" yang diberikan di \`modelSyntax\` secara PERSIS (satu step per sintaks).`,
           meetingCount > 1
-            ? `ATURAN WAKTU: Di SETIAP objek pertemuan dalam \`meetingExperiences\`, jumlah \`durationMinutes\` dari \`memahami\` + \`mengaplikasi\` + \`merefleksi\` HARUS tepat ${minutesPerMeeting} menit.`
+            ? `ATURAN WAKTU: Di SETIAP objek pertemuan dalam \`meetingExperiences\`, jumlah \`durationMinutes\` dari \`memahami\` + \`mengaplikasi\` + \`merefleksi\` HARUS tepat sesuai jadwalnya (${scheduleBreakdownText}).`
             : `ATURAN WAKTU: Total \`durationMinutes\` seluruh step di \`memahami\` + \`mengaplikasi\` + \`merefleksi\` HARUS tepat sama dengan ${totalMinutes} menit.`,
           'ATURAN KUALITAS:',
           '- Tulis `teacherActivity` dan `studentActivity` secara konkret dan operasional (sebut topik materi dan aksi nyata, bukan kalimat klise/generik) serta selaraskan urutan tahapan dengan `atpSteps` terpilih.',
@@ -4527,12 +4546,13 @@ async function startServer() {
           const rawMeetings = parsed.meetingExperiences.slice(0, meetingCount) as Array<Record<string, unknown>>;
           const meetingExperiences = rawMeetings.map((m, idx) => {
             const mNum = Math.max(1, Math.round(Number(m?.meetingNumber) || idx + 1));
-            const blocks = buildPhaseBlockSet(m || {}, `-p${mNum}`, minutesPerMeeting);
+            const mTarget = meetingSchedules?.[idx]?.targetMinutes || minutesPerMeeting;
+            const blocks = buildPhaseBlockSet(m || {}, `-p${mNum}`, mTarget);
             return {
               meetingNumber: mNum,
               title: String(m?.title ?? `Pertemuan ${mNum}`).trim(),
               focusTp: String(m?.focusTp ?? tps[0]?.code ?? 'TP').trim(),
-              targetMinutes: minutesPerMeeting,
+              targetMinutes: mTarget,
               ...blocks,
             };
           });
