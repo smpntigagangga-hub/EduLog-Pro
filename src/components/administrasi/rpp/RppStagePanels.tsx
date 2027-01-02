@@ -777,13 +777,35 @@ export function AssessmentStagePanel({
   );
 }
 
+const LKPD_APPROACH_OPTIONS = [
+  'Investigasi dan Pengamatan',
+  'Eksperimen dan Praktik',
+  'Problem Based Learning',
+  'Project Based Learning',
+  'Studi Kasus',
+  'Analisis Teks dan Informasi',
+  'Simulasi dan Permainan Edukatif',
+  'Diskusi dan Kolaborasi',
+  'Kreasi Produk atau Karya',
+];
+
 export function LkpdStagePanel({
   lkpd,
   onChange,
+  teacherBrief = '',
+  onTeacherBriefChange,
+  preferredApproach = '',
+  onPreferredApproachChange,
+  targetMinutes,
   stage,
 }: {
   lkpd?: RpmLkpdModule;
   onChange: (next: RpmLkpdModule) => void;
+  teacherBrief?: string;
+  onTeacherBriefChange?: (value: string) => void;
+  preferredApproach?: string;
+  onPreferredApproachChange?: (value: string) => void;
+  targetMinutes?: number;
   stage: CommonStageProps;
 }) {
   const list: RpmLkpdModule[] =
@@ -793,6 +815,7 @@ export function LkpdStagePanel({
         ? [lkpd]
         : [];
   const isMulti = list.length >= 2;
+  const [openChecklistIdx, setOpenChecklistIdx] = useState<number | null>(null);
 
   const updateItem = (idx: number, patch: Partial<RpmLkpdModule>) => {
     if (!lkpd) return;
@@ -809,8 +832,8 @@ export function LkpdStagePanel({
       title="LKPD (Lembar Kerja Peserta Didik)"
       subtitle={
         isMulti
-          ? `${list.length} LKPD terpisah per pertemuan dengan format aktivitas kreatif & bervariasi`
-          : 'Format aktivitas variatif & kontekstual (tidak monoton jawab soal / isi tabel)'
+          ? `${list.length} LKPD adaptif & mendalam terpisah per pertemuan (bukan template monoton)`
+          : 'Adaptif, kontekstual, mendalam, dan diselaraskan dengan seluruh data RPP/RPM'
       }
       hasContent={Boolean(list.some((item) => item.title && item.tasks?.length))}
       isGenerating={stage.isGenerating}
@@ -825,19 +848,75 @@ export function LkpdStagePanel({
       lastEngine={stage.lastEngine}
       lastUpdatedAt={stage.lastUpdatedAt}
     >
+      {/* Pengaturan Generator LKPD Adaptif (Opsional) */}
+      {(onTeacherBriefChange || onPreferredApproachChange) && (
+        <div className="mb-4 rounded-xl border border-indigo-200 bg-indigo-50/50 p-3.5 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="font-bold text-indigo-950">Pengaturan Generator LKPD Adaptif (Opsional)</p>
+              <p className="text-[11px] text-indigo-800/80">
+                AI menganalisis CP, TP, ATP, desain, pengalaman belajar, asesmen, stimulus, dan alokasi waktu{targetMinutes ? ` (${targetMinutes} menit)` : ''} lalu menyesuaikan aktivitas secara mendalam.
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Pendekatan Aktivitas</label>
+              <select
+                value={preferredApproach}
+                onChange={(e) => onPreferredApproachChange?.(e.target.value)}
+                className="w-full rounded-lg border border-indigo-200 bg-white px-2.5 py-2 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+              >
+                <option value="">Otomatis AI (Adaptif sesuai TP &amp; materi)</option>
+                {LKPD_APPROACH_OPTIONS.map((opt) => (
+                  <option key={opt} value={opt}>{opt}</option>
+                ))}
+              </select>
+            </div>
+            <div className="md:col-span-2">
+              <label className="block font-semibold text-slate-700 mb-1">
+                Arahan / Spesifikasi Tambahan Guru
+              </label>
+              <textarea
+                rows={2}
+                value={teacherBrief}
+                onChange={(e) => onTeacherBriefChange?.(e.target.value)}
+                placeholder="Contoh: Gunakan kasus sampah plastik di kantin sekolah, alat sederhana tanpa internet, produk akhir berupa poster ajakan 1 halaman, beri bantuan kerangka kalimat bagi siswa yang masih berkembang."
+                className="w-full rounded-lg border border-indigo-200 bg-white px-2.5 py-2 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
       {list.length === 0 ? (
         <div className="text-center py-8 text-sm text-slate-500">
-          Klik <strong>Generate dengan AI</strong> untuk menyusun LKPD variatif siap cetak (terpisah per pertemuan bila lebih dari 1 pertemuan).
+          Klik <strong>Generate dengan AI</strong> untuk menyusun LKPD adaptif, kontekstual, mendalam, dan siap cetak (terpisah per pertemuan bila lebih dari 1 pertemuan).
         </div>
       ) : (
         <div className="space-y-6 text-xs sm:text-sm">
           {list.map((item, itemIdx) => (
             <div key={itemIdx} className="border-2 border-slate-300 rounded-2xl p-4 sm:p-5 bg-white space-y-3 shadow-xs">
               <div className="text-center border-b border-slate-200 pb-3 space-y-1.5">
-                <div className="flex flex-wrap items-center justify-center gap-2">
+                <div className="flex flex-wrap items-center justify-center gap-1.5">
                   <span className="px-2.5 py-0.5 rounded-md bg-indigo-600 text-white text-[11px] font-bold uppercase tracking-wide">
-                    LKPD
+                    LKPD{item.meetingNumber ? ` · Pertemuan ${item.meetingNumber}` : ''}
                   </span>
+                  {item.approach && (
+                    <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10.5px] font-semibold">
+                      {item.approach}
+                    </span>
+                  )}
+                  {item.activityFormat && (
+                    <span className="px-2 py-0.5 rounded-md bg-violet-100 text-violet-800 border border-violet-200 text-[10.5px] font-semibold">
+                      {item.activityFormat}
+                    </span>
+                  )}
+                  {item.estimatedMinutes ? (
+                    <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 border border-amber-200 text-[10.5px] font-semibold">
+                      ±{item.estimatedMinutes} menit
+                    </span>
+                  ) : null}
                 </div>
                 {stage.isEditing ? (
                   <input
@@ -850,13 +929,22 @@ export function LkpdStagePanel({
                   <h4 className="text-base font-bold text-slate-900">{item.title}</h4>
                 )}
                 {stage.isEditing ? (
-                  <input
-                    type="text"
-                    value={item.activityFormat || ''}
-                    onChange={(e) => updateItem(itemIdx, { activityFormat: e.target.value })}
-                    placeholder="Format aktivitas (mis. Peta Konsep Visual, Roleplay, Poster...)"
-                    className="w-full text-center text-xs p-1 border border-violet-200 rounded-lg"
-                  />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={item.approach || ''}
+                      onChange={(e) => updateItem(itemIdx, { approach: e.target.value })}
+                      placeholder="Pendekatan (mis. Studi Kasus, Investigasi...)"
+                      className="w-full text-center text-xs p-1 border border-emerald-200 rounded-lg"
+                    />
+                    <input
+                      type="text"
+                      value={item.activityFormat || ''}
+                      onChange={(e) => updateItem(itemIdx, { activityFormat: e.target.value })}
+                      placeholder="Format aktivitas (mis. Peta Konsep Visual, Roleplay...)"
+                      className="w-full text-center text-xs p-1 border border-violet-200 rounded-lg"
+                    />
+                  </div>
                 ) : (
                   <p className="text-xs text-slate-500">{item.subtitle}</p>
                 )}
@@ -940,24 +1028,61 @@ export function LkpdStagePanel({
               </div>
 
               <div className="text-xs space-y-2">
-                <p className="font-semibold text-slate-800">Tantangan / Aktivitas Peserta Didik</p>
+                <p className="font-semibold text-slate-800">Tantangan / Aktivitas Peserta Didik (Bertahap &amp; Mendalam)</p>
                 {(item.tasks || []).map((t, idx) => (
-                  <div key={idx} className="border border-slate-200 rounded-lg p-2.5 bg-slate-50/40">
+                  <div key={idx} className="border border-slate-200 rounded-lg p-3 bg-slate-50/40 space-y-1.5">
+                    {t.cognitiveLevel && !stage.isEditing && (
+                      <span className="inline-block px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-bold">
+                        {t.cognitiveLevel}
+                      </span>
+                    )}
                     {stage.isEditing ? (
-                      <textarea
-                        rows={2}
-                        value={t.prompt}
-                        onChange={(e) => {
-                          const nextTasks = [...item.tasks];
-                          nextTasks[idx] = { ...nextTasks[idx], prompt: e.target.value };
-                          updateItem(itemIdx, { tasks: nextTasks });
-                        }}
-                        className="w-full p-1.5 border border-slate-200 rounded bg-white"
-                      />
+                      <div className="space-y-1.5">
+                        <input
+                          type="text"
+                          value={t.cognitiveLevel || ''}
+                          onChange={(e) => {
+                            const nextTasks = [...item.tasks];
+                            nextTasks[idx] = { ...nextTasks[idx], cognitiveLevel: e.target.value };
+                            updateItem(itemIdx, { tasks: nextTasks });
+                          }}
+                          placeholder="Tahap berpikir (mis. Memahami, Menganalisis, Mengevaluasi...)"
+                          className="w-full p-1.5 border border-indigo-200 rounded bg-white text-[11px]"
+                        />
+                        <textarea
+                          rows={2}
+                          value={t.prompt}
+                          onChange={(e) => {
+                            const nextTasks = [...item.tasks];
+                            nextTasks[idx] = { ...nextTasks[idx], prompt: e.target.value };
+                            updateItem(itemIdx, { tasks: nextTasks });
+                          }}
+                          className="w-full p-1.5 border border-slate-200 rounded bg-white"
+                        />
+                        <input
+                          type="text"
+                          value={t.answerSpace || ''}
+                          onChange={(e) => {
+                            const nextTasks = [...item.tasks];
+                            nextTasks[idx] = { ...nextTasks[idx], answerSpace: e.target.value };
+                            updateItem(itemIdx, { tasks: nextTasks });
+                          }}
+                          placeholder="Panduan ruang jawaban siswa..."
+                          className="w-full p-1.5 border border-slate-200 rounded bg-white text-[11px]"
+                        />
+                      </div>
                     ) : (
                       <p className="font-medium text-slate-800">{t.number}. {t.prompt}</p>
                     )}
-                    {t.responseHint && <p className="text-[11px] text-slate-500 mt-1">Petunjuk: {t.responseHint}</p>}
+                    {t.responseHint && <p className="text-[11px] text-slate-600"><strong>Petunjuk:</strong> {t.responseHint}</p>}
+                    {t.answerSpace && !stage.isEditing && (
+                      <div className="rounded border border-dashed border-slate-300 bg-white px-2.5 py-2 text-[10.5px] text-slate-500">
+                        Ruang Jawaban: {t.answerSpace}
+                      </div>
+                    )}
+                    {t.successNote && !stage.isEditing && (
+                      <p className="text-[10.5px] text-emerald-800"><strong>Indikator berhasil:</strong> {t.successNote}</p>
+                    )}
                   </div>
                 ))}
               </div>
@@ -1007,6 +1132,39 @@ export function LkpdStagePanel({
                 </div>
               )}
 
+              {((item.successCriteria && item.successCriteria.length > 0) || item.scaffoldingHint || stage.isEditing) && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                  <div className="bg-emerald-50/50 border border-emerald-200 rounded-lg p-3">
+                    <p className="font-semibold text-emerald-900 mb-1">Kriteria Keberhasilan</p>
+                    {stage.isEditing ? (
+                      <textarea
+                        rows={3}
+                        value={(item.successCriteria || []).join('\n')}
+                        onChange={(e) => updateItem(itemIdx, { successCriteria: e.target.value.split('\n').filter(Boolean) })}
+                        className="w-full p-2 border border-emerald-200 rounded bg-white"
+                      />
+                    ) : (
+                      <ul className="list-disc ml-4 space-y-0.5 text-slate-700">
+                        {(item.successCriteria || []).map((x, i) => <li key={i}>{x}</li>)}
+                      </ul>
+                    )}
+                  </div>
+                  <div className="bg-teal-50/50 border border-teal-200 rounded-lg p-3">
+                    <p className="font-semibold text-teal-900 mb-1">Bantuan &amp; Diferensiasi (Scaffolding)</p>
+                    {stage.isEditing ? (
+                      <textarea
+                        rows={3}
+                        value={item.scaffoldingHint || ''}
+                        onChange={(e) => updateItem(itemIdx, { scaffoldingHint: e.target.value })}
+                        className="w-full p-2 border border-teal-200 rounded bg-white"
+                      />
+                    ) : (
+                      <p className="text-slate-700 whitespace-pre-line">{item.scaffoldingHint || '-'}</p>
+                    )}
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
                 <div className="bg-amber-50/50 border border-amber-200 rounded-lg p-3">
                   <p className="font-semibold text-slate-800 mb-1">Produk / Hasil Akhir yang Diharapkan</p>
@@ -1028,6 +1186,28 @@ export function LkpdStagePanel({
                   </ul>
                 </div>
               </div>
+
+              {item.qualityChecklist && item.qualityChecklist.length > 0 && (
+                <div className="border border-slate-200 rounded-lg bg-slate-50/70 text-xs overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setOpenChecklistIdx(openChecklistIdx === itemIdx ? null : itemIdx)}
+                    className="w-full flex items-center justify-between px-3 py-2 font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  >
+                    <span>Cek Kualitas LKPD Mandiri ({item.qualityChecklist.length} butir)</span>
+                    <span className="text-[11px] text-indigo-700">
+                      {openChecklistIdx === itemIdx ? 'Tutup' : 'Lihat'}
+                    </span>
+                  </button>
+                  {openChecklistIdx === itemIdx && (
+                    <ol className="list-decimal ml-8 mr-3 pb-3 pt-1 space-y-1 text-slate-600 border-t border-slate-200">
+                      {item.qualityChecklist.map((chk, ci) => (
+                        <li key={ci}>{chk}</li>
+                      ))}
+                    </ol>
+                  )}
+                </div>
+              )}
             </div>
           ))}
         </div>

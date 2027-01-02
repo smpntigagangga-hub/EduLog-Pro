@@ -220,9 +220,9 @@ export function buildRppPrintableHtml(
       html += `
         <div class="page-break"></div>
         <div style="border:1.5px solid #0f172a;padding:12px;">
-          <p style="margin:0 0 4px;font-size:10.5px;text-align:center;color:#4338ca;font-weight:bold;letter-spacing:0.3px;">LKPD</p>
+          <p style="margin:0 0 4px;font-size:10.5px;text-align:center;color:#4338ca;font-weight:bold;letter-spacing:0.3px;">LKPD${item.approach ? ` · ${escapeHtml(item.approach)}` : ''}${item.estimatedMinutes ? ` · ±${item.estimatedMinutes} menit` : ''}</p>
           <h3 style="margin:0 0 2px;font-size:14px;text-align:center;">${escapeHtml(item.title)}</h3>
-          <p style="margin:0 0 8px;font-size:11px;text-align:center;color:#475569;">${escapeHtml(item.subtitle || `${plan.subject} · Kelas ${plan.className || '-'}`)}</p>
+          <p style="margin:0 0 8px;font-size:11px;text-align:center;color:#475569;">${escapeHtml(item.subtitle || `${plan.subject} · Kelas ${plan.className || '-'}`)}${item.activityFormat ? ` · ${escapeHtml(item.activityFormat)}` : ''}</p>
           <p style="font-size:11px;border:1px solid #cbd5e1;padding:6px;margin-bottom:8px;">Nama / Kelompok: .......................................... &nbsp;&nbsp; Kelas: ${escapeHtml(plan.className || '........')} &nbsp;&nbsp; Tanggal: ...................</p>
           <p style="font-size:11px;"><strong>Tujuan Pembelajaran:</strong> ${escapeHtml(item.objective)}</p>
           <p style="font-size:11px;margin:6px 0 2px;"><strong>Petunjuk Pengerjaan:</strong></p>
@@ -234,7 +234,7 @@ export function buildRppPrintableHtml(
           <p style="font-size:11px;margin:6px 0 2px;"><strong>Langkah Kegiatan:</strong></p>
           <ol style="font-size:11px;margin:0 0 6px 18px;">${(item.activitySteps || []).map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ol>
           <p style="font-size:11px;margin:6px 0 2px;"><strong>Tantangan / Aktivitas:</strong></p>
-          <ol style="font-size:11px;margin:0 0 6px 18px;">${(item.tasks || []).map((t) => `<li>${escapeHtml(t.prompt)}${t.responseHint ? `<br/><span style="color:#64748b;font-size:10px;">Petunjuk: ${escapeHtml(t.responseHint)}</span>` : ''}</li>`).join('')}</ol>
+          <ol style="font-size:11px;margin:0 0 6px 18px;">${(item.tasks || []).map((t) => `<li style="margin-bottom:6px;">${t.cognitiveLevel ? `<span style="background:#e0e7ff;color:#312e81;padding:1px 5px;border-radius:3px;font-size:9.5px;font-weight:bold;margin-right:4px;">${escapeHtml(t.cognitiveLevel)}</span>` : ''}${escapeHtml(t.prompt)}${t.responseHint ? `<br/><span style="color:#64748b;font-size:10px;">Petunjuk: ${escapeHtml(t.responseHint)}</span>` : ''}${t.answerSpace ? `<div style="border:1px dashed #94a3b8;min-height:38px;padding:4px 6px;margin-top:3px;color:#94a3b8;font-size:9.5px;">Ruang jawaban (${escapeHtml(t.answerSpace)})</div>` : ''}${t.successNote ? `<div style="color:#065f46;font-size:9.5px;margin-top:2px;">Indikator berhasil: ${escapeHtml(t.successNote)}</div>` : ''}</li>`).join('')}</ol>
           ${item.creativeWorkspacePrompt ? `
             <div style="background:#f5f3ff;border:1.5px dashed #8b5cf6;padding:10px;margin:8px 0;font-size:11px;min-height:90px;">
               <strong>Ruang Karya Kreatif${item.activityFormat ? ` — ${escapeHtml(item.activityFormat)}` : ''}:</strong><br/>
@@ -247,6 +247,13 @@ export function buildRppPrintableHtml(
               <thead><tr style="background:#f1f5f9;">${item.workspaceTable.columns.map((c) => `<th>${escapeHtml(c)}</th>`).join('')}</tr></thead>
               <tbody>${normalizeWorkspaceTableRows(item.workspaceTable.rows).map((r) => `<tr>${r.map((cell) => `<td style="min-height:26px;height:28px;">${escapeHtml(cell)}</td>`).join('')}</tr>`).join('')}</tbody>
             </table>
+          ` : ''}
+          ${item.successCriteria?.length ? `
+            <p style="font-size:11px;margin:8px 0 2px;"><strong>Kriteria Keberhasilan:</strong></p>
+            <ul style="font-size:10.5px;margin:0 0 6px 18px;">${item.successCriteria.map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul>
+          ` : ''}
+          ${item.scaffoldingHint ? `
+            <div style="background:#f0fdfa;border:1px solid #99f6e4;padding:6px 8px;margin:6px 0;font-size:10.5px;"><strong>Bantuan / Panduan Bertahap:</strong> ${escapeHtml(item.scaffoldingHint)}</div>
           ` : ''}
           <p style="font-size:11px;margin:8px 0 4px;"><strong>Produk / Hasil Akhir:</strong> ${escapeHtml(item.expectedProduct)}</p>
           <p style="font-size:11px;margin:6px 0 2px;"><strong>Refleksi Peserta Didik:</strong></p>

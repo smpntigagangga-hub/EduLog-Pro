@@ -224,7 +224,23 @@ export const StimulusPreviewCard: React.FC<StimulusPreviewCardProps> = ({
                         )}
                       </div>
 
-                      {panel.visualDescription && (
+                      {isSafeImageDataUrl(panel.imageDataUrl) ? (
+                        <div
+                          className={printable ? '' : 'rounded-md border-2 border-slate-800 bg-white overflow-hidden'}
+                          style={
+                            printable
+                              ? { border: '1.5px solid #1e293b', borderRadius: '4px', backgroundColor: '#ffffff', overflow: 'hidden', marginTop: '3px', textAlign: 'center' }
+                              : undefined
+                          }
+                        >
+                          <img
+                            src={panel.imageDataUrl}
+                            alt={panel.visualDescription || panel.setting || `Ilustrasi panel ${panel.panelNumber}`}
+                            className={printable ? '' : 'w-full h-auto block object-cover aspect-[16/10]'}
+                            style={printable ? { width: '100%', height: 'auto', display: 'block' } : undefined}
+                          />
+                        </div>
+                      ) : panel.visualDescription ? (
                         <div
                           className={printable ? '' : 'text-[10.5px] italic text-slate-700 bg-white/75 border border-dashed border-slate-400 rounded-md px-2 py-1.5'}
                           style={
@@ -236,7 +252,7 @@ export const StimulusPreviewCard: React.FC<StimulusPreviewCardProps> = ({
                           {panel.characters ? <strong>[{panel.characters}] </strong> : null}
                           {panel.visualDescription}
                         </div>
-                      )}
+                      ) : null}
 
                       {(panel.dialogue || []).length > 0 && (
                         <div className={printable ? '' : 'space-y-1.5 pt-0.5'}>

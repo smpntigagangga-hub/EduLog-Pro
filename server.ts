@@ -3876,6 +3876,8 @@ async function startServer() {
       properties: {
         meetingNumber: { type: 'number' },
         activityFormat: { type: 'string' },
+        approach: { type: 'string' },
+        estimatedMinutes: { type: 'number' },
         creativeWorkspacePrompt: { type: 'string' },
         title: { type: 'string' },
         subtitle: { type: 'string' },
@@ -3890,10 +3892,13 @@ async function startServer() {
             type: 'object',
             properties: {
               number: { type: 'number' },
+              cognitiveLevel: { type: 'string' },
               prompt: { type: 'string' },
               responseHint: { type: 'string' },
+              answerSpace: { type: 'string' },
+              successNote: { type: 'string' },
             },
-            required: ['number', 'prompt'],
+            required: ['number', 'cognitiveLevel', 'prompt', 'answerSpace'],
           },
         },
         workspaceTable: {
@@ -3905,11 +3910,16 @@ async function startServer() {
           },
           required: ['title', 'columns', 'rows'],
         },
+        successCriteria: { type: 'array', items: { type: 'string' } },
+        scaffoldingHint: { type: 'string' },
+        qualityChecklist: { type: 'array', items: { type: 'string' } },
         expectedProduct: { type: 'string' },
         studentReflection: { type: 'array', items: { type: 'string' } },
       },
       required: [
         'activityFormat',
+        'approach',
+        'estimatedMinutes',
         'title',
         'objective',
         'studentInstructions',
@@ -3917,6 +3927,9 @@ async function startServer() {
         'stimulusText',
         'activitySteps',
         'tasks',
+        'successCriteria',
+        'scaffoldingHint',
+        'qualityChecklist',
         'expectedProduct',
         'studentReflection',
       ],
@@ -4237,12 +4250,19 @@ async function startServer() {
           model: 'gemini-helium',
           generation_config: { thinking_level: 'low' },
           system_instruction: [
-            'Anda adalah kreator komik edukasi Indonesia untuk EduLog Pro.',
-            'Tugas: Susun STIMULUS PEMBELAJARAN berupa STRIP KOMIK 4 panel yang seru, kontekstual bagi siswa Indonesia, jenaka ringan namun bermakna, dan selaras dengan materi/TP.',
-            'ATURAN:',
+            'Anda adalah kreator dan ilustrator komik edukasi Indonesia untuk EduLog Pro.',
+            'Tugas: Susun STRIP KOMIK 4 panel yang seru, kontekstual bagi siswa Indonesia, jenaka ringan namun bermakna, selaras dengan materi/TP, DAN lengkapi SETIAP panel dengan ilustrasi vektor kartun (`svgMarkup`) seperti komik sesungguhnya.',
+            'ATURAN CERITA:',
             '- Buat TEPAT 4 panel runtut: Panel 1 (situasi awal), Panel 2 (masalah/pertanyaan muncul), Panel 3 (eksplorasi/diskusi seru), Panel 4 (punchline/pertanyaan pemantik terbuka untuk dibahas di kelas).',
-            '- Setiap panel memiliki `setting` singkat, `characters`, `visualDescription` yang hidup, 1–2 baris `dialogue` pendek & natural (bahasa ramah siswa), dan `caption` singkat.',
+            '- Setiap panel memiliki `setting` singkat, `characters`, `visualDescription` yang hidup, 1–2 baris `dialogue` pendek & natural (bahasa ramah siswa), `caption` singkat, dan `svgMarkup`.',
             '- Di kolom `content`, tulis pengantar singkat + 2 pertanyaan diskusi setelah membaca komik (tanpa markdown ** atau #).',
+            'ATURAN KETAT `svgMarkup` SETIAP PANEL (WAJIB):',
+            '- Root tag: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 220">...</svg>`.',
+            '- Gaya gambar: ilustrasi kartun flat bergaya komik ceria dengan garis tepi gelap tipis (`stroke="#1e293b" stroke-width="2"`), warna cerah harmonis, latar tempat sesuai `setting` (misal kelas, kantin, taman sekolah, laboratorium, pasar, ruang keluarga), serta 1–3 karakter kartun ekspresif (kepala bulat, rambut/hijab/seragam sederhana, mata, alis, senyum/kaget, badan, tangan menunjuk/memegang objek materi).',
+            '- JANGAN menggambar balon kata / teks dialog di dalam SVG (dialog ditampilkan terpisah secara rapi di bawah gambar).',
+            '- Gunakan elemen vektor murni (`rect`, `circle`, `ellipse`, `path`, `polygon`, `line`, `polyline`, `g`).',
+            '- DILARANG `script`, `foreignObject`, `image`, URL eksternal, `on*`, atau `@import`.',
+            '- Buat ringkas & bersih (15–35 elemen vektor per panel, sekitar 1.5–4 KB per panel) agar tampil tajam dan ringan.',
             `- ID variasi real-time: ${variationId}.`,
           ].join('\n'),
           input: inputPayload,
@@ -4269,6 +4289,7 @@ async function startServer() {
                           characters: { type: 'string' },
                           visualDescription: { type: 'string' },
                           caption: { type: 'string' },
+                          svgMarkup: { type: 'string' },
                           dialogue: {
                             type: 'array',
                             items: {
@@ -4281,7 +4302,7 @@ async function startServer() {
                             },
                           },
                         },
-                        required: ['panelNumber', 'setting', 'characters', 'visualDescription', 'dialogue'],
+                        required: ['panelNumber', 'setting', 'characters', 'visualDescription', 'svgMarkup', 'dialogue'],
                       },
                     },
                   },
@@ -4303,13 +4324,28 @@ async function startServer() {
         if (!comicData || !Array.isArray(comicData.panels) || comicData.panels.length === 0) {
           return { ok: false, statusCode: 502, error: 'Panel komik AI kosong. Silakan coba lagi.' };
         }
+        const safePanels = (comicData.panels as Array<Record<string, unknown>>).slice(0, 6).map((p, idx) => {
+          const safeSvg = sanitizeServerSvg(String(p?.svgMarkup ?? ''));
+          return {
+            panelNumber: Math.max(1, Math.round(Number(p?.panelNumber) || idx + 1)),
+            setting: String(p?.setting ?? '').trim(),
+            characters: String(p?.characters ?? '').trim(),
+            visualDescription: String(p?.visualDescription ?? '').trim(),
+            caption: String(p?.caption ?? '').trim() || undefined,
+            dialogue: Array.isArray(p?.dialogue) ? p.dialogue : [],
+            ...(safeSvg ? { svgMarkup: safeSvg } : {}),
+          };
+        });
         return {
           ok: true,
           statusCode: 200,
           data: {
             type: 'comic',
             content: String(parsed.content ?? '').trim(),
-            comicData,
+            comicData: {
+              ...comicData,
+              panels: safePanels,
+            },
           },
         };
       }
@@ -4455,6 +4491,8 @@ async function startServer() {
     const stimulusBrief = String(rawStimulus?.brief ?? '').trim().slice(0, 1000);
     const stimulusContent = String(rawStimulus?.content ?? '').trim().slice(0, 4000);
     const hasStimulus = Boolean(stimulusContent || stimulusTitle || stimulusBrief);
+    const lkpdTeacherBrief = String(ctx.lkpdTeacherBrief ?? '').trim().slice(0, 1500);
+    const lkpdPreferredApproach = String(ctx.lkpdPreferredApproach ?? '').trim().slice(0, 120);
 
     const tps = (Array.isArray(ctx.tps) ? ctx.tps : [])
       .slice(0, 20)
@@ -4569,22 +4607,44 @@ async function startServer() {
           '3. `summative` (Asesmen Sumatif): WAJIB selaras dengan kompetensi dominan TP dan ATP terpilih (Menulis→Produk/Karya tertulis, Berbicara→Unjuk kerja lisan/presentasi, Menyimak→Pemahaman simakan, Membaca/Memirsa→Analisis teks). JANGAN otomatis memilih presentasi jika TP tidak menuntut keterampilan berbicara.',
         ].filter(Boolean).join('\n'),
         lkpd: [
-          'Anda adalah perancang Lembar Kerja Peserta Didik (LKPD) kreatif, menyenangkan, dan tidak membosankan untuk EduLog Pro.',
+          '### INSTRUKSI SISTEM AI — GENERATOR LKPD ADAPTIF DAN MENDALAM',
+          'Bertindaklah sebagai ahli desain pembelajaran, pengembang perangkat ajar, dan perancang LKPD profesional yang memahami karakteristik pembelajaran Kurikulum Merdeka.',
+          'Tugas Anda adalah menghasilkan LKPD yang berkualitas tinggi, kontekstual, mendalam, variatif, dan benar-benar sesuai dengan karakteristik materi serta tujuan pembelajaran yang diberikan.',
           meetingRule,
           atpRule,
           stimulusRule,
+          lkpdPreferredApproach
+            ? `PENDEKATAN PILIHAN GURU (PRIORITAS UTAMA): "${lkpdPreferredApproach}". Rancang struktur aktivitas, format tugas, dan produk akhir agar benar-benar mencerminkan pendekatan ini.`
+            : '',
+          lkpdTeacherBrief
+            ? `ARAHAN / SPESIFIKASI TAMBAHAN GURU (WAJIB MENJADI PERTIMBANGAN UTAMA):\n${lkpdTeacherBrief}`
+            : '',
+          'A. PRINSIP UTAMA PENYUSUNAN:',
+          '1. Analisis terlebih dahulu seluruh data RRP Modular yang tersedia pada payload (`cpText`, `tps`, `atpSteps`, `materialNames`, `materialDescription`, `selectedModel`, `existingDesign`, `existingExperience`, `existingAssessment`, `stimulus`, `totalMinutes`, `meetingSchedules`).',
+          '2. Gunakan spesifikasi atau arahan tambahan guru sebagai pertimbangan utama dalam merancang aktivitas.',
+          '3. Pastikan setiap aktivitas memiliki hubungan langsung dengan tujuan pembelajaran (`tps`).',
+          '4. Hindari penggunaan pola, urutan aktivitas, bentuk tugas, dan jenis pertanyaan yang monoton.',
+          '5. Jangan menghasilkan LKPD dengan sekadar mengganti judul atau nama materi dari template yang sama.',
+          'B. PRINSIP VARIASI DAN ADAPTASI:',
+          `Pilih pendekatan (\`approach\`) dan format (\`activityFormat\`) yang paling relevan dengan karakteristik materi & TP: Investigasi dan pengamatan, Eksperimen dan praktik, Problem Based Learning, Project Based Learning, Studi kasus, Analisis teks dan informasi, Simulasi dan permainan edukatif, Diskusi dan kolaborasi, atau Kreasi produk/karya. (Ragam format inspirasi: ${lkpdFormatCatalog.join(', ')}.)`,
+          'Jangan memaksakan satu pendekatan untuk semua materi.',
           meetingCount > 1
-            ? `ATURAN PEMISAHAN LKPD (${meetingCount} LKPD BERBEDA):
-- WAJIB hasilkan array \`meetingLkpds\` berisi TEPAT ${meetingCount} dokumen LKPD TERPISAH (LKPD Pertemuan 1, LKPD Pertemuan 2, ..., LKPD Pertemuan ${meetingCount}). DILARANG menggabungkan dua pertemuan ke dalam satu LKPD!
-- SETIAP LKPD wajib memiliki \`meetingNumber\` (1, 2, ...), \`title\` yang menyebutkan "Pertemuan X", serta \`activityFormat\` yang BERBEDA satu sama lain (saran kombinasi variatif: ${suggestedFormats.join(' vs ')}).`
-            : `Gunakan \`activityFormat\` kreatif yang segar & sesuai TP serta ATP terpilih (contoh inspirasi: ${suggestedFormats[0]}).`,
-          'ATURAN VARIASI ANTI-MONOTON (WAJIB):',
-          '- JANGAN membuat semua LKPD dengan pola klasik "jawab soal lalu isi tabel"!',
-          '- Pilih `activityFormat` yang variatif, menarik, dan sesuai karakteristik TP dan ATP dari ragam berikut: ' + lkpdFormatCatalog.join(', ') + '.',
-          '- Jika format yang dipilih bersifat visual/kreatif/interaktif (misal Peta Konsep, Poster/Infografis, Komik Strip, Roleplay, Debat Mini, Kartu Argumen), KOSONGKAN `workspaceTable` (`{ "title": "", "columns": [], "rows": [] }`) dan tuliskan panduan ruang kerja kreatif yang konkret, terukur, serta memicu antusiasme siswa di `creativeWorkspacePrompt`.',
-          '- Hanya isi `workspaceTable` bila format aktivitas memang benar-benar membutuhkan tabel perbandingan/observasi/data (dan tetap padukan dengan `creativeWorkspacePrompt` singkat bila memperkaya pengalaman belajar).',
-          '- Jika guru sudah menyediakan stimulus, WAJIB gunakan/adaptasi stimulus guru tersebut di `stimulusText`.',
-          '- Pastikan setiap LKPD memuat: `activityFormat`, `creativeWorkspacePrompt`, `title`, `subtitle`, `objective` (selaras TP & ATP terpilih), `studentInstructions`, `toolsAndMaterials`, `stimulusText`, `activitySteps` (mengikuti urutan ATP terpilih), `tasks` (minimal 3 tantangan/aktivitas bertahap dari mudah ke HOTS sesuai format yang dipilih, bukan sekadar soal hafalan), `workspaceTable`, `expectedProduct`, dan `studentReflection` (3 pertanyaan refleksi).',
+            ? `WAJIB hasilkan array \`meetingLkpds\` berisi TEPAT ${meetingCount} dokumen LKPD TERPISAH (LKPD Pertemuan 1, ..., Pertemuan ${meetingCount}). SETIAP LKPD wajib memiliki \`meetingNumber\`, \`title\` menyebutkan "Pertemuan X", \`estimatedMinutes\` sesuai jadwalnya (${scheduleBreakdownText}), serta \`approach\`/\`activityFormat\` yang BERBEDA & progresif antarpertemuan (saran kombinasi: ${suggestedFormats.join(' vs ')}).`
+            : `Set \`estimatedMinutes\` realistis sesuai alokasi waktu inti/total (${totalMinutes} menit). Saran format segar: ${suggestedFormats[0]}.`,
+          'C. PRINSIP KEDALAMAN PEMBELAJARAN:',
+          'Hindari LKPD yang hanya berisi definisi, pertanyaan hafalan, dan soal-soal sederhana.',
+          'Kembangkan `tasks` secara bertahap (4–5 tugas bernilai tinggi, isi `cognitiveLevel` tiap tugas): Memahami informasi/fenomena → Menerapkan konsep dalam situasi nyata → Menganalisis informasi dan menemukan hubungan → Mengevaluasi alternatif atau memberikan argumentasi → Menghasilkan solusi, karya, atau produk apabila sesuai TP.',
+          'Gunakan pertanyaan terbuka, pertanyaan analitis, permasalahan kontekstual, dan tugas autentik sesuai tingkat perkembangan peserta didik.',
+          'D. PRINSIP KONTEKSTUALISASI:',
+          'Gunakan contoh dan permasalahan yang dekat dengan kehidupan peserta didik Indonesia, lingkungan sekolah, masyarakat, dan budaya lokal apabila relevan. Stimulus (`stimulusText`) harus autentik, informatif, cukup detail untuk benar-benar dibutuhkan dalam menyelesaikan tugas (jika guru menyediakan stimulus, WAJIB olah/rujuk stimulus tersebut!).',
+          'E. PRINSIP KUALITAS INSTRUKSI:',
+          'Setiap kegiatan harus memiliki: tujuan kegiatan jelas (`objective`), petunjuk kerja spesifik (`studentInstructions`), stimulus memadai (`stimulusText`), langkah operasional konkret (`activitySteps`), tugas yang menuntut pemikiran (`tasks`), ruang untuk menuliskan jawaban/menyajikan hasil (`answerSpace` di tiap tugas + `creativeWorkspacePrompt` / `workspaceTable` bila relevan), dan kriteria keberhasilan jelas (`successCriteria` serta `successNote` per tugas). DILARANG menulis instruksi kabur seperti "diskusikan bersama kelompok" tanpa menjelaskan APA yang didiskusikan, BAGAIMANA caranya, dan HASIL apa yang harus dihasilkan.',
+          '- Jika format bersifat visual/kreatif/interaktif (Peta Konsep, Poster/Infografis, Komik Strip, Roleplay, Debat Mini, Kartu Argumen), kosongkan `workspaceTable` (`{ "title": "", "columns": [], "rows": [] }`) dan tulis panduan ruang kerja konkret di `creativeWorkspacePrompt`. Hanya isi `workspaceTable` bila aktivitas benar-benar membutuhkan tabel data/observasi/perbandingan.',
+          'F. PRINSIP DIFERENSIASI:',
+          'Sesuaikan kompleksitas kegiatan dengan fase/kelas pada payload. Isi `scaffoldingHint` dengan bantuan bertahap (contoh pemandu, bank kata, kerangka jawaban, atau tantangan pengayaan bagi siswa cepat) tanpa menghilangkan tantangan berpikir.',
+          'G. PEMERIKSAAN KUALITAS 8 BUTIR (WAJIB DI `qualityChecklist`):',
+          'Sebelum output selesai, lakukan evaluasi mandiri dan perbaiki jika ada kekurangan. Isi `qualityChecklist` dengan TEPAT 8 ringkasan verifikasi singkat (1 kalimat per butir): (1) Kesesuaian TP, (2) Relevansi materi, (3) Kedalaman berpikir, (4) Kejelasan konteks, (5) Variasi aktivitas bermakna, (6) Kejelasan instruksi bagi siswa, (7) Ketercapaian dalam alokasi waktu, (8) Keterukuran/dapat dinilai.',
+          'Prioritaskan kualitas pengalaman belajar, bahasa Indonesia komunikatif, sistematis, operasional, rapi, dan siap dicetak.',
         ].filter(Boolean).join('\n'),
         rubric: [
           'Anda adalah pakar penilaian rubrik autentik Kurikulum Merdeka.',
@@ -4934,6 +4994,11 @@ async function startServer() {
           return {
             meetingNumber: fallbackMeetingNum ?? (Number(item.meetingNumber) || undefined),
             activityFormat: String(item.activityFormat ?? '').trim() || undefined,
+            approach: String(item.approach ?? '').trim() || undefined,
+            estimatedMinutes: Number.isFinite(Number(item.estimatedMinutes)) && Number(item.estimatedMinutes) > 0
+              ? Math.round(Number(item.estimatedMinutes))
+              : undefined,
+            ...(lkpdTeacherBrief ? { teacherGuidance: lkpdTeacherBrief } : {}),
             creativeWorkspacePrompt: String(item.creativeWorkspacePrompt ?? '').trim() || undefined,
             title: String(item.title ?? (fallbackMeetingNum ? `LKPD Pertemuan ${fallbackMeetingNum}` : 'LKPD')).trim(),
             subtitle: String(item.subtitle ?? '').trim(),
@@ -4952,8 +5017,11 @@ async function startServer() {
               const tObj = (t || {}) as Record<string, unknown>;
               return {
                 number: Math.max(1, Number(tObj.number) || idx + 1),
+                cognitiveLevel: String(tObj.cognitiveLevel ?? '').trim() || undefined,
                 prompt: String(tObj.prompt ?? '').trim(),
                 responseHint: String(tObj.responseHint ?? '').trim() || undefined,
+                answerSpace: String(tObj.answerSpace ?? '').trim() || undefined,
+                successNote: String(tObj.successNote ?? '').trim() || undefined,
               };
             }),
             workspaceTable: {
@@ -4961,6 +5029,13 @@ async function startServer() {
               columns,
               rows,
             },
+            successCriteria: Array.isArray(item.successCriteria)
+              ? item.successCriteria.map((x) => String(x ?? '').trim()).filter(Boolean)
+              : undefined,
+            scaffoldingHint: String(item.scaffoldingHint ?? '').trim() || undefined,
+            qualityChecklist: Array.isArray(item.qualityChecklist)
+              ? item.qualityChecklist.map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 8)
+              : undefined,
             expectedProduct: String(item.expectedProduct ?? '').trim(),
             studentReflection: Array.isArray(item.studentReflection)
               ? item.studentReflection.map((x) => String(x ?? '').trim()).filter(Boolean)

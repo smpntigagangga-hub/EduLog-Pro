@@ -684,6 +684,9 @@ export interface RpmAssessmentModule {
 export interface RpmLkpdModule {
   meetingNumber?: number;
   activityFormat?: string;
+  approach?: string;
+  estimatedMinutes?: number;
+  teacherGuidance?: string;
   creativeWorkspacePrompt?: string;
   title: string;
   subtitle?: string;
@@ -694,14 +697,20 @@ export interface RpmLkpdModule {
   activitySteps: string[];
   tasks: Array<{
     number: number;
+    cognitiveLevel?: string;
     prompt: string;
     responseHint?: string;
+    answerSpace?: string;
+    successNote?: string;
   }>;
   workspaceTable: {
     title: string;
     columns: string[];
     rows: Array<{ cells: string[] } | string[]>;
   };
+  successCriteria?: string[];
+  scaffoldingHint?: string;
+  qualityChecklist?: string[];
   expectedProduct: string;
   studentReflection: string[];
   meetingLkpds?: RpmLkpdModule[];
@@ -791,6 +800,7 @@ export interface RpmStimulusComicPanel {
   setting: string;
   characters: string;
   visualDescription: string;
+  imageDataUrl?: string;
   caption?: string;
   dialogue: RpmStimulusComicDialogue[];
   bgColor?: string;

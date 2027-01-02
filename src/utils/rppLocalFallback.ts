@@ -54,6 +54,8 @@ export interface RppModuleGenContext {
   existingAssessment?: RpmAssessmentModule;
   existingLkpd?: RpmLkpdModule;
   existingRubric?: RpmRubricModule;
+  lkpdTeacherBrief?: string;
+  lkpdPreferredApproach?: string;
 }
 
 function inferCompetencyFromTp(desc: string): {
@@ -530,67 +532,135 @@ export function generateAssessmentLocally(ctx: RppModuleGenContext): RpmAssessme
 export function generateLkpdLocally(ctx: RppModuleGenContext): RpmLkpdModule {
   const matLabel = ctx.materialNames.join(', ') || ctx.element || 'materi pembelajaran';
   const tpSummary = ctx.tps.map((t) => `${t.code}: ${t.description}`).join('; ');
+  const primaryTp = ctx.tps[0];
+  const inferred = inferCompetencyFromTp(primaryTp?.description || matLabel);
+  const chosenApproach =
+    ctx.lkpdPreferredApproach?.trim() ||
+    (inferred.summativeType.toLowerCase().includes('produk')
+      ? 'Kreasi Produk atau Karya'
+      : inferred.summativeType.toLowerCase().includes('lisan')
+        ? 'Simulasi dan Permainan Edukatif'
+        : /eksperimen|praktik|uji|ukur|amati/i.test(tpSummary + matLabel)
+          ? 'Investigasi dan Pengamatan'
+          : /masalah|solusi|kasus|dampak/i.test(tpSummary + matLabel)
+            ? 'Studi Kasus'
+            : 'Analisis Teks dan Informasi');
+  const formatByApproach: Record<string, string> = {
+    'Investigasi dan Pengamatan': 'Jurnal Investigasi & Observasi Lapangan',
+    'Eksperimen dan Praktik': 'Lembar Eksperimen & Analisis Temuan',
+    'Problem Based Learning': 'Misi Pemecahan Masalah Kontekstual',
+    'Project Based Learning': 'Kanvas Rancangan Proyek Mini',
+    'Studi Kasus': 'Bedah Kasus & Pengambilan Keputusan',
+    'Analisis Teks dan Informasi': 'Detektif Informasi & Peta Hubungan',
+    'Simulasi dan Permainan Edukatif': 'Skenario Simulasi / Bermain Peran',
+    'Diskusi dan Kolaborasi': 'Kartu Argumen & Musyawarah Kelompok',
+    'Kreasi Produk atau Karya': 'Studio Kreasi Karya / Poster Konsep',
+  };
+  const activityFormat = formatByApproach[chosenApproach] || 'Aktivitas Eksplorasi Terpandu';
+  const estMinutes = Math.max(25, Math.round((ctx.totalMinutes || 80) * 0.65));
+  const stimBody = ctx.stimulus?.content?.trim()
+    ? ctx.stimulus.content.trim()
+    : `Kasus nyata di lingkungan sekolah/masyarakat terkait "${matLabel}": Peserta didik sering menjumpai informasi atau situasi yang tampak sederhana, namun memiliki keterkaitan konsep penting yang perlu diperiksa buktinya sebelum mengambil keputusan atau menghasilkan karya. ${ctx.lkpdTeacherBrief?.trim() ? `Catatan fokus guru: ${ctx.lkpdTeacherBrief.trim()}.` : 'Amati fakta utama pada sumber belajar, bedakan fakta dengan opini, lalu kaitkan dengan tujuan pembelajaran hari ini.'}`;
 
   return {
+    activityFormat,
+    approach: chosenApproach,
+    estimatedMinutes: estMinutes,
+    ...(ctx.lkpdTeacherBrief?.trim() ? { teacherGuidance: ctx.lkpdTeacherBrief.trim() } : {}),
     title: `LKPD — ${matLabel}`,
     subtitle: `${ctx.subject} · Kelas ${ctx.className || '-'} · Semester ${ctx.semester}`,
-    objective: `Setelah menyelesaikan LKPD ini, peserta didik diharapkan mampu: ${tpSummary || matLabel}.`,
+    objective: `Setelah menyelesaikan rangkaian kegiatan ${chosenApproach.toLowerCase()} ini, peserta didik mampu: ${tpSummary || matLabel}.`,
     studentInstructions: [
-      'Tuliskan identitas kelompok/individu dengan lengkap sebelum mulai bekerja.',
-      'Bacalah stimulus dan seluruh petunjuk dengan saksama secara tenang (Mindful).',
-      'Diskusikan setiap pertanyaan bersama anggota kelompok dengan saling menghargai pendapat.',
-      'Sertakan alasan, contoh, atau bukti yang jelas pada setiap jawaban Anda.',
-      'Periksa kembali kelengkapan hasil kerja dan isi bagian refleksi di akhir lembar.',
+      'Tuliskan identitas individu/anggota kelompok beserta pembagian peran konkret (pencatat, pencari bukti, penyusun hasil).',
+      `Baca stimulus dengan tenang selama 3 menit dan garis bawahi minimal 2 fakta atau masalah kunci terkait "${matLabel}".`,
+      'Kerjakan tantangan secara berurutan dari Tahap 1 hingga Tahap 4; setiap jawaban wajib disertai alasan atau bukti dari sumber.',
+      'Gunakan ruang jawaban/ruang karya yang disediakan agar hasil pemikiranmu mudah diperiksa dan diberi umpan balik.',
+      'Lakukan pengecekan mandiri menggunakan Kriteria Keberhasilan sebelum menyerahkan lembar kerja.',
     ],
     toolsAndMaterials: [
-      `Buku teks ${ctx.subject} dan catatan pelajaran`,
-      'Alat tulis (pulpen/pensil/stabilo)',
+      `Buku teks / sumber bacaan ${ctx.subject} terkait ${matLabel}`,
+      'Alat tulis (pulpen, pensil, penggaris/penanda warna)',
       'Lembar LKPD cetak ini',
-      'Sumber bacaan/contoh kasus kontekstual yang dibagikan guru',
+      'Catatan stimulus atau contoh nyata dari lingkungan sekolah',
     ],
-    stimulusText: `Perhatikan situasi kontekstual terkait "${matLabel}" dalam kehidupan sehari-hari. Sering kali kita menjumpai informasi, peristiwa, atau persoalan yang menuntut pemahaman cermat sebelum menarik simpulan maupun menghasilkan karya. Amati contoh yang disajikan guru, tandai informasi utama, lalu hubungkan dengan pengetahuan yang sudah kalian miliki.`,
+    stimulusText: stimBody,
     activitySteps: [
-      'Tahap 1 — Amati: Baca stimulus secara individu dan catat 2 hal penting atau pertanyaan yang muncul.',
-      'Tahap 2 — Eksplorasi: Diskusikan bersama kelompok untuk mengidentifikasi konsep dan bukti terkait materi.',
-      'Tahap 3 — Olah & Terapkan: Lengkapi tabel kerja dan susun produk/jawaban akhir sesuai tuntutan TP.',
-      'Tahap 4 — Periksa & Refleksi: Tinjau ulang ketepatan jawaban berdasarkan indikator tujuan lalu lengkapi refleksi diri.',
+      `Menyiapkan Fokus (${Math.max(5, Math.round(estMinutes * 0.12))} menit): Amati stimulus dan rumuskan 1 pertanyaan penting yang ingin dibuktikan tentang "${matLabel}".`,
+      `Menggali & Menerapkan (${Math.max(10, Math.round(estMinutes * 0.28))} menit): Pilih informasi relevan dari stimulus/sumber, lalu terapkan konsep "${matLabel}" untuk menjawab tantangan Tahap 1–2.`,
+      `Menganalisis & Mengevaluasi (${Math.max(10, Math.round(estMinutes * 0.35))} menit): Bandingkan dua alternatif sudut pandang/solusi pada Tahap 3 dengan alasan logis dan bukti terukur.`,
+      `Menghasilkan & Merefleksi (${Math.max(5, Math.round(estMinutes * 0.25))} menit): Susun hasil akhir (${inferred.expectedProduct.toLowerCase()}), cocokkan dengan kriteria keberhasilan, lalu isi refleksi pribadi.`,
     ],
     tasks: [
       {
         number: 1,
-        prompt: `Identifikasikan 3 poin informasi atau konsep utama dari stimulus "${matLabel}" yang disajikan!`,
-        responseHint: 'Gunakan kalimat sendiri yang ringkas dan sertakan contoh pendukung.',
+        cognitiveLevel: 'Memahami Informasi / Fenomena',
+        prompt: `Berdasarkan stimulus "${matLabel}", identifikasi 2 fakta kunci dan 1 persoalan utama yang perlu dijawab. Tuliskan dengan bahasamu sendiri!`,
+        responseHint: 'Hindari menyalin penuh satu paragraf; rangkum poin inti secara jelas.',
+        answerSpace: 'Sediakan 5–6 baris garis jawaban berbingkai.',
+        successNote: 'Minimal memuat 2 fakta akurat dari stimulus dan 1 rumusan persoalan yang tepat.',
       },
       {
         number: 2,
-        prompt: `Analisislah keterkaitan antarpoin tersebut dan jelaskan bagaimana konsep "${matLabel}" dapat diterapkan pada situasi nyata di sekitar kalian.`,
-        responseHint: 'Tuliskan minimal 2 alasan atau bukti yang logis.',
+        cognitiveLevel: 'Menerapkan Konsep',
+        prompt: `Berikan 1 contoh nyata di lingkungan sekolah, rumah, atau masyarakat yang menggambarkan penerapan konsep "${matLabel}". Jelaskan cara kerjanya!`,
+        responseHint: 'Sebutkan pelaku, situasi, dan bagaimana konsep terlihat dalam kejadian tersebut.',
+        answerSpace: 'Sediakan kotak cerita singkat / 6 baris jawaban.',
+        successNote: 'Contoh autentik, dekat dengan kehidupan siswa, dan tepat secara konsep.',
       },
       {
         number: 3,
-        prompt:
-          ctx.tps[0]?.description
-            ? `Selesaikan tantangan utama sesuai tujuan (${ctx.tps[0].code}): ${ctx.tps[0].description}`
-            : `Susunlah hasil karya/simpulan akhir kalian mengenai "${matLabel}" secara runtut dan jelas.`,
-        responseHint: 'Pastikan struktur lengkap, bahasa jelas, dan sesuai kriteria penilaian.',
+        cognitiveLevel: 'Menganalisis & Mengevaluasi',
+        prompt: `Bandingkan dua kemungkinan penjelasan atau solusi terhadap persoalan pada stimulus "${matLabel}". Mana yang menurut kelompokmu paling masuk akal? Sertakan minimal 2 alasan berbasis bukti.`,
+        responseHint: 'Gunakan pola argumen: Klaim → Bukti → Alasan logis.',
+        answerSpace: 'Gunakan tabel perbandingan atau 8 baris jawaban terstruktur.',
+        successNote: 'Keputusan didukung minimal 2 bukti logis serta mempertimbangkan kelebihan/kekurangan.',
+      },
+      {
+        number: 4,
+        cognitiveLevel: 'Menghasilkan Solusi / Karya',
+        prompt: primaryTp
+          ? `Wujudkan capaian (${primaryTp.code}): ${primaryTp.description}. Susun hasil akhir yang ringkas, jelas, dan siap ditunjukkan atau dijelaskan.`
+          : `Rancang simpulan atau solusi kreatif kelompokmu mengenai "${matLabel}" agar mudah dipahami pembaca/teman sekelas.`,
+        responseHint: 'Periksa kembali kelengkapan unsur sesuai Kriteria Keberhasilan.',
+        answerSpace: 'Gunakan Ruang Karya Kreatif seluas setengah halaman di bawah ini.',
+        successNote: 'Karya/solusi menjawab persoalan utama, runtut, orisinal, dan sesuai TP.',
       },
     ],
+    creativeWorkspacePrompt: `Rancang hasil akhir dengan format "${activityFormat}" di area ini (atau di kertas terpisah bila diperlukan). Cantumkan: (1) judul singkat yang menarik, (2) 3 poin inti hasil analisis "${matLabel}", (3) bukti/contoh pendukung, dan (4) simpulan atau ajakan tindakan.`,
     workspaceTable: {
-      title: `Tabel Kerja Analisis — ${matLabel}`,
-      columns: ['No', 'Aspek / Pertanyaan Kunci', 'Temuan / Bukti', 'Penjelasan Kelompok'],
+      title: `Matriks Analisis Bukti & Alternatif — ${matLabel}`,
+      columns: ['Aspek Analisis', 'Opsi / Fakta A', 'Opsi / Fakta B', 'Penilaian & Alasan'],
       rows: [
-        { cells: ['1', 'Informasi / konsep utama', '', ''] },
-        { cells: ['2', 'Bukti atau contoh kontekstual', '', ''] },
-        { cells: ['3', 'Kesimpulan / solusi yang diajukan', '', ''] },
+        { cells: ['Kesesuaian dengan konsep', '', '', ''] },
+        { cells: ['Dampak / manfaat nyata', '', '', ''] },
+        { cells: ['Bukti pendukung dari stimulus', '', '', ''] },
       ],
     },
+    successCriteria: [
+      `Seluruh jawaban mengacu langsung pada fakta/stimulus tentang "${matLabel}".`,
+      'Setiap argumen menyertakan minimal 2 alasan logis atau bukti konkret.',
+      `Hasil akhir menunjukkan penguasaan tujuan pembelajaran (${primaryTp?.code || 'TP'}) secara utuh.`,
+      'Bahasa jelas, rapi, dan dapat dipahami oleh teman sebaya maupun guru.',
+    ],
+    scaffoldingHint: `Dukungan bertahap (Kelas ${ctx.className || 'ini'}): Bagi siswa yang membutuhkan bantuan, gunakan kalimat pemula "Berdasarkan stimulus, fakta penting yang saya temukan adalah..." dan pilih 2 dari 3 aspek matriks terlebih dahulu. Pengayaan bagi siswa yang selesai cepat: tambahkan 1 rekomendasi perbaikan beserta dampaknya di luar konteks sekolah.`,
+    qualityChecklist: [
+      'Kesesuaian TP: Setiap tugas mengarah langsung ke pencapaian TP terpilih.',
+      'Relevansi materi: Contoh dan stimulus fokus membahas materi inti.',
+      'Kedalaman berpikir: Tugas naik bertahap dari Memahami hingga Mengevaluasi/Berkarya.',
+      'Kejelasan konteks: Menggunakan situasi nyata dekat dengan kehidupan siswa Indonesia.',
+      `Variasi bermakna: Menggunakan pendekatan ${chosenApproach} (${activityFormat}).`,
+      'Kejelasan instruksi: Petunjuk menyebutkan peran, langkah, dan output yang jelas.',
+      `Ketercapaian waktu: Estimasi ${estMinutes} menit selaras dengan total alokasi ${ctx.totalMinutes || 80} menit.`,
+      'Keterukuran penilaian: Dilengkapi kriteria keberhasilan dan catatan keberhasilan tiap tugas.',
+    ],
     expectedProduct:
       ctx.existingAssessment?.summative?.expectedProduct ||
-      `Lembar analisis lengkap dan produk/simpulan akhir sesuai tuntutan TP materi ${matLabel}.`,
+      inferred.expectedProduct ||
+      `Hasil analisis lengkap dan karya/solusi akhir sesuai tuntutan TP materi ${matLabel}.`,
     studentReflection: [
-      'Apa hal baru paling penting yang saya pahami hari ini?',
-      'Bagian mana yang menurut saya paling menantang dan bagaimana saya mengatasinya?',
-      'Bagaimana kontribusi saya dalam diskusi/pengerjaan tugas hari ini?',
+      `Bukti atau konsep baru apa tentang "${matLabel}" yang paling mengubah cara pandangku hari ini?`,
+      'Pada tahap mana aku sempat ragu, dan strategi apa yang membantuku menemukan jawaban?',
+      'Jika ada kesempatan memperbaiki hasil kerja kelompokku, bagian spesifik apa yang akan kutingkatkan?',
     ],
   };
 }

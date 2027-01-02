@@ -3960,6 +3960,9 @@ export function CetakPusatView({
                   }}
                 >
                   {item.subtitle || `${targetRpp.subject} · ${classDisplay}`}
+                  {item.approach ? ` · ${item.approach}` : ''}
+                  {item.activityFormat ? ` · ${item.activityFormat}` : ''}
+                  {item.estimatedMinutes ? ` · ±${item.estimatedMinutes} menit` : ''}
                 </div>
                 <div
                   style={{
@@ -4025,11 +4028,47 @@ export function CetakPusatView({
                   <strong>Tantangan / Aktivitas:</strong>
                   <ol style={{ margin: '2px 0 0 18px', padding: 0, listStyleType: 'decimal' }}>
                     {(item.tasks || []).map((t, i) => (
-                      <li key={i} style={{ marginBottom: '3px' }}>
-                        <div>{t.prompt}</div>
+                      <li key={i} style={{ marginBottom: '6px' }}>
+                        <div>
+                          {t.cognitiveLevel && (
+                            <span
+                              style={{
+                                backgroundColor: '#e0e7ff',
+                                color: '#312e81',
+                                padding: '1px 5px',
+                                borderRadius: '3px',
+                                fontSize: `${Math.max(7, settings.fontSizePx - 1.5)}px`,
+                                fontWeight: 700,
+                                marginRight: '4px',
+                              }}
+                            >
+                              {t.cognitiveLevel}
+                            </span>
+                          )}
+                          {t.prompt}
+                        </div>
                         {t.responseHint && (
                           <div style={{ color: '#64748b', fontSize: `${Math.max(7, settings.fontSizePx - 1)}px` }}>
                             Petunjuk: {t.responseHint}
+                          </div>
+                        )}
+                        {t.answerSpace && (
+                          <div
+                            style={{
+                              border: '1px dashed #94a3b8',
+                              minHeight: '34px',
+                              padding: '3px 6px',
+                              marginTop: '3px',
+                              color: '#94a3b8',
+                              fontSize: `${Math.max(7, settings.fontSizePx - 1.5)}px`,
+                            }}
+                          >
+                            Ruang jawaban ({t.answerSpace})
+                          </div>
+                        )}
+                        {t.successNote && (
+                          <div style={{ color: '#065f46', fontSize: `${Math.max(7, settings.fontSizePx - 1.5)}px`, marginTop: '2px' }}>
+                            Indikator berhasil: {t.successNote}
                           </div>
                         )}
                       </li>
@@ -4085,6 +4124,31 @@ export function CetakPusatView({
                   </table>
                 </div>
               ) : null}
+
+              {(item.successCriteria || []).length > 0 && (
+                <div className="cetak-paper-section" style={{ margin: '6px 0' }}>
+                  <strong>Kriteria Keberhasilan:</strong>
+                  <ul style={{ margin: '2px 0 0 18px', padding: 0, listStyleType: 'disc' }}>
+                    {(item.successCriteria || []).map((x, i) => (
+                      <li key={i} style={{ marginBottom: '1px' }}>{x}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {item.scaffoldingHint && (
+                <div
+                  className="cetak-paper-section"
+                  style={{
+                    backgroundColor: '#f0fdfa',
+                    border: '1px solid #99f6e4',
+                    padding: '5px 8px',
+                    margin: '6px 0',
+                  }}
+                >
+                  <strong>Bantuan / Panduan Bertahap:</strong> {item.scaffoldingHint}
+                </div>
+              )}
 
               {item.expectedProduct && (
                 <div style={{ margin: '6px 0 4px' }}>

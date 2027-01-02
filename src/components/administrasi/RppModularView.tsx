@@ -211,6 +211,16 @@ export function RppModularView({
   const [generatingStimulus, setGeneratingStimulus] = useState(false);
   const [uploadingStimulusImage, setUploadingStimulusImage] = useState(false);
   const [preferredChartType, setPreferredChartType] = useState<'auto' | RpmStimulusChartType>('auto');
+  const [lkpdTeacherBrief, setLkpdTeacherBrief] = useState('');
+  const [lkpdPreferredApproach, setLkpdPreferredApproach] = useState('');
+  const lastSyncedLkpdDraftIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    const nextId = draft?.id ?? null;
+    if (lastSyncedLkpdDraftIdRef.current === nextId) return;
+    lastSyncedLkpdDraftIdRef.current = nextId;
+    setLkpdTeacherBrief(draft?.rpmData?.lkpd?.teacherGuidance || '');
+    setLkpdPreferredApproach('');
+  }, [draft?.id, draft?.rpmData?.lkpd?.teacherGuidance]);
   const stimulusFileInputRef = useRef<HTMLInputElement | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [saveState, setSaveState] = useState<'idle' | 'waiting' | 'saving' | 'saved' | 'error'>('idle');
@@ -975,8 +985,10 @@ export function RppModularView({
       existingAssessment: draft.rpmData?.assessmentModule,
       existingLkpd: draft.rpmData?.lkpd,
       existingRubric: draft.rpmData?.rubric,
+      ...(lkpdTeacherBrief.trim() ? { lkpdTeacherBrief: lkpdTeacherBrief.trim() } : {}),
+      ...(lkpdPreferredApproach.trim() ? { lkpdPreferredApproach: lkpdPreferredApproach.trim() } : {}),
     };
-  }, [draft, defaultMinutesPerJp, selectedElementOption, selectedTps, selectedAtpSteps]);
+  }, [draft, defaultMinutesPerJp, selectedElementOption, selectedTps, selectedAtpSteps, lkpdTeacherBrief, lkpdPreferredApproach]);
 
   const applyModuleResult = useCallback(
     async (
@@ -1113,9 +1125,15 @@ export function RppModularView({
             const cols = Array.isArray(raw.workspaceTable?.columns)
               ? raw.workspaceTable.columns.map((c) => String(c ?? '').trim()).filter(Boolean)
               : [];
+            const savedGuidance = String(raw.teacherGuidance ?? lkpdTeacherBrief ?? '').trim();
             return {
               ...(fallbackNum || raw.meetingNumber ? { meetingNumber: Number(raw.meetingNumber) || fallbackNum } : {}),
               ...(raw.activityFormat ? { activityFormat: String(raw.activityFormat).trim() } : {}),
+              ...(raw.approach ? { approach: String(raw.approach).trim() } : {}),
+              ...(Number.isFinite(Number(raw.estimatedMinutes)) && Number(raw.estimatedMinutes) > 0
+                ? { estimatedMinutes: Math.round(Number(raw.estimatedMinutes)) }
+                : {}),
+              ...(savedGuidance ? { teacherGuidance: savedGuidance } : {}),
               ...(raw.creativeWorkspacePrompt ? { creativeWorkspacePrompt: String(raw.creativeWorkspacePrompt).trim() } : {}),
               title: String(raw.title ?? (fallbackNum ? `LKPD Pertemuan ${fallbackNum}` : 'LKPD')),
               subtitle: String(raw.subtitle ?? ''),
@@ -1124,7 +1142,16 @@ export function RppModularView({
               toolsAndMaterials: Array.isArray(raw.toolsAndMaterials) ? raw.toolsAndMaterials : [],
               stimulusText: String(raw.stimulusText ?? ''),
               activitySteps: Array.isArray(raw.activitySteps) ? raw.activitySteps : [],
-              tasks: Array.isArray(raw.tasks) ? raw.tasks : [],
+              tasks: Array.isArray(raw.tasks)
+                ? raw.tasks.map((t, idx) => ({
+                    number: Math.max(1, Number(t?.number) || idx + 1),
+                    ...(t?.cognitiveLevel ? { cognitiveLevel: String(t.cognitiveLevel).trim() } : {}),
+                    prompt: String(t?.prompt ?? ''),
+                    ...(t?.responseHint ? { responseHint: String(t.responseHint).trim() } : {}),
+                    ...(t?.answerSpace ? { answerSpace: String(t.answerSpace).trim() } : {}),
+                    ...(t?.successNote ? { successNote: String(t.successNote).trim() } : {}),
+                  }))
+                : [],
               workspaceTable:
                 cols.length > 0 && raw.workspaceTable
                   ? {
@@ -1133,6 +1160,13 @@ export function RppModularView({
                       rows: toFirestoreSafeTableRows(raw.workspaceTable.rows),
                     }
                   : { title: '', columns: [], rows: [] },
+              ...(Array.isArray(raw.successCriteria) && raw.successCriteria.length > 0
+                ? { successCriteria: raw.successCriteria.map((x) => String(x ?? '').trim()).filter(Boolean) }
+                : {}),
+              ...(raw.scaffoldingHint ? { scaffoldingHint: String(raw.scaffoldingHint).trim() } : {}),
+              ...(Array.isArray(raw.qualityChecklist) && raw.qualityChecklist.length > 0
+                ? { qualityChecklist: raw.qualityChecklist.map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 8) }
+                : {}),
               expectedProduct: String(raw.expectedProduct ?? ''),
               studentReflection: Array.isArray(raw.studentReflection) ? raw.studentReflection : [],
             };
@@ -1836,21 +1870,30 @@ export function RppModularView({
         });
         notify('success', 'Stimulus grafik berhasil dibuat oleh AI Gemini.');
       } else if (stimulusType === 'comic' && Array.isArray(d.comicData?.panels) && d.comicData.panels.length > 0) {
-        const cleanPanels = d.comicData.panels.slice(0, 6).map((p, idx) => ({
-          panelNumber: Math.max(1, Math.round(Number(p.panelNumber) || idx + 1)),
-          setting: String(p.setting ?? '').trim(),
-          characters: String(p.characters ?? '').trim(),
-          visualDescription: String(p.visualDescription ?? '').trim(),
-          caption: String(p.caption ?? '').trim() || undefined,
-          bgColor: COMIC_PANEL_BACKGROUNDS[idx % COMIC_PANEL_BACKGROUNDS.length],
-          dialogue: (Array.isArray(p.dialogue) ? p.dialogue : [])
-            .slice(0, 4)
-            .map((line) => ({
-              speaker: String(line?.speaker ?? 'Tokoh').trim(),
-              text: String(line?.text ?? '').trim(),
-            }))
-            .filter((line) => line.text),
-        }));
+        const cleanPanels = d.comicData.panels.slice(0, 6).map((p, idx) => {
+          const rawPanel = p as unknown as { svgMarkup?: string; imageDataUrl?: string };
+          const safePanelImg = rawPanel.svgMarkup
+            ? svgToSafeDataUrl(String(rawPanel.svgMarkup))
+            : rawPanel.imageDataUrl && /^data:image\//i.test(rawPanel.imageDataUrl)
+              ? rawPanel.imageDataUrl
+              : '';
+          return {
+            panelNumber: Math.max(1, Math.round(Number(p.panelNumber) || idx + 1)),
+            setting: String(p.setting ?? '').trim(),
+            characters: String(p.characters ?? '').trim(),
+            visualDescription: String(p.visualDescription ?? '').trim(),
+            ...(safePanelImg ? { imageDataUrl: safePanelImg } : {}),
+            caption: String(p.caption ?? '').trim() || undefined,
+            bgColor: COMIC_PANEL_BACKGROUNDS[idx % COMIC_PANEL_BACKGROUNDS.length],
+            dialogue: (Array.isArray(p.dialogue) ? p.dialogue : [])
+              .slice(0, 4)
+              .map((line) => ({
+                speaker: String(line?.speaker ?? 'Tokoh').trim(),
+                text: String(line?.text ?? '').trim(),
+              }))
+              .filter((line) => line.text),
+          };
+        });
         patchStimulus({
           type: 'comic',
           title: title || String(d.comicData.title ?? '').trim() || 'Komik Stimulus',
@@ -1863,7 +1906,13 @@ export function RppModularView({
           updatedAt: now,
           engine: 'ai',
         });
-        notify('success', 'Stimulus komik berhasil dibuat oleh AI Gemini.');
+        const illustratedCount = cleanPanels.filter((panel) => Boolean(panel.imageDataUrl)).length;
+        notify(
+          'success',
+          illustratedCount > 0
+            ? `Stimulus komik bergambar (${illustratedCount}/${cleanPanels.length} panel) berhasil dibuat oleh AI.`
+            : 'Stimulus komik berhasil dibuat oleh AI Gemini.',
+        );
       } else if (stimulusType === 'image') {
         const safeSvgUrl = d.svgMarkup ? svgToSafeDataUrl(d.svgMarkup) : '';
         if (!safeSvgUrl && !String(d.content ?? '').trim()) {
@@ -3790,6 +3839,22 @@ export function RppModularView({
         <LkpdStagePanel
           lkpd={draft.rpmData?.lkpd}
           onChange={(next) => mutateDraft((p) => ({ ...p, rpmData: { ...(p.rpmData || {}), lkpd: next } }))}
+          teacherBrief={lkpdTeacherBrief}
+          onTeacherBriefChange={(val) => {
+            setLkpdTeacherBrief(val);
+            if (draft.rpmData?.lkpd) {
+              mutateDraft((p) => ({
+                ...p,
+                rpmData: {
+                  ...(p.rpmData || {}),
+                  lkpd: p.rpmData?.lkpd ? { ...p.rpmData.lkpd, teacherGuidance: val } : p.rpmData?.lkpd,
+                },
+              }));
+            }
+          }}
+          preferredApproach={lkpdPreferredApproach}
+          onPreferredApproachChange={setLkpdPreferredApproach}
+          targetMinutes={draft.totalMinutes}
           stage={{
             isGenerating: generatingKey === 'lkpd',
             elapsedSec,

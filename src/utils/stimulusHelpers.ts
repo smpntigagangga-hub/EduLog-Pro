@@ -460,10 +460,13 @@ export function buildStimulusPrintableHtml(stim?: RpmStimulus | null): string {
               `<div style="background:#fff;border:1.5px solid #334155;border-radius:8px;padding:4px 7px;margin-top:4px;font-size:10px;"><strong>${escapeHtml(d.speaker)}:</strong> “${escapeHtml(d.text)}”</div>`,
           )
           .join('');
+        const visualHtml = isSafeImageDataUrl(p.imageDataUrl)
+          ? `<div style="border:1.5px solid #1e293b;border-radius:4px;overflow:hidden;background:#fff;margin-bottom:4px;"><img src="${escapeHtml(p.imageDataUrl!)}" alt="${escapeHtml(p.visualDescription || p.setting || `Ilustrasi panel ${p.panelNumber}`)}" style="width:100%;height:auto;display:block;" /></div>`
+          : `<div style="font-size:9.5px;color:#475569;font-style:italic;background:#ffffffaa;border:1px dashed #94a3b8;border-radius:4px;padding:4px 6px;">${escapeHtml(p.visualDescription || '')}</div>`;
         return `
           <div style="border:2px solid #1e293b;border-radius:6px;padding:7px;background:${bg};break-inside:avoid;">
             <div style="font-size:10px;font-weight:700;color:#1e293b;margin-bottom:3px;">PANEL ${p.panelNumber} · ${escapeHtml(p.setting || '')}</div>
-            <div style="font-size:9.5px;color:#475569;font-style:italic;background:#ffffffaa;border:1px dashed #94a3b8;border-radius:4px;padding:4px 6px;">${escapeHtml(p.visualDescription || '')}</div>
+            ${visualHtml}
             ${dialogHtml}
             ${p.caption ? `<div style="margin-top:5px;background:#fef08a;border:1px solid #eab308;padding:3px 6px;font-size:9.5px;font-weight:600;color:#422006;">${escapeHtml(p.caption)}</div>` : ''}
           </div>
