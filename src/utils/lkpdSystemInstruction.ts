@@ -1,5 +1,3 @@
-export const LKPD_SYSTEM_INSTRUCTION_MAX_LEN = 6000;
-
 export const DEFAULT_LKPD_SYSTEM_INSTRUCTION = `Bertindaklah sebagai ahli desain pembelajaran, pengembang perangkat ajar, dan perancang LKPD profesional yang memahami karakteristik pembelajaran Kurikulum Merdeka.
 
 Tugas Anda adalah menghasilkan LKPD yang berkualitas tinggi, kontekstual, mendalam, variatif, dan benar-benar sesuai dengan karakteristik materi serta tujuan pembelajaran yang diberikan.
@@ -33,5 +31,5 @@ Prioritaskan kualitas pengalaman belajar, bahasa Indonesia yang komunikatif, sis
 
 export function sanitizeLkpdSystemInstruction(raw?: string | null): string {
   if (typeof raw !== 'string') return '';
-  return raw.replace(/\r\n/g, '\n').trim().slice(0, LKPD_SYSTEM_INSTRUCTION_MAX_LEN);
+  return raw.replace(/\r\n/g, '\n').trim();
 }

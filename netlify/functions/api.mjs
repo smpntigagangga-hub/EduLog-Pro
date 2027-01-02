@@ -1474,7 +1474,7 @@ export default async (req) => {
       const hasStimulus = Boolean(stimulusContent || stimulusTitle || stimulusBrief);
       const lkpdTeacherBrief = String(ctx.lkpdTeacherBrief ?? '').trim().slice(0, 1500);
       const lkpdPreferredApproach = String(ctx.lkpdPreferredApproach ?? '').trim().slice(0, 120);
-      const lkpdSystemInstruction = String(ctx.lkpdSystemInstruction ?? '').trim().slice(0, 6000);
+      const lkpdSystemInstruction = String(ctx.lkpdSystemInstruction ?? '').trim();
 
       const atpSteps = (Array.isArray(ctx.atpSteps) ? ctx.atpSteps : [])
         .slice(0, 20)

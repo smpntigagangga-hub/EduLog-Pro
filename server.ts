@@ -4442,7 +4442,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/rpp/generate-module/start', express.json({ limit: '512kb' }), (req, res) => {
+  app.post('/api/rpp/generate-module/start', express.json({ limit: '2mb' }), (req, res) => {
     const body = (req.body || {}) as Record<string, unknown>;
     const moduleKey = String(body.module ?? '').trim();
     if (!RPP_VALID_MODULES.has(moduleKey)) {
@@ -4493,7 +4493,7 @@ async function startServer() {
     const hasStimulus = Boolean(stimulusContent || stimulusTitle || stimulusBrief);
     const lkpdTeacherBrief = String(ctx.lkpdTeacherBrief ?? '').trim().slice(0, 1500);
     const lkpdPreferredApproach = String(ctx.lkpdPreferredApproach ?? '').trim().slice(0, 120);
-    const lkpdSystemInstruction = String(ctx.lkpdSystemInstruction ?? '').trim().slice(0, 6000);
+    const lkpdSystemInstruction = String(ctx.lkpdSystemInstruction ?? '').trim();
 
     const tps = (Array.isArray(ctx.tps) ? ctx.tps : [])
       .slice(0, 20)

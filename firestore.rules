@@ -177,7 +177,7 @@ service cloud.firestore {
             (data.developerPhotoUrl.size() <= 120000 && data.developerPhotoUrl.split(',')[0] in ['data:image/jpeg;base64', 'data:image/png;base64', 'data:image/webp;base64'])
           )
         ))
-        && (!('lkpdSystemInstruction' in data) || (data.lkpdSystemInstruction is string && data.lkpdSystemInstruction.size() <= 6000))
+        && (!('lkpdSystemInstruction' in data) || data.lkpdSystemInstruction is string)
         && isValidIsoDate(data.updatedAt);
     }
 

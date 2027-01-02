@@ -36,7 +36,6 @@ import {
   normalizeWorkspaceTableRows,
 } from '../../../utils/rppModels';
 import { RppSectionShell } from './RppSectionShell';
-import { LKPD_SYSTEM_INSTRUCTION_MAX_LEN } from '../../../utils/lkpdSystemInstruction';
 
 interface CommonStageProps {
   isGenerating: boolean;
@@ -900,14 +899,13 @@ export function LkpdStagePanel({
             )}
           </div>
           <span className="text-[10.5px] font-medium text-slate-500">
-            {systemInstruction.length.toLocaleString('id-ID')} / {LKPD_SYSTEM_INSTRUCTION_MAX_LEN.toLocaleString('id-ID')} karakter
+            {(systemInstruction.trim() ? systemInstruction.trim().split(/\s+/).length : 0).toLocaleString('id-ID')} kata · {systemInstruction.length.toLocaleString('id-ID')} karakter
           </span>
         </div>
 
         <textarea
           rows={5}
           value={systemInstruction}
-          maxLength={LKPD_SYSTEM_INSTRUCTION_MAX_LEN}
           readOnly={!canEditSystemInstruction}
           disabled={!canEditSystemInstruction}
           aria-label="Instruksi Sistem AI LKPD"

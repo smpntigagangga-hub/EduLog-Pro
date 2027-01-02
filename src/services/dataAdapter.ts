@@ -414,7 +414,7 @@ export async function saveCloudGlobalSettings(settings: GlobalSettings): Promise
   const payload: GlobalSettings = {
     ...settings,
     ...(typeof preservedLkpdInstruction === 'string'
-      ? { lkpdSystemInstruction: preservedLkpdInstruction.slice(0, 6000) }
+      ? { lkpdSystemInstruction: preservedLkpdInstruction }
       : {}),
     updatedAt,
   };
@@ -437,7 +437,7 @@ const LKPD_SYS_INST_CACHE_KEY = 'edulog_lkpd_sys_inst_v1';
 export function loadCachedLkpdSystemInstruction(): string {
   try {
     const raw = localStorage.getItem(LKPD_SYS_INST_CACHE_KEY);
-    return typeof raw === 'string' ? raw.slice(0, 6000) : '';
+    return typeof raw === 'string' ? raw : '';
   } catch {
     return '';
   }
@@ -445,7 +445,7 @@ export function loadCachedLkpdSystemInstruction(): string {
 
 function saveCachedLkpdSystemInstruction(instruction: string): void {
   try {
-    localStorage.setItem(LKPD_SYS_INST_CACHE_KEY, instruction.slice(0, 6000));
+    localStorage.setItem(LKPD_SYS_INST_CACHE_KEY, instruction);
   } catch {
     // ignore storage errors
   }
@@ -456,7 +456,7 @@ export async function fetchCloudLkpdSystemInstruction(): Promise<string> {
     const snap = await getDoc(doc(db, 'settings', 'global'));
     if (snap.exists()) {
       const data = snap.data() as Partial<GlobalSettings>;
-      const val = typeof data.lkpdSystemInstruction === 'string' ? data.lkpdSystemInstruction.slice(0, 6000) : '';
+      const val = typeof data.lkpdSystemInstruction === 'string' ? data.lkpdSystemInstruction : '';
       saveCachedLkpdSystemInstruction(val);
       return val;
     }
@@ -468,7 +468,7 @@ export async function fetchCloudLkpdSystemInstruction(): Promise<string> {
 
 export async function saveCloudLkpdSystemInstruction(instruction: string): Promise<string> {
   const path = 'settings/global';
-  const clean = instruction.replace(/\r\n/g, '\n').trim().slice(0, 6000);
+  const clean = instruction.replace(/\r\n/g, '\n').trim();
   const updatedAt = new Date().toISOString();
   try {
     const ref = doc(db, 'settings', 'global');
