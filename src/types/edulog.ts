@@ -761,10 +761,56 @@ export interface RpmModuleMeta {
   history?: RpmModuleHistoryEntry[];
 }
 
+export type RpmStimulusType = 'text' | 'image' | 'chart' | 'comic';
+export type RpmStimulusChartType = 'bar' | 'line' | 'pie';
+
+export interface RpmStimulusChartPoint {
+  label: string;
+  value: number;
+  color?: string;
+}
+
+export interface RpmStimulusChartData {
+  chartType: RpmStimulusChartType;
+  title?: string;
+  subtitle?: string;
+  xLabel?: string;
+  yLabel?: string;
+  unit?: string;
+  source?: string;
+  points: RpmStimulusChartPoint[];
+}
+
+export interface RpmStimulusComicDialogue {
+  speaker: string;
+  text: string;
+}
+
+export interface RpmStimulusComicPanel {
+  panelNumber: number;
+  setting: string;
+  characters: string;
+  visualDescription: string;
+  caption?: string;
+  dialogue: RpmStimulusComicDialogue[];
+  bgColor?: string;
+}
+
+export interface RpmStimulusComicData {
+  title?: string;
+  style?: string;
+  panels: RpmStimulusComicPanel[];
+}
+
 export interface RpmStimulus {
+  type?: RpmStimulusType;
   title: string;
   brief: string;
   content: string;
+  imageDataUrl?: string;
+  imageAlt?: string;
+  chartData?: RpmStimulusChartData;
+  comicData?: RpmStimulusComicData;
   updatedAt?: string;
   engine?: 'ai' | 'manual';
 }

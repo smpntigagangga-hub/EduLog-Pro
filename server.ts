@@ -4081,10 +4081,43 @@ async function startServer() {
     required: ['content'],
   };
 
+  const sanitizeServerSvg = (rawSvg: string): string => {
+    let svg = String(rawSvg || '')
+      .trim()
+      .replace(/^```(?:svg|xml)?\s*/i, '')
+      .replace(/```\s*$/i, '')
+      .trim();
+    const startIdx = svg.search(/<svg[\s>]/i);
+    const endIdx = svg.lastIndexOf('</svg>');
+    if (startIdx === -1 || endIdx === -1 || endIdx <= startIdx) return '';
+    svg = svg.slice(startIdx, endIdx + 6);
+    const forbidden = ['script', 'foreignObject', 'iframe', 'object', 'embed', 'link', 'audio', 'video', 'image'];
+    for (const tag of forbidden) {
+      svg = svg
+        .replace(new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, 'gi'), '')
+        .replace(new RegExp(`<${tag}\\b[^>]*\\/?>`, 'gi'), '');
+    }
+    svg = svg
+      .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/\s+(?:xlink:)?href\s*=\s*(?:"\s*(?:javascript:|vbscript:|data:|https?:|\/\/)[^"]*"|'\s*(?:javascript:|vbscript:|data:|https?:|\/\/)[^']*')/gi, '')
+      .replace(/url\(\s*(?:"|')?\s*(?:https?:|\/\/|javascript:|data:)[^)]*\)/gi, 'none')
+      .replace(/@import[^;]*;?/gi, '');
+    return svg.length <= 120_000 ? svg : '';
+  };
+
   app.post('/api/rpp/generate-stimulus/start', express.json({ limit: '128kb' }), (req, res) => {
     const body = (req.body || {}) as Record<string, unknown>;
     const title = String(body.title ?? '').trim().slice(0, 200);
     const brief = String(body.brief ?? '').trim().slice(0, 1500);
+    const rawStimType = String(body.stimulusType ?? 'text').trim().toLowerCase();
+    const stimulusType =
+      rawStimType === 'image' || rawStimType === 'chart' || rawStimType === 'comic'
+        ? rawStimType
+        : 'text';
+    const preferredChartType =
+      body.chartType === 'bar' || body.chartType === 'line' || body.chartType === 'pie'
+        ? body.chartType
+        : undefined;
     if (!title && !brief) {
       res.status(400).json({ error: 'Isi judul atau gambaran singkat stimulus terlebih dahulu.' });
       return;
@@ -4106,13 +4139,235 @@ async function startServer() {
       .slice(0, 15)
       .map((a) => {
         const o = (a || {}) as Record<string, unknown>;
-        const label = String(o.label ?? '').trim().slice(0, 400);
-        return label;
+        return String(o.label ?? '').trim().slice(0, 400);
       })
       .filter(Boolean);
 
     startTpAtpJob(res, async (ai) => {
       const variationId = crypto.randomUUID();
+      const inputPayload = JSON.stringify({
+        title: title || 'Stimulus Pembelajaran',
+        brief,
+        stimulusType,
+        preferredChartType,
+        subject,
+        className,
+        materialNames,
+        tps,
+        atpSteps: atpSteps.length > 0 ? atpSteps : undefined,
+        variationSeed: variationId,
+      });
+
+      if (stimulusType === 'chart') {
+        const interaction = await callFastGemini(ai, {
+          model: 'gemini-helium',
+          generation_config: { thinking_level: 'low' },
+          system_instruction: [
+            'Anda adalah penulis bahan ajar dan pakar literasi numerasi Kurikulum Merdeka EduLog Pro.',
+            'Tugas: Buat STIMULUS PEMBELAJARAN berupa GRAFIK DATA yang realistis, edukatif, relevan dengan topik, dan sesuai jenjang siswa.',
+            'ATURAN:',
+            `- Jika \`preferredChartType\` diberikan, WAJIB gunakan jenis itu. Jika kosong, pilih paling tepat: "bar" (perbandingan), "line" (tren waktu), atau "pie" (proporsi/persentase).`,
+            '- Sediakan 4–7 titik data (`points`) dengan label singkat (maks 18 karakter) dan nilai numerik positif yang masuk akal.',
+            '- Di kolom `content`, tulis pengantar singkat 1–2 paragraf + 2 pertanyaan pemantik membaca grafik tanpa markdown ** atau #.',
+            '- Cantumkan catatan sumber yang jujur (mis. "Data simulasi edukatif" bila bukan data resmi spesifik).',
+            `- ID variasi real-time: ${variationId}.`,
+          ].join('\n'),
+          input: inputPayload,
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                content: { type: 'string' },
+                chartData: {
+                  type: 'object',
+                  properties: {
+                    chartType: { type: 'string', enum: ['bar', 'line', 'pie'] },
+                    title: { type: 'string' },
+                    subtitle: { type: 'string' },
+                    xLabel: { type: 'string' },
+                    yLabel: { type: 'string' },
+                    unit: { type: 'string' },
+                    source: { type: 'string' },
+                    points: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          label: { type: 'string' },
+                          value: { type: 'number' },
+                        },
+                        required: ['label', 'value'],
+                      },
+                    },
+                  },
+                  required: ['chartType', 'title', 'points'],
+                },
+              },
+              required: ['content', 'chartData'],
+            },
+          },
+        });
+        const rawJson = (interaction.output_text || '').trim();
+        let parsed: Record<string, unknown>;
+        try {
+          parsed = JSON.parse(rawJson) as Record<string, unknown>;
+        } catch {
+          return { ok: false, statusCode: 502, error: 'Respons AI grafik tidak valid. Silakan coba lagi.' };
+        }
+        const chartData = parsed.chartData as Record<string, unknown> | undefined;
+        if (!chartData || !Array.isArray(chartData.points) || chartData.points.length === 0) {
+          return { ok: false, statusCode: 502, error: 'Data grafik AI kosong. Silakan coba lagi.' };
+        }
+        return {
+          ok: true,
+          statusCode: 200,
+          data: {
+            type: 'chart',
+            content: String(parsed.content ?? '').trim(),
+            chartData,
+          },
+        };
+      }
+
+      if (stimulusType === 'comic') {
+        const interaction = await callFastGemini(ai, {
+          model: 'gemini-helium',
+          generation_config: { thinking_level: 'low' },
+          system_instruction: [
+            'Anda adalah kreator komik edukasi Indonesia untuk EduLog Pro.',
+            'Tugas: Susun STIMULUS PEMBELAJARAN berupa STRIP KOMIK 4 panel yang seru, kontekstual bagi siswa Indonesia, jenaka ringan namun bermakna, dan selaras dengan materi/TP.',
+            'ATURAN:',
+            '- Buat TEPAT 4 panel runtut: Panel 1 (situasi awal), Panel 2 (masalah/pertanyaan muncul), Panel 3 (eksplorasi/diskusi seru), Panel 4 (punchline/pertanyaan pemantik terbuka untuk dibahas di kelas).',
+            '- Setiap panel memiliki `setting` singkat, `characters`, `visualDescription` yang hidup, 1–2 baris `dialogue` pendek & natural (bahasa ramah siswa), dan `caption` singkat.',
+            '- Di kolom `content`, tulis pengantar singkat + 2 pertanyaan diskusi setelah membaca komik (tanpa markdown ** atau #).',
+            `- ID variasi real-time: ${variationId}.`,
+          ].join('\n'),
+          input: inputPayload,
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                content: { type: 'string' },
+                comicData: {
+                  type: 'object',
+                  properties: {
+                    title: { type: 'string' },
+                    style: { type: 'string' },
+                    panels: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          panelNumber: { type: 'integer' },
+                          setting: { type: 'string' },
+                          characters: { type: 'string' },
+                          visualDescription: { type: 'string' },
+                          caption: { type: 'string' },
+                          dialogue: {
+                            type: 'array',
+                            items: {
+                              type: 'object',
+                              properties: {
+                                speaker: { type: 'string' },
+                                text: { type: 'string' },
+                              },
+                              required: ['speaker', 'text'],
+                            },
+                          },
+                        },
+                        required: ['panelNumber', 'setting', 'characters', 'visualDescription', 'dialogue'],
+                      },
+                    },
+                  },
+                  required: ['title', 'panels'],
+                },
+              },
+              required: ['content', 'comicData'],
+            },
+          },
+        });
+        const rawJson = (interaction.output_text || '').trim();
+        let parsed: Record<string, unknown>;
+        try {
+          parsed = JSON.parse(rawJson) as Record<string, unknown>;
+        } catch {
+          return { ok: false, statusCode: 502, error: 'Respons AI komik tidak valid. Silakan coba lagi.' };
+        }
+        const comicData = parsed.comicData as Record<string, unknown> | undefined;
+        if (!comicData || !Array.isArray(comicData.panels) || comicData.panels.length === 0) {
+          return { ok: false, statusCode: 502, error: 'Panel komik AI kosong. Silakan coba lagi.' };
+        }
+        return {
+          ok: true,
+          statusCode: 200,
+          data: {
+            type: 'comic',
+            content: String(parsed.content ?? '').trim(),
+            comicData,
+          },
+        };
+      }
+
+      if (stimulusType === 'image') {
+        const interaction = await callFastGemini(ai, {
+          model: 'gemini-helium',
+          generation_config: { thinking_level: 'low' },
+          system_instruction: [
+            'Anda adalah ilustrator vektor edukasi untuk EduLog Pro.',
+            'Tugas: Buat STIMULUS PEMBELAJARAN berupa ILUSTRASI SVG flat-design yang rapi, berwarna harmonis, mudah dipahami siswa, dengan viewBox="0 0 640 360" dan xmlns="http://www.w3.org/2000/svg".',
+            'ATURAN KETAT SVG:',
+            '- Gunakan elemen vektor murni (`rect`, `circle`, `ellipse`, `path`, `polygon`, `line`, `polyline`, `text`, `g`, `defs`, `linearGradient`, `stop`).',
+            '- DILARANG menggunakan `<script>`, `<foreignObject>`, `<image>`, URL eksternal, `on*`, atau `@import`.',
+            '- Buat komposisi yang jelas, seimbang, ada latar belakang lembut, elemen visual utama yang relevan dengan topik, dan label teks berbahasa Indonesia singkat yang terbaca jelas (font-family="system-ui,sans-serif").',
+            '- Di kolom `content`, tulis pengantar singkat + 2 pertanyaan pengamatan gambar (tanpa markdown ** atau #).',
+            `- ID variasi real-time: ${variationId}.`,
+          ].join('\n'),
+          input: inputPayload,
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                imageAlt: { type: 'string' },
+                content: { type: 'string' },
+                svgMarkup: { type: 'string' },
+              },
+              required: ['imageAlt', 'content', 'svgMarkup'],
+            },
+          },
+        });
+        const rawJson = (interaction.output_text || '').trim();
+        let parsed: Record<string, unknown>;
+        try {
+          parsed = JSON.parse(rawJson) as Record<string, unknown>;
+        } catch {
+          return { ok: false, statusCode: 502, error: 'Respons AI ilustrasi tidak valid. Silakan coba lagi.' };
+        }
+        const safeSvg = sanitizeServerSvg(String(parsed.svgMarkup ?? ''));
+        if (!safeSvg) {
+          return { ok: false, statusCode: 502, error: 'Ilustrasi SVG AI tidak valid. Coba ulang atau unggah gambar.' };
+        }
+        return {
+          ok: true,
+          statusCode: 200,
+          data: {
+            type: 'image',
+            imageAlt: String(parsed.imageAlt ?? title).trim(),
+            content: String(parsed.content ?? '').trim(),
+            svgMarkup: safeSvg,
+          },
+        };
+      }
+
+      // Default: text stimulus
       const interaction = await callFastGemini(ai, {
         model: 'gemini-helium',
         generation_config: { thinking_level: 'low' },
@@ -4125,16 +4380,7 @@ async function startServer() {
           '- Gunakan bahasa yang sesuai jenjang kelas siswa, tanpa simbol markdown seperti ** atau #.',
           `- ID variasi real-time: ${variationId}. Buat kalimat orisinal dan tidak klise.`,
         ].join('\n'),
-        input: JSON.stringify({
-          title: title || 'Stimulus Pembelajaran',
-          brief,
-          subject,
-          className,
-          materialNames,
-          tps,
-          atpSteps: atpSteps.length > 0 ? atpSteps : undefined,
-          variationSeed: variationId,
-        }),
+        input: inputPayload,
         store: false,
         response_format: {
           type: 'text',
@@ -4156,7 +4402,7 @@ async function startServer() {
       if (!content) {
         return { ok: false, statusCode: 502, error: 'Teks stimulus AI kosong. Silakan coba lagi.' };
       }
-      return { ok: true, statusCode: 200, data: { content } };
+      return { ok: true, statusCode: 200, data: { type: 'text', content } };
     });
   });
 

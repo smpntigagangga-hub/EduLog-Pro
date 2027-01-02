@@ -24,6 +24,12 @@ import {
   RotateCcw,
   Cloud,
   Download,
+  FileText,
+  Image as ImageIcon,
+  BarChart3,
+  Upload,
+  Plus,
+  Trash2,
 } from 'lucide-react';
 import type {
   AdminDocStatus,
@@ -43,6 +49,11 @@ import type {
   RpmModuleKey,
   RpmModularData,
   RpmRubricModule,
+  RpmStimulus,
+  RpmStimulusChartData,
+  RpmStimulusChartType,
+  RpmStimulusComicData,
+  RpmStimulusType,
   SchoolBackupConfig,
   SchoolCalendar,
   SchoolClass,
@@ -92,6 +103,17 @@ import { runTpAtpAsyncJob } from '../../utils/tpAtpApi';
 import { RppDashboard } from './rpp/RppDashboard';
 import { RppSectionShell } from './rpp/RppSectionShell';
 import { RppPrintPreview, type PrintPackageOption } from './rpp/RppPrintPreview';
+import { StimulusPreviewCard } from './rpp/StimulusPreviewCard';
+import {
+  buildStimulusSummaryForAi,
+  COMIC_PANEL_BACKGROUNDS,
+  compressUploadedImageFile,
+  getStimulusType,
+  hasStimulusPayload,
+  normalizeChartData,
+  STIMULUS_CHART_PALETTE,
+  svgToSafeDataUrl,
+} from '../../utils/stimulusHelpers';
 import {
   AlignmentStagePanel,
   AssessmentStagePanel,
@@ -187,6 +209,9 @@ export function RppModularView({
   const [isEditingMap, setIsEditingMap] = useState<Record<string, boolean>>({});
   const [generatingKey, setGeneratingKey] = useState<string | null>(null);
   const [generatingStimulus, setGeneratingStimulus] = useState(false);
+  const [uploadingStimulusImage, setUploadingStimulusImage] = useState(false);
+  const [preferredChartType, setPreferredChartType] = useState<'auto' | RpmStimulusChartType>('auto');
+  const stimulusFileInputRef = useRef<HTMLInputElement | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [saveState, setSaveState] = useState<'idle' | 'waiting' | 'saving' | 'saved' | 'error'>('idle');
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -903,7 +928,7 @@ export function RppModularView({
     const jpPerMeeting = scheduleSummary.avgJpPerMeeting;
     const minutesPerJp = scheduleSummary.firstMinutesPerJp;
     const stim = draft.rpmData?.stimulus;
-    const hasStimulus = Boolean(stim && (stim.title?.trim() || stim.brief?.trim() || stim.content?.trim()));
+    const hasStimulus = hasStimulusPayload(stim) || Boolean(stim?.title?.trim() || stim?.brief?.trim());
     return {
       subject: draft.subject,
       phase: draft.phase,
@@ -938,7 +963,7 @@ export function RppModularView({
         ? {
             title: (stim.title || '').trim(),
             brief: (stim.brief || '').trim(),
-            content: (stim.content || '').trim(),
+            content: buildStimulusSummaryForAi(stim),
           }
         : undefined,
       selectedModel,
@@ -1696,53 +1721,176 @@ export function RppModularView({
     });
   };
 
+  const patchStimulus = (patch: Partial<RpmStimulus>) => {
+    mutateDraft((prev) => {
+      const existing = prev.rpmData?.stimulus;
+      return {
+        ...prev,
+        rpmData: {
+          ...(prev.rpmData || {}),
+          stimulus: {
+            type: existing?.type || 'text',
+            title: existing?.title || '',
+            brief: existing?.brief || '',
+            content: existing?.content || '',
+            ...(existing || {}),
+            ...patch,
+          },
+        },
+      };
+    });
+  };
+
+  const handleUploadStimulusImage = async (file: File | null | undefined) => {
+    if (!file) return;
+    setUploadingStimulusImage(true);
+    try {
+      const dataUrl = await compressUploadedImageFile(file);
+      mutateDraft((prev) => {
+        const existing = prev.rpmData?.stimulus;
+        const nextType: RpmStimulusType = existing?.type === 'comic' ? 'comic' : 'image';
+        return {
+          ...prev,
+          rpmData: {
+            ...(prev.rpmData || {}),
+            stimulus: {
+              ...(existing || {}),
+              type: nextType,
+              title: existing?.title || file.name.replace(/\.[^.]+$/, ''),
+              brief: existing?.brief || '',
+              content: existing?.content || '',
+              imageDataUrl: dataUrl,
+              imageAlt: existing?.imageAlt || existing?.title || file.name.replace(/\.[^.]+$/, ''),
+              updatedAt: new Date().toISOString(),
+              engine: 'manual',
+            },
+          },
+        };
+      });
+      notify('success', 'Gambar stimulus berhasil diunggah dan dikompres otomatis.');
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Gagal mengunggah gambar stimulus.');
+    } finally {
+      setUploadingStimulusImage(false);
+      if (stimulusFileInputRef.current) {
+        stimulusFileInputRef.current.value = '';
+      }
+    }
+  };
+
   const handleGenerateStimulus = async () => {
     const base = latestDraftRef.current || draft;
     if (!base) return;
-    const title = (base.rpmData?.stimulus?.title || '').trim();
-    const brief = (base.rpmData?.stimulus?.brief || '').trim();
+    const stim = base.rpmData?.stimulus;
+    const stimulusType = getStimulusType(stim);
+    const title = (stim?.title || '').trim();
+    const brief = (stim?.brief || '').trim();
     if (!title && !brief) {
       notify('error', 'Isi judul atau gambaran singkat stimulus terlebih dahulu.');
       return;
     }
     setGeneratingStimulus(true);
     try {
-      const apiRes = await runTpAtpAsyncJob<{ content: string }>(
-        '/api/rpp/generate-stimulus/start',
-        {
-          title,
-          brief,
-          subject: base.subject,
-          className: base.className || '',
-          materialNames: base.materialNames || [],
-          tps: selectedTps.map((t) => ({ code: t.code, description: t.description })),
-          atpSteps: selectedAtpSteps.map((a) => ({
-            label: a.label,
-            element: a.element,
-            tpCodes: a.tpCodes,
-          })),
-        },
-      );
-      if (apiRes.ok && apiRes.data?.content) {
-        mutateDraft((prev) => ({
-          ...prev,
-          rpmData: {
-            ...(prev.rpmData || {}),
-            stimulus: {
-              title: prev.rpmData?.stimulus?.title || title,
-              brief: prev.rpmData?.stimulus?.brief || brief,
-              content: apiRes.data.content,
-              updatedAt: new Date().toISOString(),
-              engine: 'ai',
-            },
-          },
-        }));
-        notify('success', 'Stimulus pembelajaran berhasil dibuat oleh AI Gemini.');
-      } else {
+      const apiRes = await runTpAtpAsyncJob<{
+        type?: RpmStimulusType;
+        content?: string;
+        imageAlt?: string;
+        svgMarkup?: string;
+        chartData?: RpmStimulusChartData;
+        comicData?: RpmStimulusComicData;
+      }>('/api/rpp/generate-stimulus/start', {
+        title,
+        brief,
+        stimulusType,
+        chartType: stimulusType === 'chart' && preferredChartType !== 'auto' ? preferredChartType : undefined,
+        subject: base.subject,
+        className: base.className || '',
+        materialNames: base.materialNames || [],
+        tps: selectedTps.map((t) => ({ code: t.code, description: t.description })),
+        atpSteps: selectedAtpSteps.map((a) => ({
+          label: a.label,
+          element: a.element,
+          tpCodes: a.tpCodes,
+        })),
+      });
+
+      if (!apiRes.ok || !apiRes.data) {
         notify(
           'error',
           `Gagal membuat stimulus AI: ${apiRes.ok ? 'Respons kosong.' : apiRes.error}`,
         );
+        return;
+      }
+
+      const d = apiRes.data;
+      const now = new Date().toISOString();
+      if (stimulusType === 'chart' && d.chartData?.points?.length) {
+        const cleanChart = normalizeChartData(d.chartData);
+        patchStimulus({
+          type: 'chart',
+          title: title || cleanChart.title || 'Grafik Data Stimulus',
+          content: String(d.content ?? '').trim(),
+          chartData: cleanChart,
+          updatedAt: now,
+          engine: 'ai',
+        });
+        notify('success', 'Stimulus grafik berhasil dibuat oleh AI Gemini.');
+      } else if (stimulusType === 'comic' && Array.isArray(d.comicData?.panels) && d.comicData.panels.length > 0) {
+        const cleanPanels = d.comicData.panels.slice(0, 6).map((p, idx) => ({
+          panelNumber: Math.max(1, Math.round(Number(p.panelNumber) || idx + 1)),
+          setting: String(p.setting ?? '').trim(),
+          characters: String(p.characters ?? '').trim(),
+          visualDescription: String(p.visualDescription ?? '').trim(),
+          caption: String(p.caption ?? '').trim() || undefined,
+          bgColor: COMIC_PANEL_BACKGROUNDS[idx % COMIC_PANEL_BACKGROUNDS.length],
+          dialogue: (Array.isArray(p.dialogue) ? p.dialogue : [])
+            .slice(0, 4)
+            .map((line) => ({
+              speaker: String(line?.speaker ?? 'Tokoh').trim(),
+              text: String(line?.text ?? '').trim(),
+            }))
+            .filter((line) => line.text),
+        }));
+        patchStimulus({
+          type: 'comic',
+          title: title || String(d.comicData.title ?? '').trim() || 'Komik Stimulus',
+          content: String(d.content ?? '').trim(),
+          comicData: {
+            title: String(d.comicData.title ?? title).trim() || undefined,
+            style: String(d.comicData.style ?? 'Ilustrasi Edukasi').trim() || undefined,
+            panels: cleanPanels,
+          },
+          updatedAt: now,
+          engine: 'ai',
+        });
+        notify('success', 'Stimulus komik berhasil dibuat oleh AI Gemini.');
+      } else if (stimulusType === 'image') {
+        const safeSvgUrl = d.svgMarkup ? svgToSafeDataUrl(d.svgMarkup) : '';
+        if (!safeSvgUrl && !String(d.content ?? '').trim()) {
+          notify('error', 'AI belum menghasilkan ilustrasi yang valid. Coba ulang atau unggah gambar dari perangkat.');
+          return;
+        }
+        patchStimulus({
+          type: 'image',
+          title: title || 'Ilustrasi Pembelajaran',
+          content: String(d.content ?? '').trim(),
+          ...(safeSvgUrl ? { imageDataUrl: safeSvgUrl } : {}),
+          imageAlt: String(d.imageAlt ?? title).trim() || undefined,
+          updatedAt: now,
+          engine: 'ai',
+        });
+        notify('success', 'Ilustrasi gambar stimulus berhasil dibuat oleh AI Gemini.');
+      } else if (String(d.content ?? '').trim()) {
+        patchStimulus({
+          type: 'text',
+          title: title || 'Stimulus Pembelajaran',
+          content: String(d.content ?? '').trim(),
+          updatedAt: now,
+          engine: 'ai',
+        });
+        notify('success', 'Stimulus teks berhasil dibuat oleh AI Gemini.');
+      } else {
+        notify('error', 'Gagal membuat stimulus AI: Respons kosong.');
       }
     } catch (err) {
       notify(
@@ -2634,142 +2782,483 @@ export function RppModularView({
           </div>
 
           {/* G. Stimulus Pembelajaran (Opsional · AI Real-Time) */}
-          <div className="space-y-3 pt-4 border-t border-slate-200">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <p className="text-xs font-bold text-slate-800">
-                  G. Stimulus Pembelajaran (Opsional · AI Real-Time)
-                </p>
-                <p className="text-[11px] text-slate-500 mt-0.5">
-                  Cukup isi judul dan gambaran singkat, lalu klik Generate Stimulus AI. Stimulus akan dipakai otomatis pada tahap Desain, Pengalaman Belajar, Asesmen, dan LKPD.
-                </p>
-              </div>
-              {draft.rpmData?.stimulus?.content && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    mutateDraft((prev) => ({
-                      ...prev,
-                      rpmData: {
-                        ...(prev.rpmData || {}),
-                        stimulus: undefined,
-                      },
-                    }))
-                  }
-                  className="text-[11px] font-medium text-rose-600 hover:underline cursor-pointer"
-                >
-                  Hapus Stimulus
-                </button>
-              )}
-            </div>
+          {(() => {
+            const stim = draft.rpmData?.stimulus;
+            const stimType = getStimulusType(stim);
+            const hasAnyStim = hasStimulusPayload(stim);
+            const stimTypeOptions: Array<{
+              key: RpmStimulusType;
+              label: string;
+              desc: string;
+              icon: typeof FileText;
+            }> = [
+              { key: 'text', label: 'Teks', desc: 'Narasi / Studi Kasus', icon: FileText },
+              { key: 'image', label: 'Gambar', desc: 'Ilustrasi AI / Upload', icon: ImageIcon },
+              { key: 'chart', label: 'Grafik', desc: 'Batang / Garis / Lingkaran', icon: BarChart3 },
+              { key: 'comic', label: 'Komik', desc: 'Strip 3–4 Panel', icon: BookOpen },
+            ];
+            const briefPlaceholder: Record<RpmStimulusType, string> = {
+              text: 'Ceritakan singkat isu/fenomena/data yang ingin dijadikan bahan bacaan siswa...',
+              image: 'Jelaskan adegan, objek, atau diagram yang ingin divisualisasikan untuk siswa...',
+              chart: 'Jelaskan topik data & perbandingan yang ingin ditampilkan dalam grafik (mis. volume sampah plastik 2021–2025)...',
+              comic: 'Jelaskan tokoh, konflik/situasi lucu, dan pesan utama yang ingin dimuat dalam komik 4 panel...',
+            };
+            const aiBtnLabel: Record<RpmStimulusType, string> = {
+              text: hasAnyStim ? 'Generate Ulang Teks AI' : 'Generate Teks AI',
+              image: stim?.imageDataUrl ? 'Generate Ulang Ilustrasi AI' : 'Generate Ilustrasi AI',
+              chart: stim?.chartData?.points?.length ? 'Generate Ulang Grafik AI' : 'Generate Grafik AI',
+              comic: stim?.comicData?.panels?.length ? 'Generate Ulang Komik AI' : 'Generate Komik AI',
+            };
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-              <label className="space-y-1">
-                <span className="font-semibold text-slate-700">Judul Stimulus</span>
-                <input
-                  type="text"
-                  value={draft.rpmData?.stimulus?.title || ''}
-                  onChange={(e) =>
-                    mutateDraft((prev) => ({
-                      ...prev,
-                      rpmData: {
-                        ...(prev.rpmData || {}),
-                        stimulus: {
-                          title: e.target.value,
-                          brief: prev.rpmData?.stimulus?.brief || '',
-                          content: prev.rpmData?.stimulus?.content || '',
-                          engine: prev.rpmData?.stimulus?.engine,
-                          updatedAt: prev.rpmData?.stimulus?.updatedAt,
-                        },
-                      },
-                    }))
-                  }
-                  placeholder="mis. Darurat Sampah Plastik di Sungai Sekitar Sekolah"
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="font-semibold text-slate-700">Gambaran Singkat Stimulus</span>
-                <textarea
-                  rows={2}
-                  value={draft.rpmData?.stimulus?.brief || ''}
-                  onChange={(e) =>
-                    mutateDraft((prev) => ({
-                      ...prev,
-                      rpmData: {
-                        ...(prev.rpmData || {}),
-                        stimulus: {
-                          title: prev.rpmData?.stimulus?.title || '',
-                          brief: e.target.value,
-                          content: prev.rpmData?.stimulus?.content || '',
-                          engine: prev.rpmData?.stimulus?.engine,
-                          updatedAt: prev.rpmData?.stimulus?.updatedAt,
-                        },
-                      },
-                    }))
-                  }
-                  placeholder="Ceritakan singkat isu/fenomena/data yang ingin dijadikan bahan stimulus siswa..."
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
-                />
-              </label>
-            </div>
+            return (
+              <div className="space-y-3 pt-4 border-t border-slate-200">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-bold text-slate-800">
+                      G. Stimulus Pembelajaran (Opsional · AI Real-Time)
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Pilih format <strong>Teks</strong>, <strong>Gambar</strong>, <strong>Grafik</strong>, atau <strong>Komik</strong>. Stimulus dipakai otomatis pada Desain, Pengalaman Belajar, Asesmen, LKPD, dan cetak RPP/RPM.
+                    </p>
+                  </div>
+                  {(hasAnyStim || stim?.title || stim?.brief) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        mutateDraft((prev) => ({
+                          ...prev,
+                          rpmData: {
+                            ...(prev.rpmData || {}),
+                            stimulus: undefined,
+                          },
+                        }))
+                      }
+                      className="text-[11px] font-medium text-rose-600 hover:underline cursor-pointer"
+                    >
+                      Hapus Stimulus
+                    </button>
+                  )}
+                </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={
-                  generatingStimulus ||
-                  (!draft.rpmData?.stimulus?.title?.trim() && !draft.rpmData?.stimulus?.brief?.trim())
-                }
-                onClick={() => void handleGenerateStimulus()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-              >
-                {generatingStimulus ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Menyusun Stimulus AI...</span>
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>{draft.rpmData?.stimulus?.content ? 'Generate Ulang Stimulus AI' : 'Generate Stimulus AI'}</span>
-                  </>
+                {/* Format Stimulus Selector */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {stimTypeOptions.map((opt) => {
+                    const active = stimType === opt.key;
+                    const Icon = opt.icon;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => patchStimulus({ type: opt.key })}
+                        aria-pressed={active}
+                        className={`text-left p-2.5 rounded-xl border transition-colors cursor-pointer flex items-center gap-2.5 ${
+                          active
+                            ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm'
+                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-white' : 'text-indigo-600'}`} />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold leading-tight">{opt.label}</div>
+                          <div className={`text-[10px] truncate ${active ? 'text-indigo-100' : 'text-slate-500'}`}>
+                            {opt.desc}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                  <label className="space-y-1">
+                    <span className="font-semibold text-slate-700">Judul Stimulus</span>
+                    <input
+                      type="text"
+                      value={stim?.title || ''}
+                      onChange={(e) => patchStimulus({ title: e.target.value })}
+                      placeholder="mis. Darurat Sampah Plastik di Sungai Sekitar Sekolah"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="font-semibold text-slate-700">Gambaran Singkat Stimulus</span>
+                    <textarea
+                      rows={2}
+                      value={stim?.brief || ''}
+                      onChange={(e) => patchStimulus({ brief: e.target.value })}
+                      placeholder={briefPlaceholder[stimType]}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                    />
+                  </label>
+                </div>
+
+                {/* Actions row */}
+                <div className="flex flex-wrap items-center gap-2">
+                  {stimType === 'chart' && (
+                    <select
+                      value={preferredChartType}
+                      onChange={(e) => setPreferredChartType(e.target.value as 'auto' | RpmStimulusChartType)}
+                      className="px-2.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                      aria-label="Jenis Grafik"
+                    >
+                      <option value="auto">Jenis: Otomatis AI</option>
+                      <option value="bar">Grafik Batang</option>
+                      <option value="line">Grafik Garis</option>
+                      <option value="pie">Diagram Lingkaran</option>
+                    </select>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={generatingStimulus || (!stim?.title?.trim() && !stim?.brief?.trim())}
+                    onClick={() => void handleGenerateStimulus()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    {generatingStimulus ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Menyusun {stimType === 'image' ? 'Ilustrasi' : stimType === 'chart' ? 'Grafik' : stimType === 'comic' ? 'Komik' : 'Stimulus'} AI...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>{aiBtnLabel[stimType]}</span>
+                      </>
+                    )}
+                  </button>
+
+                  {(stimType === 'image' || stimType === 'comic') && (
+                    <>
+                      <input
+                        ref={stimulusFileInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        className="hidden"
+                        onChange={(e) => void handleUploadStimulusImage(e.target.files?.[0])}
+                      />
+                      <button
+                        type="button"
+                        disabled={uploadingStimulusImage}
+                        onClick={() => stimulusFileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                      >
+                        {uploadingStimulusImage ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5" />
+                        )}
+                        <span>{stimType === 'comic' ? 'Upload Gambar Komik' : 'Upload Gambar'}</span>
+                      </button>
+                    </>
+                  )}
+
+                  {stimType === 'chart' && !stim?.chartData?.points?.length && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        patchStimulus({
+                          type: 'chart',
+                          chartData: {
+                            chartType: preferredChartType === 'auto' ? 'bar' : preferredChartType,
+                            title: stim?.title || 'Data Pengamatan',
+                            xLabel: 'Kategori',
+                            yLabel: 'Jumlah',
+                            unit: '',
+                            points: [
+                              { label: 'Kategori A', value: 25, color: STIMULUS_CHART_PALETTE[0] },
+                              { label: 'Kategori B', value: 40, color: STIMULUS_CHART_PALETTE[1] },
+                              { label: 'Kategori C', value: 30, color: STIMULUS_CHART_PALETTE[2] },
+                            ],
+                          },
+                          engine: 'manual',
+                          updatedAt: new Date().toISOString(),
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Isi Data Grafik Manual</span>
+                    </button>
+                  )}
+
+                  {stim?.engine === 'ai' && (
+                    <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                      Dihasilkan AI Gemini
+                    </span>
+                  )}
+                </div>
+
+                {/* Live Preview */}
+                {hasAnyStim && <StimulusPreviewCard stimulus={stim} />}
+
+                {/* Inline Chart Editor */}
+                {stimType === 'chart' && stim?.chartData && (
+                  <div className="rounded-xl border border-sky-200 bg-sky-50/40 p-3.5 space-y-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-sky-950">Edit Data Grafik</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const cur = stim.chartData!;
+                          if (cur.points.length >= 12) return;
+                          patchStimulus({
+                            chartData: {
+                              ...cur,
+                              points: [
+                                ...cur.points,
+                                {
+                                  label: `Data ${cur.points.length + 1}`,
+                                  value: 10,
+                                  color: STIMULUS_CHART_PALETTE[cur.points.length % STIMULUS_CHART_PALETTE.length],
+                                },
+                              ],
+                            },
+                            engine: 'manual',
+                          });
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-sky-200 text-sky-700 font-semibold hover:bg-sky-100/60 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Tambah Baris</span>
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <label className="space-y-1">
+                        <span className="font-semibold text-slate-700">Bentuk</span>
+                        <select
+                          value={stim.chartData.chartType}
+                          onChange={(e) =>
+                            patchStimulus({
+                              chartData: {
+                                ...stim.chartData!,
+                                chartType: e.target.value as RpmStimulusChartType,
+                              },
+                              engine: 'manual',
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
+                        >
+                          <option value="bar">Batang</option>
+                          <option value="line">Garis</option>
+                          <option value="pie">Lingkaran</option>
+                        </select>
+                      </label>
+                      <label className="space-y-1">
+                        <span className="font-semibold text-slate-700">Satuan</span>
+                        <input
+                          type="text"
+                          value={stim.chartData.unit || ''}
+                          onChange={(e) =>
+                            patchStimulus({
+                              chartData: { ...stim.chartData!, unit: e.target.value },
+                              engine: 'manual',
+                            })
+                          }
+                          placeholder="%, kg, orang"
+                          className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
+                        />
+                      </label>
+                      <label className="space-y-1 col-span-2">
+                        <span className="font-semibold text-slate-700">Sumber Data (Opsional)</span>
+                        <input
+                          type="text"
+                          value={stim.chartData.source || ''}
+                          onChange={(e) =>
+                            patchStimulus({
+                              chartData: { ...stim.chartData!, source: e.target.value },
+                              engine: 'manual',
+                            })
+                          }
+                          placeholder="mis. Data Simulasi EduLog / BPS"
+                          className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
+                        />
+                      </label>
+                    </div>
+                    <div className="space-y-1.5">
+                      {stim.chartData.points.map((pt, idx) => (
+                        <div key={`pt-${idx}`} className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            value={pt.label}
+                            onChange={(e) => {
+                              const nextPts = stim.chartData!.points.map((p, i) =>
+                                i === idx ? { ...p, label: e.target.value } : p,
+                              );
+                              patchStimulus({
+                                chartData: { ...stim.chartData!, points: nextPts },
+                                engine: 'manual',
+                              });
+                            }}
+                            placeholder="Label"
+                            className="flex-1 px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
+                          />
+                          <input
+                            type="number"
+                            step="any"
+                            value={pt.value}
+                            onChange={(e) => {
+                              const nextPts = stim.chartData!.points.map((p, i) =>
+                                i === idx ? { ...p, value: Number(e.target.value) || 0 } : p,
+                              );
+                              patchStimulus({
+                                chartData: { ...stim.chartData!, points: nextPts },
+                                engine: 'manual',
+                              });
+                            }}
+                            className="w-28 px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
+                          />
+                          <button
+                            type="button"
+                            disabled={stim.chartData!.points.length <= 1}
+                            onClick={() => {
+                              const nextPts = stim.chartData!.points.filter((_, i) => i !== idx);
+                              patchStimulus({
+                                chartData: { ...stim.chartData!, points: nextPts },
+                                engine: 'manual',
+                              });
+                            }}
+                            className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 disabled:opacity-40 cursor-pointer"
+                            aria-label="Hapus baris data"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
                 )}
-              </button>
-              {draft.rpmData?.stimulus?.engine === 'ai' && (
-                <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
-                  Dihasilkan AI Gemini
-                </span>
-              )}
-            </div>
 
-            {(draft.rpmData?.stimulus?.content || generatingStimulus) && (
-              <label className="block space-y-1 text-xs">
-                <span className="font-semibold text-slate-700">Teks Stimulus Pembelajaran (dapat diedit manual)</span>
-                <textarea
-                  rows={5}
-                  value={draft.rpmData?.stimulus?.content || ''}
-                  onChange={(e) =>
-                    mutateDraft((prev) => ({
-                      ...prev,
-                      rpmData: {
-                        ...(prev.rpmData || {}),
-                        stimulus: {
-                          title: prev.rpmData?.stimulus?.title || '',
-                          brief: prev.rpmData?.stimulus?.brief || '',
+                {/* Inline Comic Editor */}
+                {stimType === 'comic' && stim?.comicData?.panels?.length ? (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/40 p-3.5 space-y-2.5 text-xs">
+                    <p className="font-bold text-amber-950">Edit Panel Komik (opsional)</p>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      {stim.comicData.panels.map((panel, pIdx) => (
+                        <div key={`edit-panel-${pIdx}`} className="bg-white border border-amber-200 rounded-lg p-2.5 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-slate-800">Panel {panel.panelNumber}</span>
+                            <input
+                              type="text"
+                              value={panel.setting}
+                              onChange={(e) => {
+                                const nextPanels = stim.comicData!.panels.map((p, i) =>
+                                  i === pIdx ? { ...p, setting: e.target.value } : p,
+                                );
+                                patchStimulus({
+                                  comicData: { ...stim.comicData!, panels: nextPanels },
+                                  engine: 'manual',
+                                });
+                              }}
+                              placeholder="Latar tempat"
+                              className="w-40 px-2 py-1 border border-slate-200 rounded text-[11px]"
+                            />
+                          </div>
+                          <input
+                            type="text"
+                            value={panel.visualDescription}
+                            onChange={(e) => {
+                              const nextPanels = stim.comicData!.panels.map((p, i) =>
+                                i === pIdx ? { ...p, visualDescription: e.target.value } : p,
+                              );
+                              patchStimulus({
+                                comicData: { ...stim.comicData!, panels: nextPanels },
+                                engine: 'manual',
+                              });
+                            }}
+                            placeholder="Deskripsi adegan visual"
+                            className="w-full px-2 py-1 border border-slate-200 rounded text-[11px]"
+                          />
+                          {(panel.dialogue || []).map((d, dIdx) => (
+                            <div key={`dlg-${dIdx}`} className="flex gap-1.5">
+                              <input
+                                type="text"
+                                value={d.speaker}
+                                onChange={(e) => {
+                                  const nextDlg = panel.dialogue.map((x, j) =>
+                                    j === dIdx ? { ...x, speaker: e.target.value } : x,
+                                  );
+                                  const nextPanels = stim.comicData!.panels.map((p, i) =>
+                                    i === pIdx ? { ...p, dialogue: nextDlg } : p,
+                                  );
+                                  patchStimulus({
+                                    comicData: { ...stim.comicData!, panels: nextPanels },
+                                    engine: 'manual',
+                                  });
+                                }}
+                                placeholder="Tokoh"
+                                className="w-24 px-2 py-1 border border-slate-200 rounded text-[11px] font-semibold"
+                              />
+                              <input
+                                type="text"
+                                value={d.text}
+                                onChange={(e) => {
+                                  const nextDlg = panel.dialogue.map((x, j) =>
+                                    j === dIdx ? { ...x, text: e.target.value } : x,
+                                  );
+                                  const nextPanels = stim.comicData!.panels.map((p, i) =>
+                                    i === pIdx ? { ...p, dialogue: nextDlg } : p,
+                                  );
+                                  patchStimulus({
+                                    comicData: { ...stim.comicData!, panels: nextPanels },
+                                    engine: 'manual',
+                                  });
+                                }}
+                                placeholder="Dialog tokoh..."
+                                className="flex-1 px-2 py-1 border border-slate-200 rounded text-[11px]"
+                              />
+                            </div>
+                          ))}
+                          <input
+                            type="text"
+                            value={panel.caption || ''}
+                            onChange={(e) => {
+                              const nextPanels = stim.comicData!.panels.map((p, i) =>
+                                i === pIdx ? { ...p, caption: e.target.value } : p,
+                              );
+                              patchStimulus({
+                                comicData: { ...stim.comicData!, panels: nextPanels },
+                                engine: 'manual',
+                              });
+                            }}
+                            placeholder="Narasi / keterangan panel (opsional)"
+                            className="w-full px-2 py-1 border border-slate-200 rounded text-[11px]"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+
+                {/* Narrative / Observation Caption */}
+                {(hasAnyStim || generatingStimulus || stimType === 'text') && (
+                  <label className="block space-y-1 text-xs">
+                    <span className="font-semibold text-slate-700">
+                      {stimType === 'text'
+                        ? 'Teks Stimulus Pembelajaran (dapat diedit manual)'
+                        : 'Narasi Pengantar / Keterangan Pengamatan (dapat diedit manual)'}
+                    </span>
+                    <textarea
+                      rows={stimType === 'text' ? 5 : 3}
+                      value={stim?.content || ''}
+                      onChange={(e) =>
+                        patchStimulus({
                           content: e.target.value,
                           engine: 'manual',
                           updatedAt: new Date().toISOString(),
-                        },
-                      },
-                    }))
-                  }
-                  placeholder="Hasil stimulus AI akan muncul di sini..."
-                  className="w-full px-3 py-2.5 border border-indigo-200 bg-indigo-50/30 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 leading-relaxed"
-                />
-              </label>
-            )}
-          </div>
+                        })
+                      }
+                      placeholder={
+                        stimType === 'text'
+                          ? 'Hasil stimulus AI akan muncul di sini atau ketik manual...'
+                          : 'Tambahkan pengantar singkat atau pertanyaan pengamatan siswa...'
+                      }
+                      className="w-full px-3 py-2.5 border border-indigo-200 bg-indigo-50/30 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 leading-relaxed"
+                    />
+                  </label>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
 

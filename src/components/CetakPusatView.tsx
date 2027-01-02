@@ -64,6 +64,7 @@ import {
   resolveSchoolId,
   splitScheduleTeachers,
 } from '../utils/adminCalc';
+import { StimulusPreviewCard } from './administrasi/rpp/StimulusPreviewCard';
 import { getActiveTpsForMatrixRow } from '../utils/tpAtpPresets';
 import {
   AGENDA_CODE_META,
@@ -3575,23 +3576,7 @@ export function CetakPusatView({
               </ol>
             </>
           )}
-          {rpm.stimulus?.content && (
-            <div
-              className="cetak-paper-section"
-              style={{
-                backgroundColor: '#eef2ff',
-                border: '1px solid #c7d2fe',
-                borderLeft: '4px solid #4f46e5',
-                padding: '7px 10px',
-                margin: '6px 0',
-              }}
-            >
-              <strong>
-                Stimulus Pembelajaran{rpm.stimulus.title ? `: ${rpm.stimulus.title}` : ''}
-              </strong>
-              <div style={{ marginTop: '3px', whiteSpace: 'pre-line' }}>{rpm.stimulus.content}</div>
-            </div>
-          )}
+          <StimulusPreviewCard stimulus={rpm.stimulus} printable />
         </div>
 
         {/* C. DESAIN PEMBELAJARAN */}
