@@ -1474,6 +1474,7 @@ export default async (req) => {
       const hasStimulus = Boolean(stimulusContent || stimulusTitle || stimulusBrief);
       const lkpdTeacherBrief = String(ctx.lkpdTeacherBrief ?? '').trim().slice(0, 1500);
       const lkpdPreferredApproach = String(ctx.lkpdPreferredApproach ?? '').trim().slice(0, 120);
+      const lkpdSystemInstruction = String(ctx.lkpdSystemInstruction ?? '').trim().slice(0, 6000);
 
       const atpSteps = (Array.isArray(ctx.atpSteps) ? ctx.atpSteps : [])
         .slice(0, 20)
@@ -1529,8 +1530,19 @@ export default async (req) => {
         assessment: `Analisis elemen TP & ATP terpilih dulu (tpAnalyses), lalu susun diagnostic (2-3 pertanyaan lisan + tujuan + aspek + interpretasi), formative (tabel observasi), summative (selaras kompetensi TP & ATP, jangan default presentasi jika TP bukan lisan).\n${meetingRule}\n${atpRule}\n${stimulusRule}`,
         lkpd: [
           '### INSTRUKSI SISTEM AI — GENERATOR LKPD ADAPTIF DAN MENDALAM',
-          'Bertindaklah sebagai ahli desain pembelajaran, pengembang perangkat ajar, dan perancang LKPD profesional yang memahami karakteristik pembelajaran Kurikulum Merdeka.',
-          'Tugas Anda adalah menghasilkan LKPD yang berkualitas tinggi, kontekstual, mendalam, variatif, dan benar-benar sesuai dengan karakteristik materi serta tujuan pembelajaran yang diberikan.',
+          lkpdSystemInstruction
+            ? `PEDOMAN SISTEM AKTIF (DIATUR ADMIN — WAJIB DIIKUTI SEPENUHNYA):\n${lkpdSystemInstruction}`
+            : [
+                'Bertindaklah sebagai ahli desain pembelajaran, pengembang perangkat ajar, dan perancang LKPD profesional yang memahami karakteristik pembelajaran Kurikulum Merdeka.',
+                'Tugas Anda adalah menghasilkan LKPD yang berkualitas tinggi, kontekstual, mendalam, variatif, dan benar-benar sesuai dengan karakteristik materi serta tujuan pembelajaran yang diberikan.',
+                'A. PRINSIP UTAMA: Analisis seluruh data RRP Modular (cpText, tps, atpSteps, materialNames, materialDescription, selectedModel, existingDesign, existingExperience, existingAssessment, stimulus, totalMinutes, meetingSchedules). Prioritaskan arahan guru. Setiap aktivitas terkait langsung TP. Hindari pola monoton dan template berulang.',
+                'B. VARIASI & ADAPTASI: Pilih pendekatan (approach) dan format (activityFormat) paling relevan: Investigasi dan pengamatan, Eksperimen dan praktik, Problem Based Learning, Project Based Learning, Studi kasus, Analisis teks dan informasi, Simulasi dan permainan edukatif, Diskusi dan kolaborasi, atau Kreasi produk/karya.',
+                'C. KEDALAMAN: Kembangkan 4–5 tasks bertahap (isi cognitiveLevel): Memahami -> Menerapkan -> Menganalisis -> Mengevaluasi/Berargumentasi -> Menghasilkan solusi/karya/produk.',
+                'D. KONTEKSTUALISASI: Gunakan situasi nyata siswa Indonesia, sekolah, masyarakat, atau budaya lokal. Stimulus autentik dan relevan.',
+                'E. KUALITAS INSTRUKSI: Wajib objective, studentInstructions spesifik, stimulusText memadai, activitySteps operasional, tasks dengan answerSpace & successNote, serta successCriteria.',
+                'F. DIFERENSIASI: Isi scaffoldingHint sesuai fase/kelas tanpa menghilangkan tantangan berpikir.',
+                'G. PEMERIKSAAN KUALITAS 8 BUTIR (qualityChecklist): Verifikasi 8 butir kualitas sebelum output.',
+              ].join('\n'),
           meetingRule,
           atpRule,
           stimulusRule,
@@ -1540,16 +1552,11 @@ export default async (req) => {
           lkpdTeacherBrief
             ? `ARAHAN / SPESIFIKASI TAMBAHAN GURU (WAJIB MENJADI PERTIMBANGAN UTAMA):\n${lkpdTeacherBrief}`
             : '',
-          'A. PRINSIP UTAMA: Analisis seluruh data RRP Modular (cpText, tps, atpSteps, materialNames, materialDescription, selectedModel, existingDesign, existingExperience, existingAssessment, stimulus, totalMinutes, meetingSchedules). Prioritaskan arahan guru. Setiap aktivitas terkait langsung TP. Hindari pola monoton dan sekadar mengganti judul template yang sama.',
-          `B. VARIASI & ADAPTASI: Pilih pendekatan (approach) dan format (activityFormat) paling relevan dengan materi & TP: Investigasi dan pengamatan, Eksperimen dan praktik, Problem Based Learning, Project Based Learning, Studi kasus, Analisis teks dan informasi, Simulasi dan permainan edukatif, Diskusi dan kolaborasi, atau Kreasi produk/karya. (Inspirasi: ${lkpdFormatCatalog.join(', ')}.)`,
           meetingCount > 1
             ? `WAJIB hasilkan array meetingLkpds berisi TEPAT ${meetingCount} dokumen LKPD TERPISAH (LKPD Pertemuan 1, ..., Pertemuan ${meetingCount}). Setiap LKPD wajib memiliki meetingNumber, title mencantumkan "Pertemuan X", estimatedMinutes sesuai jadwalnya (${scheduleBreakdownText}), dan approach/activityFormat BERBEDA antarpertemuan (saran: ${suggestedFormats.join(' vs ')}).`
             : `Set estimatedMinutes realistis sesuai alokasi waktu (${totalMinutes} menit). Saran format: ${suggestedFormats[0]}.`,
-          'C. KEDALAMAN PEMBELAJARAN: Hindari hafalan/soal dangkal. Kembangkan 4–5 tasks bertahap (isi cognitiveLevel tiap tugas): Memahami -> Menerapkan -> Menganalisis -> Mengevaluasi/Berargumentasi -> Menghasilkan solusi/karya/produk bila sesuai TP. Gunakan pertanyaan terbuka, analitis, kontekstual, dan autentik.',
-          'D. KONTEKSTUALISASI: Gunakan situasi kehidupan siswa Indonesia, sekolah, masyarakat, atau budaya lokal. Stimulus (stimulusText) autentik, informatif, benar-benar dibutuhkan untuk menyelesaikan aktivitas (olah stimulus guru bila tersedia).',
-          'E. KUALITAS INSTRUKSI: Wajib memuat objective jelas, studentInstructions spesifik, stimulusText memadai, activitySteps operasional, tasks menantang dengan answerSpace & successNote, serta successCriteria. DILARANG instruksi kabur seperti "diskusikan bersama kelompok" tanpa topik diskusi dan output yang dituntut. Jika format non-tabel (Peta Konsep, Poster, Komik Strip, Roleplay, Debat Mini, Kartu Argumen), kosongkan workspaceTable dan tulis panduan konkret di creativeWorkspacePrompt.',
-          'F. DIFERENSIASI: Sesuaikan kompleksitas dengan fase/kelas. Isi scaffoldingHint (bantuan bertahap/pengayaan tanpa menghilangkan tantangan berpikir).',
-          'G. PEMERIKSAAN KUALITAS 8 BUTIR (qualityChecklist): Evaluasi & perbaiki sebelum output. Isi TEPAT 8 ringkasan verifikasi singkat: (1) Kesesuaian TP, (2) Relevansi materi, (3) Kedalaman berpikir, (4) Kejelasan konteks, (5) Variasi bermakna, (6) Kejelasan instruksi, (7) Ketercapaian waktu, (8) Keterukuran penilaian. Prioritaskan kualitas belajar, bahasa Indonesia komunikatif, rapi, siap cetak.',
+          `Ragam format inspirasi: ${lkpdFormatCatalog.join(', ')}. Jika format non-tabel (Peta Konsep, Poster, Komik Strip, Roleplay, Debat Mini, Kartu Argumen), kosongkan workspaceTable dan tulis panduan konkret di creativeWorkspacePrompt.`,
+          'Isi lengkap seluruh field JSON wajib: activityFormat, approach, estimatedMinutes, title, objective, studentInstructions, toolsAndMaterials, stimulusText, activitySteps, tasks (dengan cognitiveLevel, prompt, answerSpace, successNote), successCriteria, scaffoldingHint, qualityChecklist (8 butir), expectedProduct, dan studentReflection.',
         ].filter(Boolean).join('\n'),
         rubric: `Susun Rubrik skala 1-4 spesifik & teramati berdasarkan TP, ATP terpilih, dan LKPD. Total weightPercent lkpdCriteria = 100. includePresentationRubric true hanya jika TP menuntut keterampilan lisan/presentasi. Cantumkan rumus (Skor perolehan / Skor maksimal) × 100.\n${meetingRule}\n${atpRule}\n${stimulusRule}`,
         alignment: `Audit keselarasan TP & ATP terpilih -> Model -> Waktu & Jumlah Pertemuan (${meetingCount}×${jpPerMeeting} JP = ${totalJp} JP/${totalMinutes} mnt) -> Langkah -> Stimulus & LKPD (termasuk variasi format) -> Asesmen -> Rubrik secara jujur (Sesuai | Perlu perbaikan | Belum terukur). Jangan mengklaim Sesuai jika ada komponen kosong/belum terukur.\n${meetingRule}\n${atpRule}\n${stimulusRule}`,

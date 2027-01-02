@@ -56,6 +56,7 @@ export interface RppModuleGenContext {
   existingRubric?: RpmRubricModule;
   lkpdTeacherBrief?: string;
   lkpdPreferredApproach?: string;
+  lkpdSystemInstruction?: string;
 }
 
 function inferCompetencyFromTp(desc: string): {

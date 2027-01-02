@@ -65,6 +65,7 @@ export interface GlobalSettings {
   developerWebsite?: string;
   developerBio?: string;
   developerPhotoUrl?: string;
+  lkpdSystemInstruction?: string;
   updatedAt: string;
 }
 

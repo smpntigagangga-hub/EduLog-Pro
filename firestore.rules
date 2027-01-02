@@ -154,7 +154,7 @@ service cloud.firestore {
 
     function isValidGlobalSettings(data) {
       return data.keys().hasAll(['registrationMode', 'defaultFormativeWeight', 'defaultSummativeWeight', 'defaultKktp', 'updatedAt'])
-        && data.keys().hasOnly(['registrationMode', 'defaultFormativeWeight', 'defaultSummativeWeight', 'defaultKktp', 'announcement', 'defaultAgencyName', 'defaultSchoolName', 'defaultAddress', 'developerName', 'developerRole', 'developerSchool', 'developerEmail', 'developerPhone', 'developerWebsite', 'developerBio', 'developerPhotoUrl', 'updatedAt'])
+        && data.keys().hasOnly(['registrationMode', 'defaultFormativeWeight', 'defaultSummativeWeight', 'defaultKktp', 'announcement', 'defaultAgencyName', 'defaultSchoolName', 'defaultAddress', 'developerName', 'developerRole', 'developerSchool', 'developerEmail', 'developerPhone', 'developerWebsite', 'developerBio', 'developerPhotoUrl', 'lkpdSystemInstruction', 'updatedAt'])
         && data.registrationMode in ['auto', 'approval']
         && isValidNumberRange(data.defaultFormativeWeight, 0, 100)
         && isValidNumberRange(data.defaultSummativeWeight, 0, 100)
@@ -177,6 +177,7 @@ service cloud.firestore {
             (data.developerPhotoUrl.size() <= 120000 && data.developerPhotoUrl.split(',')[0] in ['data:image/jpeg;base64', 'data:image/png;base64', 'data:image/webp;base64'])
           )
         ))
+        && (!('lkpdSystemInstruction' in data) || (data.lkpdSystemInstruction is string && data.lkpdSystemInstruction.size() <= 6000))
         && isValidIsoDate(data.updatedAt);
     }
 

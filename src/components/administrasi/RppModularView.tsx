@@ -61,10 +61,21 @@ import type {
   TpAtpMappingDoc,
   UserProfile,
 } from '../../types/edulog';
-import { createSafeId } from '../../types/edulog';
+import { createSafeId, isSuperAdminUser } from '../../types/edulog';
 import { auth, getInMemoryDriveAccessToken } from '../../lib/firebase';
 import { resolveSchoolId } from '../../utils/adminCalc';
-import { clearDraft, loadDraft, saveDraft } from '../../services/dataAdapter';
+import {
+  clearDraft,
+  fetchCloudLkpdSystemInstruction,
+  loadCachedLkpdSystemInstruction,
+  loadDraft,
+  saveCloudLkpdSystemInstruction,
+  saveDraft,
+} from '../../services/dataAdapter';
+import {
+  DEFAULT_LKPD_SYSTEM_INSTRUCTION,
+  sanitizeLkpdSystemInstruction,
+} from '../../utils/lkpdSystemInstruction';
 import {
   getLocalDraftRecord,
   listLocalDrafts,
@@ -213,6 +224,15 @@ export function RppModularView({
   const [preferredChartType, setPreferredChartType] = useState<'auto' | RpmStimulusChartType>('auto');
   const [lkpdTeacherBrief, setLkpdTeacherBrief] = useState('');
   const [lkpdPreferredApproach, setLkpdPreferredApproach] = useState('');
+  const isLkpdSystemAdmin = isSuperAdminUser(user);
+  const [lkpdSystemInstruction, setLkpdSystemInstruction] = useState<string>(
+    () => loadCachedLkpdSystemInstruction() || DEFAULT_LKPD_SYSTEM_INSTRUCTION,
+  );
+  const [savedLkpdSystemInstruction, setSavedLkpdSystemInstruction] = useState<string>(
+    () => loadCachedLkpdSystemInstruction(),
+  );
+  const [savingLkpdSystemInstruction, setSavingLkpdSystemInstruction] = useState(false);
+  const lkpdSysFetchedRef = useRef(false);
   const lastSyncedLkpdDraftIdRef = useRef<string | null>(null);
   useEffect(() => {
     const nextId = draft?.id ?? null;
@@ -221,6 +241,46 @@ export function RppModularView({
     setLkpdTeacherBrief(draft?.rpmData?.lkpd?.teacherGuidance || '');
     setLkpdPreferredApproach('');
   }, [draft?.id, draft?.rpmData?.lkpd?.teacherGuidance]);
+  useEffect(() => {
+    if (mode !== 'cloud' || activeStage !== 'lkpd' || lkpdSysFetchedRef.current) return;
+    lkpdSysFetchedRef.current = true;
+    let active = true;
+    void fetchCloudLkpdSystemInstruction().then((remote) => {
+      if (!active) return;
+      setSavedLkpdSystemInstruction(remote);
+      setLkpdSystemInstruction(remote || DEFAULT_LKPD_SYSTEM_INSTRUCTION);
+    });
+    return () => {
+      active = false;
+    };
+  }, [mode, activeStage]);
+  const handleSaveLkpdSystemInstruction = useCallback(async () => {
+    if (!isLkpdSystemAdmin) {
+      notify('error', 'Hanya Admin yang dapat mengubah Instruksi Sistem LKPD.');
+      return;
+    }
+    const clean = sanitizeLkpdSystemInstruction(lkpdSystemInstruction);
+    if (!clean) {
+      notify('error', 'Instruksi sistem tidak boleh kosong. Gunakan Reset ke Default bila ingin kembali ke bawaan.');
+      return;
+    }
+    setSavingLkpdSystemInstruction(true);
+    try {
+      const saved = await saveCloudLkpdSystemInstruction(clean);
+      setSavedLkpdSystemInstruction(saved);
+      setLkpdSystemInstruction(saved);
+      notify('success', 'Instruksi sistem AI LKPD berhasil disimpan dan aktif untuk semua guru.');
+    } catch {
+      notify('error', 'Gagal menyimpan instruksi sistem LKPD. Pastikan Anda masuk sebagai Admin.');
+    } finally {
+      setSavingLkpdSystemInstruction(false);
+    }
+  }, [isLkpdSystemAdmin, lkpdSystemInstruction, notify]);
+  const handleResetLkpdSystemInstruction = useCallback(() => {
+    if (!isLkpdSystemAdmin) return;
+    setLkpdSystemInstruction(DEFAULT_LKPD_SYSTEM_INSTRUCTION);
+    notify('info', 'Teks instruksi dikembalikan ke bawaan. Klik "Simpan Instruksi Sistem" untuk menerapkan.');
+  }, [isLkpdSystemAdmin, notify]);
   const stimulusFileInputRef = useRef<HTMLInputElement | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [saveState, setSaveState] = useState<'idle' | 'waiting' | 'saving' | 'saved' | 'error'>('idle');
@@ -987,8 +1047,11 @@ export function RppModularView({
       existingRubric: draft.rpmData?.rubric,
       ...(lkpdTeacherBrief.trim() ? { lkpdTeacherBrief: lkpdTeacherBrief.trim() } : {}),
       ...(lkpdPreferredApproach.trim() ? { lkpdPreferredApproach: lkpdPreferredApproach.trim() } : {}),
+      ...(sanitizeLkpdSystemInstruction(lkpdSystemInstruction)
+        ? { lkpdSystemInstruction: sanitizeLkpdSystemInstruction(lkpdSystemInstruction) }
+        : {}),
     };
-  }, [draft, defaultMinutesPerJp, selectedElementOption, selectedTps, selectedAtpSteps, lkpdTeacherBrief, lkpdPreferredApproach]);
+  }, [draft, defaultMinutesPerJp, selectedElementOption, selectedTps, selectedAtpSteps, lkpdTeacherBrief, lkpdPreferredApproach, lkpdSystemInstruction]);
 
   const applyModuleResult = useCallback(
     async (
@@ -3839,6 +3902,13 @@ export function RppModularView({
         <LkpdStagePanel
           lkpd={draft.rpmData?.lkpd}
           onChange={(next) => mutateDraft((p) => ({ ...p, rpmData: { ...(p.rpmData || {}), lkpd: next } }))}
+          systemInstruction={lkpdSystemInstruction}
+          onSystemInstructionChange={setLkpdSystemInstruction}
+          canEditSystemInstruction={isLkpdSystemAdmin}
+          isSystemInstructionCustom={Boolean(savedLkpdSystemInstruction.trim())}
+          savingSystemInstruction={savingLkpdSystemInstruction}
+          onSaveSystemInstruction={() => void handleSaveLkpdSystemInstruction()}
+          onResetSystemInstruction={handleResetLkpdSystemInstruction}
           teacherBrief={lkpdTeacherBrief}
           onTeacherBriefChange={(val) => {
             setLkpdTeacherBrief(val);

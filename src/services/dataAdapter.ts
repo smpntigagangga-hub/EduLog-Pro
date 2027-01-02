@@ -397,8 +397,25 @@ export async function updateCloudUserProfile(
 export async function saveCloudGlobalSettings(settings: GlobalSettings): Promise<void> {
   const path = 'settings/global';
   const updatedAt = new Date().toISOString();
+  let preservedLkpdInstruction = settings.lkpdSystemInstruction;
+  if (preservedLkpdInstruction === undefined) {
+    try {
+      const existingSnap = await getDoc(doc(db, 'settings', 'global'));
+      if (existingSnap.exists()) {
+        const existingData = existingSnap.data() as Partial<GlobalSettings>;
+        if (typeof existingData.lkpdSystemInstruction === 'string') {
+          preservedLkpdInstruction = existingData.lkpdSystemInstruction;
+        }
+      }
+    } catch {
+      // ignore if offline
+    }
+  }
   const payload: GlobalSettings = {
     ...settings,
+    ...(typeof preservedLkpdInstruction === 'string'
+      ? { lkpdSystemInstruction: preservedLkpdInstruction.slice(0, 6000) }
+      : {}),
     updatedAt,
   };
   try {
@@ -412,6 +429,64 @@ export async function saveCloudGlobalSettings(settings: GlobalSettings): Promise
     await setDoc(doc(db, 'publicConfig', 'developer'), publicDev);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'publicConfig/developer');
+  }
+}
+
+const LKPD_SYS_INST_CACHE_KEY = 'edulog_lkpd_sys_inst_v1';
+
+export function loadCachedLkpdSystemInstruction(): string {
+  try {
+    const raw = localStorage.getItem(LKPD_SYS_INST_CACHE_KEY);
+    return typeof raw === 'string' ? raw.slice(0, 6000) : '';
+  } catch {
+    return '';
+  }
+}
+
+function saveCachedLkpdSystemInstruction(instruction: string): void {
+  try {
+    localStorage.setItem(LKPD_SYS_INST_CACHE_KEY, instruction.slice(0, 6000));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export async function fetchCloudLkpdSystemInstruction(): Promise<string> {
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'global'));
+    if (snap.exists()) {
+      const data = snap.data() as Partial<GlobalSettings>;
+      const val = typeof data.lkpdSystemInstruction === 'string' ? data.lkpdSystemInstruction.slice(0, 6000) : '';
+      saveCachedLkpdSystemInstruction(val);
+      return val;
+    }
+    return loadCachedLkpdSystemInstruction();
+  } catch {
+    return loadCachedLkpdSystemInstruction();
+  }
+}
+
+export async function saveCloudLkpdSystemInstruction(instruction: string): Promise<string> {
+  const path = 'settings/global';
+  const clean = instruction.replace(/\r\n/g, '\n').trim().slice(0, 6000);
+  const updatedAt = new Date().toISOString();
+  try {
+    const ref = doc(db, 'settings', 'global');
+    const existingSnap = await getDoc(ref);
+    const baseData: GlobalSettings = existingSnap.exists()
+      ? (existingSnap.data() as GlobalSettings)
+      : { ...DEFAULT_GLOBAL_SETTINGS };
+    const payload: GlobalSettings = {
+      ...baseData,
+      lkpdSystemInstruction: clean,
+      updatedAt,
+    };
+    await setDoc(ref, payload);
+    saveCachedLkpdSystemInstruction(clean);
+    return clean;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+    throw error;
   }
 }
 
