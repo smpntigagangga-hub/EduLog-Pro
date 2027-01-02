@@ -605,8 +605,8 @@ export function AssessmentStagePanel({
 }) {
   return (
     <RppSectionShell
-      title="Asesmen Pembelajaran (Selaras TP)"
-      subtitle="Analisis elemen TP → Asesmen Awal/Diagnostik → Formatif (Observasi) → Sumatif sesuai kompetensi"
+      title="Asesmen Pembelajaran (Selaras TP & ATP)"
+      subtitle="Analisis elemen TP & kata kunci ATP → Asesmen Awal/Diagnostik → Formatif (Observasi) → Sumatif sesuai kompetensi"
       hasContent={Boolean(assessment?.summative?.instrumentTitle)}
       isGenerating={stage.isGenerating}
       generatingElapsedSec={stage.elapsedSec}
@@ -622,7 +622,7 @@ export function AssessmentStagePanel({
     >
       {!assessment ? (
         <div className="text-center py-8 text-sm text-slate-500">
-          Klik <strong>Generate dengan AI</strong> untuk menganalisis elemen TP dan menyusun Asesmen Awal, Formatif, serta Sumatif secara selaras.
+          Klik <strong>Generate dengan AI</strong> untuk menganalisis elemen TP serta kata kunci setiap ATP terpilih, lalu menyusun Asesmen Awal, Formatif, dan Sumatif secara selaras.
         </div>
       ) : (
         <div className="space-y-5 text-xs">
@@ -648,6 +648,63 @@ export function AssessmentStagePanel({
               ))}
             </div>
           </div>
+
+          {/* ATP Keyword Alignment Analysis */}
+          {Array.isArray(assessment.atpAnalyses) && assessment.atpAnalyses.length > 0 && (
+            <div>
+              <h4 className="text-sm font-bold text-slate-900 mb-2">
+                Pemetaan Kata Kunci ATP Terpilih ({assessment.atpAnalyses.length} Alur)
+              </h4>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {assessment.atpAnalyses.map((item, idx) => (
+                  <div
+                    key={`atp-ana-${idx}`}
+                    className="border border-indigo-200 rounded-xl p-3 bg-indigo-50/50 space-y-1.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-700 text-white text-[10.5px] font-bold">
+                          ATP {item.atpNumber}
+                        </span>
+                        {item.linkedTpCodes?.length ? (
+                          <span className="text-[10.5px] font-semibold text-indigo-800">
+                            [{item.linkedTpCodes.join(', ')}]
+                          </span>
+                        ) : null}
+                      </div>
+                      {item.recommendedInstrument && (
+                        <span className="px-2 py-0.5 rounded bg-white text-indigo-700 border border-indigo-200 text-[10.5px] font-medium">
+                          {item.recommendedInstrument}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-slate-700 leading-relaxed">{item.atpLabel}</p>
+                    {item.keywords.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                        <span className="text-[10px] font-bold uppercase tracking-wide text-indigo-800 mr-0.5">
+                          Kata Kunci:
+                        </span>
+                        {item.keywords.map((kw, kIdx) => (
+                          <span
+                            key={`kw-${idx}-${kIdx}`}
+                            className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 text-[10.5px] font-semibold"
+                          >
+                            {kw}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {item.cognitiveAction && (
+                      <p><strong>Tuntutan KKO/Aksi:</strong> {item.cognitiveAction}</p>
+                    )}
+                    {item.alignedAssessmentFocus && (
+                      <p><strong>Fokus Asesmen:</strong> {item.alignedAssessmentFocus}</p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Diagnostic */}
           <div>
@@ -687,7 +744,16 @@ export function AssessmentStagePanel({
                             }}
                             className="w-full p-1.5 border border-slate-200 rounded"
                           />
-                        ) : q.question}
+                        ) : (
+                          <div className="space-y-1">
+                            <div>{q.question}</div>
+                            {q.atpKeywordFocus && (
+                              <span className="inline-block px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-900 text-[10px] font-semibold">
+                                Kata Kunci: {q.atpKeywordFocus}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="p-2.5 align-top text-slate-700">{q.purpose}</td>
                       <td className="p-2.5 align-top text-slate-700">{q.observedAspect}</td>
@@ -717,7 +783,16 @@ export function AssessmentStagePanel({
                 <tbody className="divide-y divide-slate-100">
                   {assessment.formative.observations.map((o, idx) => (
                     <tr key={idx}>
-                      <td className="p-2.5 align-top font-medium text-slate-800">{o.aspect}</td>
+                      <td className="p-2.5 align-top font-medium text-slate-800">
+                        <div className="space-y-1">
+                          <div>{o.aspect}</div>
+                          {o.atpKeywordFocus && (
+                            <span className="inline-block px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 text-[10px] font-semibold">
+                              ATP: {o.atpKeywordFocus}
+                            </span>
+                          )}
+                        </div>
+                      </td>
                       <td className="p-2.5 align-top text-slate-700">{o.indicator}</td>
                       <td className="p-2.5 align-top text-slate-700">{o.technique}</td>
                       <td className="p-2.5 align-top text-slate-700">{o.evidenceExample}</td>

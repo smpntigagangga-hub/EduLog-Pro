@@ -148,19 +148,26 @@ export function buildRppPrintableHtml(
   if (includeAssess && assess) {
     html += `
       <div class="page-break"></div>
-      <h3 style="margin:6px 0 6px;font-size:13px;background:#eff6ff;border-left:4px solid #2563eb;padding:4px 8px;">LAMPIRAN ASESMEN PEMBELAJARAN</h3>
+      <h3 style="margin:6px 0 6px;font-size:13px;background:#eff6ff;border-left:4px solid #2563eb;padding:4px 8px;">LAMPIRAN ASESMEN PEMBELAJARAN (SELARAS TP &amp; ATP)</h3>
+      ${Array.isArray(assess.atpAnalyses) && assess.atpAnalyses.length > 0 ? `
+        <h4 style="margin:8px 0 4px;font-size:12px;">Pemetaan Kata Kunci ATP Terpilih</h4>
+        <table style="width:100%;border-collapse:collapse;font-size:10px;margin-bottom:6px;">
+          <thead><tr style="background:#eef2ff;"><th>ATP</th><th>Kata Kunci Inti</th><th>Fokus Asesmen</th><th>Instrumen</th></tr></thead>
+          <tbody>${assess.atpAnalyses.map((a) => `<tr><td><strong>ATP ${a.atpNumber}</strong>${a.linkedTpCodes?.length ? ` [${escapeHtml(a.linkedTpCodes.join(', '))}]` : ''}<br/>${escapeHtml(a.atpLabel)}</td><td>${escapeHtml((a.keywords || []).join(', ') || '-')}</td><td>${escapeHtml(a.alignedAssessmentFocus || '-')}</td><td>${escapeHtml(a.recommendedInstrument || '-')}</td></tr>`).join('')}</tbody>
+        </table>
+      ` : ''}
       <h4 style="margin:8px 0 4px;font-size:12px;">1. Asesmen Awal / Diagnostik</h4>
       <p style="font-size:11px;margin:0 0 4px;">${escapeHtml(assess.diagnostic?.summary || '')}</p>
       <table style="width:100%;border-collapse:collapse;font-size:10.5px;">
         <thead><tr style="background:#f1f5f9;"><th>No</th><th>Pertanyaan Lisan</th><th>Tujuan</th><th>Aspek Diamati</th><th>Interpretasi</th></tr></thead>
-        <tbody>${(assess.diagnostic?.questions || []).map((q, i) => `<tr><td style="text-align:center;">${i + 1}</td><td>${escapeHtml(q.question)}</td><td>${escapeHtml(q.purpose)}</td><td>${escapeHtml(q.observedAspect)}</td><td>${escapeHtml(q.interpretation)}</td></tr>`).join('')}</tbody>
+        <tbody>${(assess.diagnostic?.questions || []).map((q, i) => `<tr><td style="text-align:center;">${i + 1}</td><td>${escapeHtml(q.question)}${q.atpKeywordFocus ? `<div style="font-size:9px;color:#92400e;margin-top:2px;"><strong>Kata Kunci:</strong> ${escapeHtml(q.atpKeywordFocus)}</div>` : ''}</td><td>${escapeHtml(q.purpose)}</td><td>${escapeHtml(q.observedAspect)}</td><td>${escapeHtml(q.interpretation)}</td></tr>`).join('')}</tbody>
       </table>
 
       <h4 style="margin:10px 0 4px;font-size:12px;">2. Asesmen Formatif (Observasi Proses)</h4>
       <p style="font-size:11px;margin:0 0 4px;">${escapeHtml(assess.formative?.summary || '')}</p>
       <table style="width:100%;border-collapse:collapse;font-size:10.5px;">
         <thead><tr style="background:#f1f5f9;"><th>Aspek</th><th>Indikator</th><th>Teknik</th><th>Contoh Bukti</th><th>Tindak Lanjut</th></tr></thead>
-        <tbody>${(assess.formative?.observations || []).map((o) => `<tr><td>${escapeHtml(o.aspect)}</td><td>${escapeHtml(o.indicator)}</td><td>${escapeHtml(o.technique)}</td><td>${escapeHtml(o.evidenceExample)}</td><td>${escapeHtml(o.followUpAction)}</td></tr>`).join('')}</tbody>
+        <tbody>${(assess.formative?.observations || []).map((o) => `<tr><td>${escapeHtml(o.aspect)}${o.atpKeywordFocus ? `<div style="font-size:9px;color:#3730a3;margin-top:2px;"><strong>ATP:</strong> ${escapeHtml(o.atpKeywordFocus)}</div>` : ''}</td><td>${escapeHtml(o.indicator)}</td><td>${escapeHtml(o.technique)}</td><td>${escapeHtml(o.evidenceExample)}</td><td>${escapeHtml(o.followUpAction)}</td></tr>`).join('')}</tbody>
       </table>
 
       <h4 style="margin:10px 0 4px;font-size:12px;">3. Asesmen Sumatif (${escapeHtml(assess.summative?.alignedType || '-')})</h4>

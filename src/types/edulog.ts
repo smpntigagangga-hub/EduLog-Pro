@@ -645,11 +645,22 @@ export interface RpmTpElementAnalysis {
   recommendedSummativeType: string;
 }
 
+export interface RpmAtpKeywordAnalysis {
+  atpNumber: number;
+  atpLabel: string;
+  linkedTpCodes?: string[];
+  keywords: string[];
+  cognitiveAction: string;
+  alignedAssessmentFocus: string;
+  recommendedInstrument: string;
+}
+
 export interface RpmDiagnosticQuestion {
   question: string;
   purpose: string;
   observedAspect: string;
   interpretation: string;
+  atpKeywordFocus?: string;
 }
 
 export interface RpmFormativeObservation {
@@ -658,10 +669,12 @@ export interface RpmFormativeObservation {
   technique: string;
   evidenceExample: string;
   followUpAction: string;
+  atpKeywordFocus?: string;
 }
 
 export interface RpmAssessmentModule {
   tpAnalyses: RpmTpElementAnalysis[];
+  atpAnalyses?: RpmAtpKeywordAnalysis[];
   diagnostic: {
     summary: string;
     questions: RpmDiagnosticQuestion[];

@@ -3774,8 +3774,40 @@ export function CetakPusatView({
         {includeAssess && assess && (
           <div>
             <div style={sectionTitleStyle('#eff6ff', '#2563eb')}>
-              LAMPIRAN ASESMEN PEMBELAJARAN
+              LAMPIRAN ASESMEN PEMBELAJARAN (SELARAS TP &amp; ATP)
             </div>
+
+            {Array.isArray(assess.atpAnalyses) && assess.atpAnalyses.length > 0 && (
+              <div style={{ marginBottom: '8px' }}>
+                <div style={{ fontWeight: 700, margin: '6px 0 2px' }}>
+                  Pemetaan Kata Kunci ATP Terpilih
+                </div>
+                <table className="cetak-paper-table" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
+                  <thead>
+                    <tr>
+                      <th style={{ ...thStyle, textAlign: 'left', backgroundColor: '#eef2ff' }}>ATP</th>
+                      <th style={{ ...thStyle, textAlign: 'left', backgroundColor: '#eef2ff' }}>Kata Kunci Inti</th>
+                      <th style={{ ...thStyle, textAlign: 'left', backgroundColor: '#eef2ff' }}>Fokus Asesmen</th>
+                      <th style={{ ...thStyle, textAlign: 'left', backgroundColor: '#eef2ff' }}>Instrumen</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {assess.atpAnalyses.map((a, idx) => (
+                      <tr key={`atp-print-${idx}`}>
+                        <td style={tdStyle}>
+                          <strong>ATP {a.atpNumber}</strong>
+                          {a.linkedTpCodes?.length ? ` [${a.linkedTpCodes.join(', ')}]` : ''}
+                          <div style={{ marginTop: '2px' }}>{a.atpLabel}</div>
+                        </td>
+                        <td style={tdStyle}>{(a.keywords || []).join(', ') || '-'}</td>
+                        <td style={tdStyle}>{a.alignedAssessmentFocus || '-'}</td>
+                        <td style={tdStyle}>{a.recommendedInstrument || '-'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
 
             <div style={{ fontWeight: 700, margin: '6px 0 2px' }}>1. Asesmen Awal / Diagnostik</div>
             {assess.diagnostic?.summary && (
@@ -3796,7 +3828,14 @@ export function CetakPusatView({
                   (assess.diagnostic?.questions || []).map((q, i) => (
                     <tr key={`diag-${i}`}>
                       <td style={{ ...tdStyle, textAlign: 'center' }}>{i + 1}</td>
-                      <td style={tdStyle}>{q.question}</td>
+                      <td style={tdStyle}>
+                        <div>{q.question}</div>
+                        {q.atpKeywordFocus && (
+                          <div style={{ fontSize: '9px', color: '#92400e', marginTop: '2px' }}>
+                            <strong>Kata Kunci:</strong> {q.atpKeywordFocus}
+                          </div>
+                        )}
+                      </td>
                       <td style={tdStyle}>{q.purpose}</td>
                       <td style={tdStyle}>{q.observedAspect}</td>
                       <td style={tdStyle}>{q.interpretation}</td>
@@ -3832,7 +3871,14 @@ export function CetakPusatView({
                 {(assess.formative?.observations || []).length > 0 ? (
                   (assess.formative?.observations || []).map((o, i) => (
                     <tr key={`form-${i}`}>
-                      <td style={tdStyle}>{o.aspect}</td>
+                      <td style={tdStyle}>
+                        <div>{o.aspect}</div>
+                        {o.atpKeywordFocus && (
+                          <div style={{ fontSize: '9px', color: '#3730a3', marginTop: '2px' }}>
+                            <strong>ATP:</strong> {o.atpKeywordFocus}
+                          </div>
+                        )}
+                      </td>
                       <td style={tdStyle}>{o.indicator}</td>
                       <td style={tdStyle}>{o.technique}</td>
                       <td style={tdStyle}>{o.evidenceExample}</td>

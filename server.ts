@@ -3911,6 +3911,22 @@ async function startServer() {
             required: ['tpCode', 'tpDescription', 'competency', 'materialObject', 'activityType', 'expectedProductOrPerformance', 'indicators', 'recommendedSummativeType'],
           },
         },
+        atpAnalyses: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              atpNumber: { type: 'integer' },
+              atpLabel: { type: 'string' },
+              linkedTpCodes: { type: 'array', items: { type: 'string' } },
+              keywords: { type: 'array', items: { type: 'string' } },
+              cognitiveAction: { type: 'string' },
+              alignedAssessmentFocus: { type: 'string' },
+              recommendedInstrument: { type: 'string' },
+            },
+            required: ['atpNumber', 'atpLabel', 'keywords', 'cognitiveAction', 'alignedAssessmentFocus', 'recommendedInstrument'],
+          },
+        },
         diagnostic: {
           type: 'object',
           properties: {
@@ -3924,6 +3940,7 @@ async function startServer() {
                   purpose: { type: 'string' },
                   observedAspect: { type: 'string' },
                   interpretation: { type: 'string' },
+                  atpKeywordFocus: { type: 'string' },
                 },
                 required: ['question', 'purpose', 'observedAspect', 'interpretation'],
               },
@@ -3946,6 +3963,7 @@ async function startServer() {
                   technique: { type: 'string' },
                   evidenceExample: { type: 'string' },
                   followUpAction: { type: 'string' },
+                  atpKeywordFocus: { type: 'string' },
                 },
                 required: ['aspect', 'indicator', 'technique', 'evidenceExample', 'followUpAction'],
               },
@@ -4710,8 +4728,30 @@ async function startServer() {
           ? `ATURAN PERTEMUAN (${meetingCount} PERTEMUAN — WAJIB DIPISAH UTUH): Seluruh TP diajarkan dalam ${meetingCount} pertemuan (${scheduleBreakdownText}; total ${totalJp} JP = ${totalMinutes} menit). Setiap pertemuan WAJIB berdiri sendiri secara lengkap dan TIDAK BOLEH dicampur antara pertemuan ke-1, ke-2, dst.`
           : `ATURAN PERTEMUAN: 1 kali pertemuan (${jpPerMeeting} JP × ${minutesPerJp} menit = ${totalMinutes} menit).`;
 
+      const atpStopwords = new Set([
+        'yang', 'dan', 'atau', 'dengan', 'untuk', 'pada', 'dalam', 'dari', 'ke', 'di',
+        'akan', 'dapat', 'secara', 'melalui', 'serta', 'agar', 'sebagai', 'peserta', 'didik',
+        'siswa', 'mampu', 'bisa', 'oleh', 'ini', 'itu', 'tersebut', 'tentang', 'berbagai',
+        'sesuai', 'berdasarkan', 'antara', 'lain', 'lainnya', 'hingga', 'maupun', 'juga',
+      ]);
+      const extractAtpKw = (text: string): string[] => {
+        const seen = new Set<string>();
+        const out: string[] = [];
+        for (const rawWord of text.toLowerCase().replace(/[^a-z0-9\s-]/gi, ' ').split(/\s+/)) {
+          const w = rawWord.trim();
+          if (w.length < 4 || atpStopwords.has(w) || seen.has(w)) continue;
+          seen.add(w);
+          out.push(w);
+          if (out.length >= 6) break;
+        }
+        return out;
+      };
+
       const atpRule = atpSteps.length > 0
-        ? `ATURAN ATP TERPILIH (WAJIB DIPERTIMBANGKAN & DISELARASKAN):\nGuru memilih ${atpSteps.length} Alur Tujuan Pembelajaran (ATP) berikut yang terkoneksi dengan TP:\n${atpSteps.map((a, i) => `${i + 1}. ${a.label}${a.tpCodes?.length ? ` [TP: ${a.tpCodes.join(', ')}]` : ''}`).join('\n')}\nPastikan pengalaman belajar, tahapan aktivitas, pertanyaan pemantik, asesmen (awal, formatif, sumatif), LKPD, dan rubrik disusun berdasarkan pertimbangan TP DAN ATP terpilih secara utuh.`
+        ? `ATURAN ATP TERPILIH (WAJIB DIPERTIMBANGKAN & DISELARASKAN KE KATA KUNCI):\nGuru memilih ${atpSteps.length} Alur Tujuan Pembelajaran (ATP) berikut yang terkoneksi dengan TP:\n${atpSteps.map((a, i) => {
+            const kws = extractAtpKw(a.label);
+            return `${i + 1}. ${a.label}${a.tpCodes?.length ? ` [TP: ${a.tpCodes.join(', ')}]` : ''}${kws.length ? `\n   ↳ Kata kunci awal ATP ${i + 1}: ${kws.join(', ')}` : ''}`;
+          }).join('\n')}\nPastikan pengalaman belajar, tahapan aktivitas, pertanyaan pemantik, asesmen (awal, formatif, sumatif), LKPD, dan rubrik disusun berdasarkan pertimbangan TP DAN kata kunci setiap ATP terpilih secara utuh.`
         : '';
 
       const stimulusRule = hasStimulus
@@ -4775,10 +4815,15 @@ async function startServer() {
           meetingRule,
           atpRule,
           stimulusRule,
-          'Tugas: Lakukan ANALISIS ELEMEN setiap TP terlebih dahulu (`tpAnalyses`: kompetensi, objek/materi, aktivitas, produk/unjuk kerja, indikator, bentuk sumatif yang tepat) dengan mempertimbangkan alur `atpSteps` terpilih, lalu susun:',
-          '1. `diagnostic` (Asesmen Awal): tepat 2–3 pertanyaan lisan pemantik + tujuan + aspek diamati + interpretasi hasil.',
-          '2. `formative` (Asesmen Formatif): 3–4 baris tabel observasi proses yang relevan dengan TP, tahapan ATP terpilih, dan langkah belajar.',
-          '3. `summative` (Asesmen Sumatif): WAJIB selaras dengan kompetensi dominan TP dan ATP terpilih (Menulis→Produk/Karya tertulis, Berbicara→Unjuk kerja lisan/presentasi, Menyimak→Pemahaman simakan, Membaca/Memirsa→Analisis teks). JANGAN otomatis memilih presentasi jika TP tidak menuntut keterampilan berbicara.',
+          'Tugas: Lakukan DUA analisis wajib terlebih dahulu:',
+          '- `tpAnalyses`: analisis elemen setiap TP (kompetensi, objek/materi, aktivitas, produk/unjuk kerja, indikator, bentuk sumatif yang tepat).',
+          atpSteps.length > 0
+            ? `- \`atpAnalyses\`: WAJIB buat TEPAT ${atpSteps.length} entri (satu untuk SETIAP ATP terpilih, berurutan 1..${atpSteps.length}). Ekstrak 3–6 KATA KUNCI paling penting dari setiap kalimat ATP (\`keywords\`: KKO + istilah konsep/objek materi inti), tulis \`cognitiveAction\` (tuntutan berpikir/keterampilan dari KKO ATP tersebut), \`alignedAssessmentFocus\` (fokus terukur yang langsung menguji kata kunci ATP), dan \`recommendedInstrument\` (bentuk instrumen/bukti paling tepat).`
+            : '- `atpAnalyses`: kembalikan array kosong `[]` karena belum ada ATP terpilih.',
+          'Kemudian susun ketiga komponen asesmen yang WAJIB terkoneksi langsung dengan kata kunci setiap ATP terpilih:',
+          '1. `diagnostic` (Asesmen Awal): tepat 2–3 pertanyaan lisan pemantik + tujuan + aspek diamati + interpretasi hasil + `atpKeywordFocus` (kata kunci ATP yang dipetakan).',
+          '2. `formative` (Asesmen Formatif): 3–5 baris tabel observasi proses yang mencakup SELURUH ATP terpilih. Setiap baris wajib mencantumkan `atpKeywordFocus` berisi kata kunci spesifik dari ATP terkait, indikator teramati, teknik, contoh bukti nyata, dan tindak lanjut.',
+          '3. `summative` (Asesmen Sumatif): WAJIB selaras dengan kompetensi dominan TP DAN seluruh kata kunci ATP terpilih (Menulis→Produk/Karya tertulis, Berbicara→Unjuk kerja lisan/presentasi, Menyimak→Pemahaman simakan, Membaca/Memirsa→Analisis teks, Menganalisis/Membandingkan→Tugas analisis berbasis bukti). Pastikan setiap butir dalam `tasks` secara eksplisit menguji kata kunci ATP terkait, dan jelaskan di `rationale` bagaimana instrumen mencakup TP sekaligus kata kunci ATP.',
         ].filter(Boolean).join('\n'),
         lkpd: [
           '### INSTRUKSI SISTEM AI — GENERATOR LKPD ADAPTIF DAN MENDALAM',

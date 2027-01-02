@@ -1163,16 +1163,52 @@ export function RppModularView({
           );
         } else if (moduleKey === 'assessment') {
           const a = obj as unknown as Partial<RpmAssessmentModule>;
+          const cleanAtpAnalyses = Array.isArray(a.atpAnalyses)
+            ? a.atpAnalyses
+                .map((item, idx) => ({
+                  atpNumber: Math.max(1, Math.round(Number(item?.atpNumber) || idx + 1)),
+                  atpLabel: String(item?.atpLabel ?? '').trim(),
+                  ...(Array.isArray(item?.linkedTpCodes) && item.linkedTpCodes.length > 0
+                    ? { linkedTpCodes: item.linkedTpCodes.map((c) => String(c ?? '').trim()).filter(Boolean) }
+                    : {}),
+                  keywords: (Array.isArray(item?.keywords) ? item.keywords : [])
+                    .map((k) => String(k ?? '').trim())
+                    .filter(Boolean)
+                    .slice(0, 8),
+                  cognitiveAction: String(item?.cognitiveAction ?? '').trim(),
+                  alignedAssessmentFocus: String(item?.alignedAssessmentFocus ?? '').trim(),
+                  recommendedInstrument: String(item?.recommendedInstrument ?? '').trim(),
+                }))
+                .filter((item) => item.atpLabel || item.keywords.length > 0)
+            : [];
           nextRpm.assessmentModule = {
             tpAnalyses: Array.isArray(a.tpAnalyses) ? a.tpAnalyses : [],
+            ...(cleanAtpAnalyses.length > 0 ? { atpAnalyses: cleanAtpAnalyses } : {}),
             diagnostic: {
               summary: String(a.diagnostic?.summary ?? ''),
-              questions: Array.isArray(a.diagnostic?.questions) ? a.diagnostic.questions : [],
+              questions: (Array.isArray(a.diagnostic?.questions) ? a.diagnostic.questions : []).map((q) => ({
+                question: String(q?.question ?? ''),
+                purpose: String(q?.purpose ?? ''),
+                observedAspect: String(q?.observedAspect ?? ''),
+                interpretation: String(q?.interpretation ?? ''),
+                ...(String(q?.atpKeywordFocus ?? '').trim()
+                  ? { atpKeywordFocus: String(q.atpKeywordFocus).trim() }
+                  : {}),
+              })),
             },
             formative: {
               summary: String(a.formative?.summary ?? ''),
               technique: String(a.formative?.technique ?? ''),
-              observations: Array.isArray(a.formative?.observations) ? a.formative.observations : [],
+              observations: (Array.isArray(a.formative?.observations) ? a.formative.observations : []).map((o) => ({
+                aspect: String(o?.aspect ?? ''),
+                indicator: String(o?.indicator ?? ''),
+                technique: String(o?.technique ?? ''),
+                evidenceExample: String(o?.evidenceExample ?? ''),
+                followUpAction: String(o?.followUpAction ?? ''),
+                ...(String(o?.atpKeywordFocus ?? '').trim()
+                  ? { atpKeywordFocus: String(o.atpKeywordFocus).trim() }
+                  : {}),
+              })),
             },
             summative: {
               alignedType: String(a.summative?.alignedType ?? ''),

@@ -2,6 +2,7 @@ import type {
   RpmAlignmentItem,
   RpmAlignmentReport,
   RpmAssessmentModule,
+  RpmAtpKeywordAnalysis,
   RpmLearningDesign,
   RpmLearningExperience,
   RpmLkpdModule,
@@ -432,6 +433,26 @@ export function generateExperienceLocally(ctx: RppModuleGenContext): RpmLearning
   return normalizeExperienceMinutes(exp, ctx.totalMinutes, ctx.meetingSchedules);
 }
 
+const ATP_STOPWORDS = new Set([
+  'yang', 'dan', 'atau', 'dengan', 'untuk', 'pada', 'dalam', 'dari', 'ke', 'di',
+  'akan', 'dapat', 'secara', 'melalui', 'serta', 'agar', 'sebagai', 'peserta', 'didik',
+  'siswa', 'mampu', 'bisa', 'oleh', 'ini', 'itu', 'tersebut', 'tentang', 'berbagai',
+  'sesuai', 'berdasarkan', 'antara', 'lain', 'lainnya', 'hingga', 'maupun', 'juga',
+]);
+
+function extractAtpKeywords(label: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const rawWord of label.toLowerCase().replace(/[^a-z0-9\s-]/gi, ' ').split(/\s+/)) {
+    const w = rawWord.trim();
+    if (w.length < 4 || ATP_STOPWORDS.has(w) || seen.has(w)) continue;
+    seen.add(w);
+    out.push(w);
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+
 export function generateAssessmentLocally(ctx: RppModuleGenContext): RpmAssessmentModule {
   const matLabel = ctx.materialNames.join(', ') || ctx.element || 'materi pembelajaran';
   const tpAnalyses: RpmTpElementAnalysis[] = ctx.tps.map((tp) => {
@@ -458,74 +479,129 @@ export function generateAssessmentLocally(ctx: RppModuleGenContext): RpmAssessme
     };
   });
 
+  const selectedAtps = (ctx.atpSteps || []).filter((a) => a.label?.trim());
+  const atpAnalyses: RpmAtpKeywordAnalysis[] = selectedAtps.map((atp, idx) => {
+    const inferred = inferCompetencyFromTp(atp.label);
+    const keywords = extractAtpKeywords(atp.label);
+    return {
+      atpNumber: idx + 1,
+      atpLabel: atp.label,
+      linkedTpCodes: atp.tpCodes?.length ? atp.tpCodes : undefined,
+      keywords,
+      cognitiveAction: inferred.competency,
+      alignedAssessmentFocus:
+        keywords.length > 0
+          ? `Mengukur penguasaan "${keywords.join(', ')}" melalui ${inferred.activityType.toLowerCase()}.`
+          : `Mengukur pencapaian alur: ${atp.label}`,
+      recommendedInstrument: inferred.summativeType,
+    };
+  });
+
+  const firstAtpKw = atpAnalyses[0]?.keywords.join(', ');
   const primaryType = tpAnalyses[0]?.recommendedSummativeType || 'Penugasan Terstruktur';
   const primaryProduct =
     tpAnalyses[0]?.expectedProductOrPerformance || `Hasil kerja analisis/penerapan materi ${matLabel}`;
 
+  const diagnosticQuestions = [
+    {
+      question: firstAtpKw
+        ? `Apa yang kalian ketahui tentang konsep "${firstAtpKw}" pada topik "${matLabel}"?`
+        : `Apa yang pertama kali terlintas di pikiran kalian saat mendengar topik "${matLabel}"?`,
+      purpose: 'Menggali skemata dan pengetahuan awal peserta didik sesuai kata kunci awal ATP.',
+      observedAspect: 'Koneksi konsep dengan pengalaman sehari-hari.',
+      interpretation: 'Jawaban relevan menunjukkan kesiapan dasar; jawaban umum menandakan perlu contoh konkret lebih banyak.',
+      ...(firstAtpKw ? { atpKeywordFocus: `ATP 1: ${firstAtpKw}` } : {}),
+    },
+    {
+      question: `Menurut kalian, mengapa materi "${matLabel}" penting dipelajari di kelas ${ctx.className || 'ini'}?`,
+      purpose: 'Membangun motivasi dan kebermaknaan belajar (Meaningful).',
+      observedAspect: 'Kesadaran akan manfaat pembelajaran.',
+      interpretation: 'Memetakan siswa yang sudah termotivasi dan yang memerlukan pemantik kontekstual tambahan.',
+      ...(atpAnalyses[1]?.keywords.length
+        ? { atpKeywordFocus: `ATP 2: ${atpAnalyses[1].keywords.join(', ')}` }
+        : firstAtpKw
+          ? { atpKeywordFocus: `ATP 1: ${firstAtpKw}` }
+          : {}),
+    },
+    {
+      question: `Bagian mana dari topik "${matLabel}" yang masih terasa membingungkan atau ingin kalian ketahui lebih dalam?`,
+      purpose: 'Mengidentifikasi kebutuhan belajar dan potensi miskonsepsi sejak awal.',
+      observedAspect: 'Kejujuran refleksi dan pertanyaan kritis.',
+      interpretation: 'Menjadi dasar diferensiasi pendampingan selama kegiatan inti.',
+      ...(atpAnalyses[atpAnalyses.length - 1]?.keywords.length
+        ? {
+            atpKeywordFocus: `ATP ${atpAnalyses.length}: ${atpAnalyses[atpAnalyses.length - 1].keywords.join(', ')}`,
+          }
+        : {}),
+    },
+  ];
+
+  const formativeObservations =
+    atpAnalyses.length > 0
+      ? atpAnalyses.slice(0, 5).map((a) => ({
+          aspect: `Penguasaan ATP ${a.atpNumber} (${a.cognitiveAction})`,
+          indicator: `Peserta didik menunjukkan bukti belajar yang mencerminkan kata kunci: ${a.keywords.join(', ') || a.atpLabel}.`,
+          technique: 'Observasi terarah & cek draf LKPD',
+          evidenceExample: `Siswa mampu mengaitkan minimal 2 kata kunci (${a.keywords.slice(0, 2).join(', ') || 'inti ATP'}) secara tepat dalam hasil kerja.`,
+          followUpAction: `Beri umpan balik/scaffolding singkat bila fokus "${a.keywords[0] || 'ATP'}" belum tampak jelas.`,
+          atpKeywordFocus: a.keywords.join(', ') || a.atpLabel.slice(0, 40),
+        }))
+      : [
+          {
+            aspect: 'Pemahaman Konsep Awal',
+            indicator: `Menemukan informasi dan konsep penting pada stimulus ${matLabel}.`,
+            technique: 'Cek cepat jawaban LKPD',
+            evidenceExample: 'Siswa menandai minimal 2 poin kunci dengan tepat.',
+            followUpAction: 'Beri klarifikasi singkat bagi kelompok yang masih salah menafsirkan stimulus.',
+          },
+          {
+            aspect: 'Proses Penalaran & Kolaborasi',
+            indicator: 'Memberikan argumen/bukti saat berdiskusi dan berbagi peran dengan adil.',
+            technique: 'Lembar observasi guru',
+            evidenceExample: 'Anggota kelompok aktif bertanya, mencatat, dan menanggapi.',
+            followUpAction: 'Dorong siswa yang pasif dengan pertanyaan terbuka yang ramah.',
+          },
+          {
+            aspect: 'Kemajuan Hasil Kerja',
+            indicator: `Menyusun draf ${primaryProduct.toLowerCase()} sesuai instruksi TP.`,
+            technique: 'Konferensi singkat / umpan balik lisan',
+            evidenceExample: 'Draf sudah lengkap secara struktur dan relevan dengan TP.',
+            followUpAction: 'Arahkan revisi terfokus sebelum pengumpulan akhir.',
+          },
+        ];
+
+  const summativeTasks = [
+    ...ctx.tps.map(
+      (tp, idx) =>
+        `${idx + 1}. (${tp.code}) Tunjukkan penguasaan Anda terhadap "${tp.description}" melalui pengerjaan tugas/produk sesuai petunjuk pada bagian kegiatan LKPD.`,
+    ),
+    ...atpAnalyses.map(
+      (a, idx) =>
+        `${ctx.tps.length + idx + 1}. [Fokus ATP ${a.atpNumber} — Kata kunci: ${a.keywords.join(', ') || a.cognitiveAction}] ${a.alignedAssessmentFocus}`,
+    ),
+  ];
+
   return {
     tpAnalyses,
+    ...(atpAnalyses.length > 0 ? { atpAnalyses } : {}),
     diagnostic: {
-      summary: `Asesmen awal dilakukan secara lisan di awal pertemuan untuk memetakan pengalaman awal, miskonsepsi, dan kesiapan belajar siswa pada materi ${matLabel}.`,
-      questions: [
-        {
-          question: `Apa yang pertama kali terlintas di pikiran kalian saat mendengar topik "${matLabel}"?`,
-          purpose: 'Menggali skemata dan pengetahuan awal peserta didik.',
-          observedAspect: 'Koneksi konsep dengan pengalaman sehari-hari.',
-          interpretation: 'Jawaban relevan menunjukkan kesiapan dasar; jawaban umum menandakan perlu contoh konkret lebih banyak.',
-        },
-        {
-          question: `Menurut kalian, mengapa materi "${matLabel}" penting dipelajari di kelas ${ctx.className || 'ini'}?`,
-          purpose: 'Membangun motivasi dan kebermaknaan belajar (Meaningful).',
-          observedAspect: 'Kesadaran akan manfaat pembelajaran.',
-          interpretation: 'Memetakan siswa yang sudah termotivasi dan yang memerlukan pemantik kontekstual tambahan.',
-        },
-        {
-          question: `Bagian mana dari topik "${matLabel}" yang masih terasa membingungkan atau ingin kalian ketahui lebih dalam?`,
-          purpose: 'Mengidentifikasi kebutuhan belajar dan potensi miskonsepsi sejak awal.',
-          observedAspect: 'Kejujuran refleksi dan pertanyaan kritis.',
-          interpretation: 'Menjadi dasar diferensiasi pendampingan selama kegiatan inti.',
-        },
-      ],
+      summary: `Asesmen awal dilakukan secara lisan di awal pertemuan untuk memetakan pengalaman awal, miskonsepsi, dan kesiapan belajar siswa pada materi ${matLabel}${atpAnalyses.length > 0 ? ` serta kata kunci ${atpAnalyses.length} ATP terpilih` : ''}.`,
+      questions: diagnosticQuestions,
     },
     formative: {
-      summary: 'Observasi proses dilakukan sepanjang kegiatan inti untuk memberikan umpan balik langsung dan memastikan setiap siswa terlibat aktif.',
+      summary: `Observasi proses dilakukan sepanjang kegiatan inti untuk memberikan umpan balik langsung dan memantau ketercapaian${atpAnalyses.length > 0 ? ' kata kunci setiap ATP terpilih' : ' kompetensi TP'}.`,
       technique: 'Observasi aktivitas kelompok, tanya jawab terarah, dan pemeriksaan draf LKPD.',
-      observations: [
-        {
-          aspect: 'Pemahaman Konsep Awal',
-          indicator: `Menemukan informasi dan konsep penting pada stimulus ${matLabel}.`,
-          technique: 'Cek cepat jawaban LKPD',
-          evidenceExample: 'Siswa menandai minimal 2 poin kunci dengan tepat.',
-          followUpAction: 'Beri klarifikasi singkat bagi kelompok yang masih salah menafsirkan stimulus.',
-        },
-        {
-          aspect: 'Proses Penalaran & Kolaborasi',
-          indicator: 'Memberikan argumen/bukti saat berdiskusi dan berbagi peran dengan adil.',
-          technique: 'Lembar observasi guru',
-          evidenceExample: 'Anggota kelompok aktif bertanya, mencatat, dan menanggapi.',
-          followUpAction: 'Dorong siswa yang pasif dengan pertanyaan terbuka yang ramah.',
-        },
-        {
-          aspect: 'Kemajuan Hasil Kerja',
-          indicator: `Menyusun draf ${primaryProduct.toLowerCase()} sesuai instruksi TP.`,
-          technique: 'Konferensi singkat / umpan balik lisan',
-          evidenceExample: 'Draf sudah lengkap secara struktur dan relevan dengan TP.',
-          followUpAction: 'Arahkan revisi terfokus sebelum pengumpulan akhir.',
-        },
-      ],
+      observations: formativeObservations,
     },
     summative: {
       alignedType: primaryType,
-      rationale: `Dipilih sebagai "${primaryType}" karena paling akurat mengukur kompetensi dominan pada TP (${ctx.tps.map((t) => t.code).join(', ')}), bukan sekadar menguji hafalan atau presentasi yang tidak dituntut TP.`,
+      rationale: `Dipilih sebagai "${primaryType}" karena paling akurat mengukur kompetensi dominan pada TP (${ctx.tps.map((t) => t.code).join(', ')})${atpAnalyses.length > 0 ? ` sekaligus seluruh kata kunci ATP terpilih (${atpAnalyses.map((a) => `ATP ${a.atpNumber}: ${a.keywords.slice(0, 3).join(', ')}`).join('; ')})` : ''}.`,
       instrumentTitle: `Asesmen Sumatif ${ctx.subject}: ${matLabel}`,
       instructions: `Kerjakan tugas berikut secara teliti sesuai langkah pada LKPD dan pastikan setiap jawaban mengacu pada bukti/konsep yang dipelajari pada ${matLabel}.`,
-      tasks: ctx.tps.map(
-        (tp, idx) =>
-          `${idx + 1}. (${tp.code}) Tunjukkan penguasaan Anda terhadap "${tp.description}" melalui pengerjaan tugas/produk sesuai petunjuk pada bagian kegiatan LKPD.`,
-      ),
+      tasks: summativeTasks,
       expectedProduct: primaryProduct,
       answerKeyOrCriteria:
-        'Acuan penilaian mengikuti Rubrik Penilaian skala 1–4 pada modul berikutnya (ketepatan konsep, kelengkapan bukti/struktur, penerapan kompetensi inti TP, dan kejelasan penyajian).',
+        'Acuan penilaian mengikuti Rubrik Penilaian skala 1–4 pada modul berikutnya (ketepatan konsep, ketercakupan kata kunci ATP, kelengkapan bukti/struktur, penerapan kompetensi inti TP, dan kejelasan penyajian).',
     },
   };
 }
